@@ -78,9 +78,18 @@ interface LoginScreenProps {
     paramMaster?: any,
     cashCustomerCode?: string,
   ) => void;
+  logoutNotice?: {
+    message: string;
+    type: "success" | "info";
+  } | null;
+  onDismissNotice?: () => void;
 }
 
-export default function LoginScreen({ onLoginSuccess }: LoginScreenProps) {
+export default function LoginScreen({
+  onLoginSuccess,
+  logoutNotice,
+  onDismissNotice,
+}: LoginScreenProps) {
   // Cashier user input states
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -677,6 +686,47 @@ export default function LoginScreen({ onLoginSuccess }: LoginScreenProps) {
               >
                 This computer is not authorized for billing
               </Text>
+            ) : null}
+
+            {/* Smooth Logout / Status Notice Banner */}
+            {logoutNotice ? (
+              <View
+                style={[
+                  styles.noticeBox,
+                  logoutNotice.type === "info" && styles.noticeBoxInfo,
+                ]}
+              >
+                <MaterialCommunityIcons
+                  name={logoutNotice.type === "info" ? "information" : "check-circle"}
+                  size={18}
+                  color={logoutNotice.type === "info" ? "#0284c7" : "#16a34a"}
+                  style={{ marginRight: 8, marginTop: 1 }}
+                />
+                <View style={{ flex: 1 }}>
+                  <Text
+                    style={[
+                      styles.noticeText,
+                      logoutNotice.type === "info" && styles.noticeTextInfo,
+                      { fontFamily: activeFontFamily },
+                    ]}
+                  >
+                    {logoutNotice.message}
+                  </Text>
+                </View>
+                {onDismissNotice ? (
+                  <TouchableOpacity
+                    onPress={onDismissNotice}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    style={{ marginLeft: 6 }}
+                  >
+                    <MaterialCommunityIcons
+                      name="close"
+                      size={16}
+                      color={logoutNotice.type === "info" ? "#0284c7" : "#16a34a"}
+                    />
+                  </TouchableOpacity>
+                ) : null}
+              </View>
             ) : null}
 
             {/* 30-Day Advance License Expiry Warning Banner */}
@@ -1574,6 +1624,33 @@ const styles = StyleSheet.create({
     color: "#64748b",
     marginBottom: 6,
     fontFamily: FONT_FAMILY,
+  },
+
+  // Notice Banner (Smooth Logout / Feedback)
+  noticeBox: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "#f0fdf4",
+    borderWidth: 1,
+    borderColor: "#86efac",
+    borderRadius: 7,
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    marginBottom: 8,
+  },
+  noticeBoxInfo: {
+    backgroundColor: "#f0f9ff",
+    borderColor: "#7dd3fc",
+  },
+  noticeText: {
+    color: "#15803d",
+    fontSize: 11.5,
+    fontWeight: "600",
+    fontFamily: FONT_FAMILY,
+    lineHeight: 16,
+  },
+  noticeTextInfo: {
+    color: "#0369a1",
   },
 
   // Error Alert Banner
