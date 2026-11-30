@@ -4914,7 +4914,7 @@ export default function PosBillingScreen({
                 style={[
                   styles.thCell,
                   {
-                    width: 55,
+                    width: 75,
                     textAlign: "center",
                     color: currentTheme.tableHeaderColor,
                     fontFamily: activeFontFamily,
@@ -5106,14 +5106,16 @@ export default function PosBillingScreen({
                           styles.tdCell,
                           styles.tdQty,
                           {
-                            width: 55,
+                            width: 75,
                             textAlign: "center",
                             fontSize: getNum("GridFontSize", 17) - 3,
                           },
                           isSelected && styles.tdSelectedText,
                         ]}
                       >
-                        {item.qty}
+                        {(item.uom || "").trim().toUpperCase() === "KG"
+                          ? `${item.qty} KG`
+                          : item.qty}
                       </Text>
 
                       <Text
