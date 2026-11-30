@@ -122,7 +122,9 @@ class ScaleService {
 
         sp.on('data', (data) => {
           buffer += data.toString('utf-8');
-          // Parse weight response (format: ST,GS,+  1.250kg or \x02...01.250)
+          // Parse weight response:
+          // Format 1: Standard scale "S0 01.250 KG" or "ST,GS,+  1.250kg"
+          // Format 2: Raw digits e.g. "01250" or "1.250"
           const match = buffer.match(/([0-9]+\.[0-9]{2,3})/);
           if (match) {
             const parsedWeight = parseFloat(match[1]);
@@ -134,6 +136,29 @@ class ScaleService {
               resolve({
                 success: true,
                 weight: parsedWeight,
+                raw: buffer.trim(),
+                unit: 'KG',
+                message: 'Weight captured successfully',
+                connected: true,
+              });
+            }
+            return;
+          }
+
+          // Exact VB.NET Parity: Mid$(sWeight, 2, 6) or 5-digit raw grams/kg without dot (e.g. 00450 -> 0.450)
+          const rawDigitsMatch = buffer.match(/([0-9]{4,6})/);
+          if (rawDigitsMatch && buffer.length >= 6) {
+            const num = parseFloat(rawDigitsMatch[1]);
+            const parsedWeight = num > 100 ? parseFloat((num / 1000).toFixed(3)) : num;
+            clearTimeout(timeout);
+            try { sp.close(); } catch {}
+            if (!resolved) {
+              resolved = true;
+              this.lastWeight = parsedWeight;
+              resolve({
+                success: true,
+                weight: parsedWeight,
+                raw: buffer.trim(),
                 unit: 'KG',
                 message: 'Weight captured successfully',
                 connected: true,

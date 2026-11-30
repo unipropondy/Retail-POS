@@ -25,7 +25,23 @@ router.get('/ports', async (req, res) => {
 // Reads live weight from the physical scale connected to the counter
 router.get('/read', async (req, res) => {
   try {
-    const comPort = (req.query.port || configService.get('COMPort') || 'COM1').trim();
+    // 1. Resolve COM port: Priority 1: query param -> Priority 2: WeighingScale key -> Priority 3: COMPort key -> Priority 4: COM1
+    let scaleSetting = configService.get('WeighingScale');
+    let resolvedPort = req.query.port;
+
+    if (!resolvedPort && scaleSetting !== undefined && scaleSetting !== null) {
+      const scaleStr = String(scaleSetting).trim();
+      if (scaleStr !== '0' && scaleStr !== '') {
+        // If WeighingScale is a number like 1, 2, 3 -> 'COM1', 'COM2', 'COM3', or if already 'COM1'
+        resolvedPort = scaleStr.toUpperCase().startsWith('COM') ? scaleStr.toUpperCase() : `COM${scaleStr}`;
+      }
+    }
+
+    if (!resolvedPort) {
+      resolvedPort = (configService.get('COMPort') || 'COM1').trim();
+    }
+
+    const comPort = resolvedPort.trim();
     const baudRate = parseInt(req.query.baud || configService.get('ScaleBaudRate') || '9600', 10);
 
     const result = await scaleService.readLiveWeight(comPort, baudRate);
