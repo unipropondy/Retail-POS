@@ -1295,7 +1295,7 @@ export default function PosBillingScreen({
         body: JSON.stringify({
           terminalCode: activeTerm,
           inventoryCode: item.InventoryCode,
-          qty: qtyToAdd,
+          qty: effectiveQtyToAdd,
           disc: discToAdd,
           overridePrice: finalPrice,
           description: finalDesc,
