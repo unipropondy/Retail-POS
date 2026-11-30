@@ -1013,11 +1013,78 @@ export default function PosBillingScreen({
     const qtyToAdd = isNegativeMode ? -Math.abs(rawQtyToAdd) : rawQtyToAdd;
     isManualFastQtyEnteredRef.current = false;
     const discToAdd = isNegativeMode ? 0 : parseFloat(fastDisc) || 0;
-    const finalPrice =
+    let finalPrice =
       explicitPrice !== undefined ? explicitPrice : item.SellingPrice;
-    const finalDesc = explicitDesc || item.Description;
-    const finalSalesman = explicitSalesman || salesMan || effectiveLocation;
-    const initialStock = item.Stock !== undefined ? Number(item.Stock) : 0;
+    let finalDesc = explicitDesc || item.Description;
+    let finalSalesman = explicitSalesman || salesMan || effectiveLocation;
+    let initialStock = item.Stock !== undefined ? Number(item.Stock) : 0;
+    let effectiveQtyToAdd = qtyToAdd;
+    let isScaleItem = (item.UOM || "").trim().toUpperCase() === "KG";
+
+    // -------------------------------------------------------------------------
+    // LIVE WEIGHING SCALE PROTOCOL FOR TOUCH DISH ITEMS (frmPos1.vb Parity)
+    // If the dish item requires weight (UOM = 'KG') and no manual override was typed:
+    // 1. Poll the counter scale via /api/scale/read.
+    // 2. If weight is placed (> 0 KG), automatically take the live scale weight.
+    // 3. If scale is 0 or offline, stage item on top bar and focus Qty field.
+    // -------------------------------------------------------------------------
+    if (isScaleItem && explicitQty === undefined && !isManualFastQtyEnteredRef.current) {
+      try {
+        const scaleRes = await fetch(`${API_URL}/api/scale/read`);
+        const scaleData = await scaleRes.json();
+        if (scaleRes.ok && scaleData.success && Number(scaleData.weight) > 0) {
+          const measuredWeight = Number(scaleData.weight);
+          effectiveQtyToAdd = isNegativeMode ? -Math.abs(measuredWeight) : measuredWeight;
+          setIsScaleLockedQty(true);
+        } else {
+          // Scale returned 0.00 or disconnected: prompt / focus Qty field for manual weight input
+          setIsScaleLockedQty(false);
+          setSkuCode(item.InventoryCode);
+          setSkuDesc(finalDesc);
+          setFastPrice(Number(finalPrice).toFixed(2));
+          setFastQty("");
+          setActiveItem({
+            name: finalDesc,
+            qty: 0,
+            price: finalPrice,
+            stock: initialStock,
+          });
+          setPendingItemAdd({
+            touchItem: item,
+            price: finalPrice,
+            desc: finalDesc,
+            salesman: finalSalesman,
+          });
+          setTimeout(() => {
+            fastQtyInputRef.current?.focus();
+          }, 60);
+          return;
+        }
+      } catch (scaleErr) {
+        // If scale endpoint is unreachable, fallback to manual weight entry
+        setIsScaleLockedQty(false);
+        setSkuCode(item.InventoryCode);
+        setSkuDesc(finalDesc);
+        setFastPrice(Number(finalPrice).toFixed(2));
+        setFastQty("");
+        setActiveItem({
+          name: finalDesc,
+          qty: 0,
+          price: finalPrice,
+          stock: initialStock,
+        });
+        setPendingItemAdd({
+          touchItem: item,
+          price: finalPrice,
+          desc: finalDesc,
+          salesman: finalSalesman,
+        });
+        setTimeout(() => {
+          fastQtyInputRef.current?.focus();
+        }, 60);
+        return;
+      }
+    }
 
     // Check if item has $0.00 price (Zero-Price Item workflow) OR if Price Change mode is ON:
     // If bPriceChange is active, prompt manual price entry with the existing item price pre-filled
@@ -1135,8 +1202,8 @@ export default function PosBillingScreen({
       }
     }
 
-    if (qtyToAdd > aboveQtyLimit) {
-      const warnMsg = `Quantity (${qtyToAdd}) exceeds configured limit (${aboveQtyLimit}) [Aboveqty]. Please verify bulk sale.`;
+    if (effectiveQtyToAdd > aboveQtyLimit && !isScaleItem) {
+      const warnMsg = `Quantity (${effectiveQtyToAdd}) exceeds configured limit (${aboveQtyLimit}) [Aboveqty]. Please verify bulk sale.`;
       showAlert("High Quantity Warning", warnMsg, "warning");
     }
 
@@ -1144,7 +1211,7 @@ export default function PosBillingScreen({
 
     setActiveItem({
       name: finalDesc,
-      qty: qtyToAdd,
+      qty: effectiveQtyToAdd,
       price: finalPrice,
       stock: initialStock,
     });
@@ -1155,8 +1222,8 @@ export default function PosBillingScreen({
       for (let i = prev.length - 1; i >= 0; i--) {
         if (
           prev[i].code === item.InventoryCode &&
-          ((qtyToAdd < 0 && prev[i].qty < 0) ||
-            (qtyToAdd > 0 && prev[i].qty > 0))
+          ((effectiveQtyToAdd < 0 && prev[i].qty < 0) ||
+            (effectiveQtyToAdd > 0 && prev[i].qty > 0))
         ) {
           existingIdx = i;
           break;
@@ -1168,11 +1235,11 @@ export default function PosBillingScreen({
           i === existingIdx
             ? {
                 ...c,
-                qty: c.qty + qtyToAdd,
+                qty: c.qty + effectiveQtyToAdd,
                 disc: c.disc + discToAdd,
                 amount: parseFloat(
                   (
-                    (c.qty + qtyToAdd) * (c.normalPrice || c.price) -
+                    (c.qty + effectiveQtyToAdd) * (c.normalPrice || c.price) -
                     (c.disc + discToAdd)
                   ).toFixed(2),
                 ),
@@ -1186,10 +1253,10 @@ export default function PosBillingScreen({
           id: Date.now().toString() + Math.random().toString(),
           code: item.InventoryCode,
           description: finalDesc,
-          qty: qtyToAdd,
+          qty: effectiveQtyToAdd,
           price: finalPrice,
           disc: discToAdd,
-          amount: parseFloat((qtyToAdd * finalPrice - discToAdd).toFixed(2)),
+          amount: parseFloat((effectiveQtyToAdd * finalPrice - discToAdd).toFixed(2)),
           gst: 0.0,
           salesman: finalSalesman,
           uom: item.UOM || "PCS",
