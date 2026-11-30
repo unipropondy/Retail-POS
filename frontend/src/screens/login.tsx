@@ -205,7 +205,7 @@ export default function LoginScreen({ onLoginSuccess }: LoginScreenProps) {
       }
     } catch {
       setErrorMessage(
-        'Unable to connect to backend server. Make sure "node server.js" is running.',
+        "Unable to connect to backend server. Please verify the POS backend service is running and accessible.",
       );
     } finally {
       setTerminalCheckLoading(false);
@@ -330,7 +330,7 @@ export default function LoginScreen({ onLoginSuccess }: LoginScreenProps) {
       }
     } catch {
       setErrorMessage(
-        'Unable to connect to backend server. Please make sure "node server.js" is running.',
+        "Unable to connect to backend server. Please verify the POS backend service is running and accessible.",
       );
     } finally {
       setLoading(false);

@@ -592,5 +592,51 @@ module.exports = function (jwtSecret) {
     }
   });
 
+  // ----------------------------------------------------------------------------
+  // POST /api/auth/validate-logout
+  // Server-side check for Exit / Logout & Switch User
+  // Verifies that no pending uncommitted active sales exist in tblTempSales
+  // ----------------------------------------------------------------------------
+  router.post("/validate-logout", async (req, res) => {
+    try {
+      const pool = await getPool();
+      if (!pool) {
+        return res.status(503).json({ success: false, message: "Database offline" });
+      }
+
+      const terminalCode = (req.body.terminalCode || "").trim();
+
+      // Check if tblTempSales has active items on this terminal
+      const checkRes = await pool
+        .request()
+        .input("term", sql.VarChar, terminalCode)
+        .query(`
+          SELECT COUNT(*) AS activeCount
+          FROM tblTempSales
+          WHERE (@term = '' OR TerminalCode = @term)
+        `);
+
+      const activeCount = checkRes.recordset?.[0]?.activeCount || 0;
+
+      if (activeCount > 0) {
+        return res.status(400).json({
+          success: false,
+          canLogout: false,
+          activeCount,
+          message: "You have an active sale in progress. Please complete checkout, hold [F6], or clear [F2] the bill before signing out.",
+        });
+      }
+
+      return res.status(200).json({
+        success: true,
+        canLogout: true,
+        message: "Counter is clear. Safe to sign out.",
+      });
+    } catch (err) {
+      // Graceful fallback
+      return res.status(200).json({ success: true, canLogout: true });
+    }
+  });
+
   return router;
 };

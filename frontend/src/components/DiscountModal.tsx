@@ -491,7 +491,12 @@ export const DiscountModal: React.FC<DiscountModalProps> = ({
 
           {/* Content Body */}
           {isAuthorized && (
-            <View style={styles.contentBody}>
+            <ScrollView
+              style={{ flexShrink: 1 }}
+              contentContainerStyle={styles.contentBody}
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
+            >
               {/* Bill Summary Strip */}
               <View style={styles.billSummaryStrip}>
                 <View style={styles.billSummaryItem}>
@@ -811,7 +816,7 @@ export const DiscountModal: React.FC<DiscountModalProps> = ({
                   )}
                 </View>
               )}
-            </View>
+            </ScrollView>
           )}
 
           {/* Footer */}
@@ -852,11 +857,12 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(15, 23, 42, 0.75)",
     justifyContent: "center",
     alignItems: "center",
-    padding: 16,
+    padding: 12,
   },
   modalContainer: {
     width: "92%",
-    maxWidth: 700,
+    maxWidth: 680,
+    maxHeight: "92%",
     backgroundColor: "#ffffff",
     borderRadius: 14,
     overflow: "hidden",

@@ -522,6 +522,8 @@ export default function PosBillingScreen({
   const [isClearing, setIsClearing] = useState<boolean>(false);
   const [isDeleting, setIsDeleting] = useState<boolean>(false);
   const [showAllCounters, setShowAllCounters] = useState<boolean>(false);
+  const [pendingLogoutAfterAction, setPendingLogoutAfterAction] = useState<boolean>(false);
+  const pendingLogoutRef = useRef<boolean>(false);
 
   // Professional POS Custom Alert / Confirmation Modal
   const [customAlert, setCustomAlert] = useState<CustomAlertState>({
@@ -566,6 +568,21 @@ export default function PosBillingScreen({
       cancelText,
       onConfirm,
       onCancel,
+    });
+  };
+
+  const showActionsAlert = (
+    title: string,
+    message: string,
+    actions: { text: string; onPress: () => void; style?: "default" | "cancel" | "destructive" | "primary" | "warning"; icon?: string }[],
+    type: "success" | "warning" | "error" | "info" = "warning"
+  ) => {
+    setCustomAlert({
+      visible: true,
+      type,
+      title,
+      message,
+      actions,
     });
   };
 
@@ -2028,12 +2045,20 @@ export default function PosBillingScreen({
       if (response.ok && data && data.success) {
         // Reset frontend screen ONLY after backend transaction commits
         resetPosScreenState();
+        if (pendingLogoutRef.current || pendingLogoutAfterAction) {
+          pendingLogoutRef.current = false;
+          setPendingLogoutAfterAction(false);
+          if (onLogout) onLogout();
+          return;
+        }
         if (onCleared) {
           await onCleared();
         } else {
           showAlert("Success", "Item(s) Cleared", "success");
         }
       } else {
+        pendingLogoutRef.current = false;
+        setPendingLogoutAfterAction(false);
         const detailedMessage =
           data?.message ||
           (textResp && textResp.length > 0 && textResp.length < 500
@@ -2043,6 +2068,8 @@ export default function PosBillingScreen({
         showAlert("Clear Failed", detailedMessage, "error");
       }
     } catch (err: any) {
+      pendingLogoutRef.current = false;
+      setPendingLogoutAfterAction(false);
       showAlert(
         "Clear Error",
         err.message || "Network error during Clear process",
@@ -2195,16 +2222,26 @@ export default function PosBillingScreen({
 
       const data = await res.json();
       if (res.ok && data.success) {
-        const msg = `Bill successfully held under Hold No #${data.holdNo}`;
-        showAlert("Success", msg, "success");
         // Reset frontend screen (backend tblTempSales already parked to hold tables)
         resetPosScreenState();
         fetchHoldList();
+        if (pendingLogoutRef.current || pendingLogoutAfterAction) {
+          pendingLogoutRef.current = false;
+          setPendingLogoutAfterAction(false);
+          if (onLogout) onLogout();
+          return;
+        }
+        const msg = `Bill successfully held under Hold No #${data.holdNo}`;
+        showAlert("Success", msg, "success");
       } else {
+        pendingLogoutRef.current = false;
+        setPendingLogoutAfterAction(false);
         const errMsg = data.message || "Failed to hold bill";
         showAlert("Hold Failed", errMsg, "warning");
       }
     } catch (err: any) {
+      pendingLogoutRef.current = false;
+      setPendingLogoutAfterAction(false);
       const errMsg = err.message || "Network error while saving hold";
       showAlert("Error", errMsg, "error");
     }
@@ -3756,6 +3793,92 @@ export default function PosBillingScreen({
     }
   };
 
+  // ---------------------------------------------------------------------------
+  // F10 EXIT / LOGOUT & SWITCH USER (Exact VB.NET btn_Exit_Click Parity)
+  // Source check (frmPos1.vb line 223):
+  //   If dgvSales.RowCount > 0 Then
+  //       MsgBox("Cannot exit. Please clear the existing transaction.", MsgBoxStyle.Critical)
+  //       Exit Sub
+  //   End If
+  // ---------------------------------------------------------------------------
+  const handleExitAndLogout = async () => {
+    // 1. Client-side active cart validation (Instant check)
+    // Directly presents 1-tap options: [Hold Bill (F6)], [Clear Cart (F2)], or [Cancel]
+    if (cart.length > 0) {
+      showActionsAlert(
+        "Active Sale in Progress",
+        "There are items in the current cart. To sign out, would you like to put this bill on Hold or clear it first?",
+        [
+          {
+            text: "Hold & Sign Out",
+            icon: "pause-circle-outline",
+            style: "primary",
+            onPress: () => {
+              pendingLogoutRef.current = true;
+              setPendingLogoutAfterAction(true);
+              // Directly save hold to DB and log out without secondary prompts
+              executeSaveHold();
+            },
+          },
+          {
+            text: "Clear & Sign Out",
+            icon: "trash-can-outline",
+            style: "warning",
+            onPress: () => {
+              pendingLogoutRef.current = true;
+              setPendingLogoutAfterAction(true);
+              // Directly clear backend database tables and log out without redundant confirm prompts
+              executeClearBackend();
+            },
+          },
+          {
+            text: "Cancel",
+            style: "cancel",
+            onPress: () => {
+              pendingLogoutRef.current = false;
+              setPendingLogoutAfterAction(false);
+            },
+          },
+        ],
+        "warning"
+      );
+      return;
+    }
+
+    // 2. Server-side database validation (Ensures no pending tblTempSales in DB)
+    try {
+      const activeTerm = (terminalCode || "").trim();
+      const res = await fetch(`${API_URL}/api/auth/validate-logout`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ terminalCode: activeTerm }),
+      });
+      const data = await res.json();
+      if (res.ok && data.canLogout === false) {
+        showAlert(
+          "Unsaved Transaction Found",
+          data.message || "An incomplete sale was detected on this counter. Please complete, hold [F6], or clear [F2] the bill before signing out.",
+          "warning"
+        );
+        return;
+      }
+    } catch {
+      // If offline or network error, proceed with client check
+    }
+
+    // 3. Confirm Logout with Yes/No choice
+    if (onLogout) {
+      showConfirm(
+        "Sign Out Cashier",
+        "Are you ready to sign out and switch to another cashier?",
+        () => onLogout(),
+        undefined,
+        "Yes, Sign Out",
+        "Cancel"
+      );
+    }
+  };
+
   // Ref to hold the latest action functions and state to prevent stale closures and missed hotkeys
   const keyboardActionsRef = useRef({
     handleClearCart,
@@ -3764,7 +3887,7 @@ export default function PosBillingScreen({
     handleReleaseBill,
     handlePriceChangeClick,
     triggerExchangeMode,
-    onLogout,
+    onLogout: handleExitAndLogout,
     handleDeleteItem,
     processDirectSkuCode,
     handleFastPriceCommit,
@@ -3791,7 +3914,7 @@ export default function PosBillingScreen({
       handleReleaseBill,
       handlePriceChangeClick,
       triggerExchangeMode,
-      onLogout,
+      onLogout: handleExitAndLogout,
       handleDeleteItem,
       processDirectSkuCode,
       handleFastPriceCommit,
@@ -4488,16 +4611,7 @@ export default function PosBillingScreen({
         {/* Log Out Button */}
         <TouchableOpacity
           style={[styles.moreMenuBtn, styles.logoutTopBtn]}
-          onPress={() => {
-            if (onLogout) {
-              showAlert(
-                "Confirm Exit",
-                "Are you sure you want to log out and switch cashier?",
-                "warning",
-                () => onLogout(),
-              );
-            }
-          }}
+          onPress={handleExitAndLogout}
           activeOpacity={0.8}
         >
           <MaterialCommunityIcons
@@ -5318,7 +5432,7 @@ export default function PosBillingScreen({
               {/* Row 4 */}
               <TouchableOpacity
                 style={[styles.posBtn, styles.btnExit]}
-                onPress={onLogout}
+                onPress={handleExitAndLogout}
                 activeOpacity={0.8}
               >
                 <View style={styles.posKeyBadge}>

@@ -12,6 +12,13 @@ import { ThemeConfig } from "../utils/theme";
 
 export type AlertType = "success" | "warning" | "error" | "info" | "confirm";
 
+export interface AlertAction {
+  text: string;
+  onPress: () => void;
+  style?: "default" | "cancel" | "destructive" | "primary" | "warning";
+  icon?: string;
+}
+
 export interface CustomAlertState {
   visible: boolean;
   type: AlertType;
@@ -21,6 +28,7 @@ export interface CustomAlertState {
   cancelText?: string;
   onConfirm?: () => void;
   onCancel?: () => void;
+  actions?: AlertAction[];
 }
 
 interface CustomAlertModalProps {
@@ -168,44 +176,96 @@ export default function CustomAlertModal({
 
           {/* Dialog Action Buttons */}
           <View style={styles.dialogActions}>
-            {alertState.type === "confirm" || alertState.onCancel ? (
-              <TouchableOpacity
-                style={[
-                  styles.cancelBtn,
-                  {
-                    backgroundColor: isDark ? "#1e293b" : "#f1f5f9",
-                    borderColor: theme?.borderColor || "#cbd5e1",
-                  },
-                ]}
-                onPress={handleCancel}
-                activeOpacity={0.7}
-              >
-                <Text
-                  style={[
-                    styles.cancelBtnText,
-                    { color: theme?.textMuted || "#64748b" },
-                  ]}
-                >
-                  {alertState.cancelText || "Cancel"}
-                </Text>
-              </TouchableOpacity>
-            ) : null}
+            {alertState.actions && alertState.actions.length > 0 ? (
+              alertState.actions.map((act, idx) => {
+                const isCancel = act.style === "cancel";
+                const isWarning = act.style === "warning" || act.style === "destructive";
+                const btnBg = isCancel
+                  ? isDark ? "#1e293b" : "#f1f5f9"
+                  : isWarning
+                    ? "#dc2626"
+                    : themePrimary;
+                const txtColor = isCancel ? (theme?.textMuted || "#64748b") : "#ffffff";
 
-            <TouchableOpacity
-              style={[
-                styles.confirmBtn,
-                { backgroundColor: themePrimary },
-                alertState.type !== "confirm" && !alertState.onCancel
-                  ? { flex: 1 }
-                  : {},
-              ]}
-              onPress={handleConfirm}
-              activeOpacity={0.85}
-            >
-              <Text style={styles.confirmBtnText}>
-                {alertState.confirmText || "OK"}
-              </Text>
-            </TouchableOpacity>
+                return (
+                  <TouchableOpacity
+                    key={idx}
+                    style={[
+                      styles.confirmBtn,
+                      {
+                        backgroundColor: btnBg,
+                        flex: 1,
+                        borderWidth: isCancel ? 1 : 0,
+                        borderColor: theme?.borderColor || "#cbd5e1",
+                      },
+                    ]}
+                    onPress={() => {
+                      onClose();
+                      act.onPress();
+                    }}
+                    activeOpacity={0.8}
+                  >
+                    {act.icon ? (
+                      <MaterialCommunityIcons
+                        name={act.icon as any}
+                        size={16}
+                        color={txtColor}
+                        style={{ marginRight: 4 }}
+                      />
+                    ) : null}
+                    <Text
+                      style={[
+                        styles.confirmBtnText,
+                        { color: txtColor, fontSize: 13 },
+                      ]}
+                    >
+                      {act.text}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })
+            ) : (
+              <>
+                {alertState.type === "confirm" || alertState.onCancel ? (
+                  <TouchableOpacity
+                    style={[
+                      styles.cancelBtn,
+                      {
+                        backgroundColor: isDark ? "#1e293b" : "#f1f5f9",
+                        borderColor: theme?.borderColor || "#cbd5e1",
+                      },
+                    ]}
+                    onPress={handleCancel}
+                    activeOpacity={0.7}
+                  >
+                    <Text
+                      style={[
+                        styles.cancelBtnText,
+                        { color: theme?.textMuted || "#64748b" },
+                      ]}
+                    >
+                      {alertState.cancelText || "Cancel"}
+                    </Text>
+                  </TouchableOpacity>
+                ) : null}
+
+                <TouchableOpacity
+                  style={[
+                    styles.confirmBtn,
+                    { backgroundColor: themePrimary },
+                    alertState.type !== "confirm" && !alertState.onCancel
+                      ? { flex: 1 }
+                      : {},
+                  ]}
+                  onPress={handleConfirm}
+                  activeOpacity={0.85}
+                >
+                  <Text style={styles.confirmBtnText}>
+                    {alertState.confirmText || "OK"}
+                  </Text>
+                </TouchableOpacity>
+              </>
+            )}
           </View>
         </View>
       </View>
