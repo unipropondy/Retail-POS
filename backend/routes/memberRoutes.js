@@ -274,6 +274,7 @@ router.get('/details/:code', async (req, res) => {
       totalDiscount: Number(row.TotalDiscount) || 0,
       totalRewardPoint: Number(row.TotalRewardPoint) || 0,
       totalUsagePoint: Number(row.TotalUsagePoint) || 0,
+      availableRewardPoints: (Number(row.TotalRewardPoint) || 0) - (Number(row.TotalUsagePoint) || 0),
       rewardExpiryDate: row.RewardExpiryDate,
       active: Boolean(row.Active),
       memberDiscount: Number(row.MemberDiscount) || 0,

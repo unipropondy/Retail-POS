@@ -94,4 +94,87 @@ router.get("/", async (req, res) => {
   }
 });
 
+// ------------------------------------------------------------------------------
+// GET /api/paymode/quick-amounts
+// Parity with clsPaymode.vb & frmPayment.vb (tblMaPayAMount)
+// Returns active fast cash buttons ($2, $5, $10, $50, $100)
+// ------------------------------------------------------------------------------
+router.get("/quick-amounts", async (req, res) => {
+  try {
+    const pool = await getPool();
+    if (!pool) return res.status(503).json({ success: false, message: "Database unreachable" });
+    const result = await pool.request().query("SELECT PayAmount, Description, Amount, Active, AmountID FROM tblMaPayAMount WHERE Active = '1' ORDER BY AmountID ASC");
+    return res.status(200).json({
+      success: true,
+      quickAmounts: result.recordset || [],
+    });
+  } catch (error) {
+    console.error("❌ [QUICK AMOUNTS ERROR]:", error.message);
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// ------------------------------------------------------------------------------
+// GET /api/paymode/vouchers
+// Parity with clsPaymode.GetVoucherList() (tblMaVoucherDiscountMaster)
+// ------------------------------------------------------------------------------
+router.get("/vouchers", async (req, res) => {
+  try {
+    const pool = await getPool();
+    if (!pool) return res.status(503).json({ success: false, message: "Database unreachable" });
+    const result = await pool.request().query("SELECT * FROM tblMaVoucherDiscountMaster ORDER BY VAmount ASC");
+    return res.status(200).json({
+      success: true,
+      vouchers: result.recordset || [],
+    });
+  } catch (error) {
+    console.error("❌ [VOUCHERS ERROR]:", error.message);
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// ------------------------------------------------------------------------------
+// GET /api/paymode/member-vouchers
+// Parity with clsPaymode.GetMemberVoucherList() (tblMemberVoucherMaster)
+// ------------------------------------------------------------------------------
+router.get("/member-vouchers", async (req, res) => {
+  try {
+    const pool = await getPool();
+    if (!pool) return res.status(503).json({ success: false, message: "Database unreachable" });
+    const memberPoints = Number(req.query.points) || 0;
+    const reqQuery = pool.request();
+    reqQuery.input("pts", sql.Decimal(18, 2), memberPoints);
+    const result = await reqQuery.query("SELECT * FROM tblMemberVoucherMaster WHERE RPUsage <= @pts ORDER BY VAmount ASC");
+    return res.status(200).json({
+      success: true,
+      memberVouchers: result.recordset || [],
+    });
+  } catch (error) {
+    console.error("❌ [MEMBER VOUCHERS ERROR]:", error.message);
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// ------------------------------------------------------------------------------
+// GET /api/paymode/mswipe/next-invoice
+// Parity with clsPaymode.GetMswipeNextInvoiceNo() (Sp_GetMswipeNextInvoiceNo)
+// ------------------------------------------------------------------------------
+router.get("/mswipe/next-invoice", async (req, res) => {
+  try {
+    const pool = await getPool();
+    if (!pool) return res.status(503).json({ success: false, message: "Database unreachable" });
+    const termCode = String(req.query.terminalCode || "HQPC1").trim();
+    const reqSp = pool.request();
+    reqSp.input("TerminalCode", sql.VarChar(10), termCode.slice(0, 10));
+    const result = await reqSp.execute("Sp_GetMswipeNextInvoiceNo");
+    return res.status(200).json({
+      success: true,
+      invoiceData: result.recordset?.[0] || null,
+    });
+  } catch (error) {
+    console.error("❌ [MSWIPE INVOICE ERROR]:", error.message);
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
 module.exports = router;

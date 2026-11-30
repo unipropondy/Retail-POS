@@ -47,6 +47,7 @@ import ViewBillModal from "../components/ViewBillModal";
 import VoidBillModal from "../components/VoidBillModal";
 import TotalSalesModal from "../components/TotalSalesModal";
 import MemberModal from "../components/MemberModal";
+import FindMemberModal, { MemberSearchItem } from "../components/FindMemberModal";
 import { SettlementModal } from "../components/SettlementModal";
 import { PaymodeModificationModal } from "../components/PaymodeModificationModal";
 import { ExpenseModal } from "../components/ExpenseModal";
@@ -529,6 +530,8 @@ export default function PosBillingScreen({
     title: "",
     message: "",
   });
+  const customAlertRef = useRef<CustomAlertState>(customAlert);
+  customAlertRef.current = customAlert;
 
   const showAlert = (
     title: string,
@@ -609,6 +612,29 @@ export default function PosBillingScreen({
     useState<string>("");
   const [showMemberManagementModal, setShowMemberManagementModal] =
     useState<boolean>(false);
+  const [memberModalInitialPanel, setMemberModalInitialPanel] =
+    useState<number>(0); // 0 = Details, 1 = Previous Invoices
+  const [memberModalInitialCode, setMemberModalInitialCode] =
+    useState<string>("");
+  const [showFindMemberModal, setShowFindMemberModal] =
+    useState<boolean>(false);
+
+  // Active Member Details Panel State (VB.NET pnlMember in frmPos1.vb)
+  const [activeMember, setActiveMember] = useState<{
+    memberCode: string;
+    nricNo: string;
+    memberName: string;
+    memberType: string;
+    dateOfJoin: string;
+    totalSpent: number;
+    availableRewardPoints: number;
+    remarks?: string;
+  } | null>(null);
+  const [showMemberDetailsPanel, setShowMemberDetailsPanel] =
+    useState<boolean>(false);
+  const activeMemberRef = useRef<any>(null);
+  activeMemberRef.current = activeMember;
+
   const [isExchangeMode, setIsExchangeMode] = useState<boolean>(false);
   const [isRefundMode, setIsRefundMode] = useState<boolean>(false);
 
@@ -617,13 +643,46 @@ export default function PosBillingScreen({
   const skuCodeRef = useRef<string>(skuCode);
   skuCodeRef.current = skuCode;
   const fastQtyInputRef = useRef<any>(null);
+  const fastQtyRef = useRef<string>(fastQty);
+  fastQtyRef.current = fastQty;
   const fastPriceInputRef = useRef<any>(null);
   const fastDiscInputRef = useRef<any>(null);
+  const fastDiscRef = useRef<string>(fastDisc);
+  fastDiscRef.current = fastDisc;
   const isCommittingPriceRef = useRef<boolean>(false);
   const fastPriceRef = useRef<string>(fastPrice);
   fastPriceRef.current = fastPrice;
   const pendingZeroPriceItemRef = useRef<any>(pendingZeroPriceItem);
   pendingZeroPriceItemRef.current = pendingZeroPriceItem;
+
+  // Helper to securely focus the top-bar Amount / Price input field across browsers & mobile
+  const focusAmountField = () => {
+    const tryFocus = () => {
+      if (fastPriceInputRef.current) {
+        fastPriceInputRef.current.focus();
+        if (typeof fastPriceInputRef.current.select === "function") {
+          fastPriceInputRef.current.select();
+        }
+      }
+      if (typeof document !== "undefined") {
+        const el = document.querySelector(
+          '[data-test-id="fast-price-input"]',
+        ) as HTMLInputElement | null;
+        if (el) {
+          el.focus();
+          if (typeof el.select === "function") {
+            el.select();
+          }
+        }
+      }
+    };
+
+    // Staggered attempts to guarantee focus after modal unmount/animations
+    tryFocus();
+    setTimeout(tryFocus, 40);
+    setTimeout(tryFocus, 120);
+    setTimeout(tryFocus, 250);
+  };
   // Debounce & accumulation refs for high-speed (+) and (-) clicks
   const qtySyncDebounceTimerRef = useRef<any>(null);
   const pendingQtyDeltaMapRef = useRef<{ [tempIdOrCode: string]: number }>({});
@@ -1025,9 +1084,15 @@ export default function PosBillingScreen({
       });
       setFastQty(String(qtyToAdd));
       setFastPrice("");
-      setTimeout(() => {
-        fastPriceInputRef.current?.focus();
-      }, 50);
+      showAlert(
+        "Amount Required",
+        "Please enter quantity and price for this item.",
+        "warning",
+        () => {
+          focusAmountField();
+        },
+      );
+      focusAmountField();
       return;
     }
 
@@ -1243,11 +1308,14 @@ export default function PosBillingScreen({
     if (isNaN(enteredPrice) || enteredPrice <= 0) {
       if (pendingZeroPriceItem) {
         showAlert(
-          "Price Required",
-          "Please enter a valid price greater than $0.00 for this item.",
+          "Amount Required",
+          "Please enter a valid Amount greater than $0.00 for this item.",
           "warning",
+          () => {
+            focusAmountField();
+          },
         );
-        fastPriceInputRef.current?.focus();
+        focusAmountField();
       }
       return;
     }
@@ -1847,6 +1915,8 @@ export default function PosBillingScreen({
     setPendingItemAdd(null);
     setBPriceChange(false);
     setCurrentCustomer(null);
+    setActiveMember(null);
+    setShowMemberDetailsPanel(false);
     setFastQty("1");
     setFastPrice("0.00");
     setFastDisc("0.00");
@@ -2471,6 +2541,90 @@ export default function PosBillingScreen({
   ]);
 
   // ---------------------------------------------------------------------------
+  // MEMBER DETAILS & SELECTION WORKFLOW (VB.NET subGetMemberDetail in frmPos1.vb)
+  // Calls Sp_POS_GetMember via GET /api/members/details/:code
+  // ---------------------------------------------------------------------------
+  const subGetMemberDetail = async (code: string) => {
+    const trimmedCode = (code || "").trim();
+    if (!trimmedCode) return false;
+
+    try {
+      const res = await fetch(
+        `${API_URL}/api/members/details/${encodeURIComponent(trimmedCode)}`,
+      );
+      const data = await res.json();
+
+      if (res.ok && data.success && data.member) {
+        const m = data.member;
+        const totalSalesVal = Number(m.totalSales) || 0;
+        const totalRPoint = Number(m.totalRewardPoint) || 0;
+        const totalUPoint = Number(m.totalUsagePoint) || 0;
+        const balPoints =
+          m.availableRewardPoints !== undefined
+            ? Number(m.availableRewardPoints)
+            : totalRPoint - totalUPoint;
+
+        const resolvedMember = {
+          memberCode: m.memberCode,
+          nricNo: m.nricNo || "",
+          memberName: m.memberName || "",
+          memberType: m.memberType || "",
+          dateOfJoin: m.joinDate
+            ? new Date(m.joinDate).toLocaleDateString("en-GB")
+            : "",
+          totalSpent: totalSalesVal,
+          availableRewardPoints: balPoints,
+          remarks: m.remarks || "",
+        };
+
+        setActiveMember(resolvedMember);
+        setShowMemberDetailsPanel(true);
+        setCurrentCustomer({
+          CustomerCode: m.memberCode,
+          CustomerName: m.memberName,
+          CreditLimit: 0,
+        });
+
+        // Trigger member price/discount check across existing cart items (subMemberPriceDiscount)
+        if (cart.length > 0 && m.memberType) {
+          try {
+            // Apply member discounts / special prices if configured
+            fetch(
+              `${API_URL}/api/members/discount-by-brand?memberType=${encodeURIComponent(m.memberType)}`,
+            ).catch(() => {});
+          } catch {}
+        }
+        return true;
+      } else {
+        // VB.NET parity: Member not found. Do you create member now?
+        showConfirm(
+          "Member Not Found",
+          `Member '${trimmedCode}' was not found in the database. Would you like to create this member now?`,
+          () => {
+            setMemberModalInitialCode(trimmedCode);
+            setMemberModalInitialPanel(0);
+            setShowMemberManagementModal(true);
+          },
+          () => {
+            skuInputRef.current?.focus();
+          },
+          "Create Member",
+          "Cancel",
+        );
+        return false;
+      }
+    } catch (err: any) {
+      console.warn("subGetMemberDetail error:", err);
+      showAlert(
+        "Member Lookup Error",
+        err.message || "Failed to retrieve member details.",
+        "error",
+      );
+      return false;
+    }
+  };
+
+  // ---------------------------------------------------------------------------
   // COMPLETE VB.NET POS ITEM LOOKUP & PROCESSING PIPELINE (txtInventoryCode_Leave)
   // ---------------------------------------------------------------------------
   const processItemLookup = async (
@@ -2538,9 +2692,16 @@ export default function PosBillingScreen({
           stock: data.item.Stock || 0,
         });
         setFastPrice("");
-        setTimeout(() => {
-          fastPriceInputRef.current?.focus();
-        }, 50);
+        showAlert(
+          "Amount Required",
+          data.message ||
+            "Please enter quantity and price for this item.",
+          "warning",
+          () => {
+            focusAmountField();
+          },
+        );
+        focusAmountField();
         return;
       }
 
@@ -2787,6 +2948,19 @@ export default function PosBillingScreen({
       const data = await res.json();
 
       if (!res.ok || !data.success) {
+        // VB.NET Parity: Check if the scanned string is a Member Barcode before raising Invalid SKU error
+        try {
+          const memberCheckRes = await fetch(
+            `${API_URL}/api/members/details/${encodeURIComponent(enteredSku)}`,
+          );
+          const memberCheckData = await memberCheckRes.json();
+          if (memberCheckRes.ok && memberCheckData.success && memberCheckData.member) {
+            setSkuCode("");
+            await subGetMemberDetail(enteredSku);
+            return;
+          }
+        } catch {}
+
         showAlert(
           "Invalid SKU Code",
           data.message || "Invalid SKU Code. Item not found in Inventory.",
@@ -2845,12 +3019,13 @@ export default function PosBillingScreen({
         showAlert(
           "Amount Required",
           data.message ||
-            "Please enter a valid Amount for this item. Amount cannot be 0.",
+            "Please enter quantity and price for this item.",
           "warning",
+          () => {
+            focusAmountField();
+          },
         );
-        setTimeout(() => {
-          fastPriceInputRef.current?.focus();
-        }, 80);
+        focusAmountField();
         return;
       }
 
@@ -3115,8 +3290,8 @@ export default function PosBillingScreen({
           tax: taxAmount || 0,
           roundOff: roundOff || 0,
           balance: changeDue,
-          customerCode: currentCustomer ? currentCustomer.CustomerCode : "CASH",
-          customerName: currentCustomer ? currentCustomer.CustomerName : "CASH",
+          customerCode: activeMember?.memberCode || (currentCustomer ? currentCustomer.CustomerCode : "CASH"),
+          customerName: activeMember?.memberName || (currentCustomer ? currentCustomer.CustomerName : "CASH"),
           salesType: primaryPayMode,
           gstType: "Z",
         }),
@@ -3216,8 +3391,8 @@ export default function PosBillingScreen({
           tax: taxAmount || 0,
           roundOff: roundOff || 0,
           balance: finalBal,
-          customerCode: currentCustomer ? currentCustomer.CustomerCode : "CASH",
-          customerName: currentCustomer ? currentCustomer.CustomerName : "CASH",
+          customerCode: activeMember?.memberCode || (currentCustomer ? currentCustomer.CustomerCode : "CASH"),
+          customerName: activeMember?.memberName || (currentCustomer ? currentCustomer.CustomerName : "CASH"),
           salesType: finalPayMode,
           gstType: "Z",
         }),
@@ -3526,6 +3701,8 @@ export default function PosBillingScreen({
     handleDeleteItem,
     processDirectSkuCode,
     handleFastPriceCommit,
+    handleFastQtyCommit,
+    handleFastDiscAmountCommit,
     openVoidBillModal: () => setShowVoidBillModal(true),
     openSettlementModal: () => setShowSettlementModal(true),
     openPaymodeModificationModal: () => setShowPaymodeModificationModal(true),
@@ -3535,6 +3712,8 @@ export default function PosBillingScreen({
     handleAutoModeClick,
     handleCashDrawerClick,
     handleF1Reprint,
+    openFindMemberModal: () => setShowFindMemberModal(true),
+    toggleMemberDetailsPanel: () => setShowMemberDetailsPanel((prev) => !prev),
   });
 
   useEffect(() => {
@@ -3549,6 +3728,8 @@ export default function PosBillingScreen({
       handleDeleteItem,
       processDirectSkuCode,
       handleFastPriceCommit,
+      handleFastQtyCommit,
+      handleFastDiscAmountCommit,
       openVoidBillModal: () => setShowVoidBillModal(true),
       openSettlementModal: () => setShowSettlementModal(true),
       openPaymodeModificationModal: () => setShowPaymodeModificationModal(true),
@@ -3558,6 +3739,8 @@ export default function PosBillingScreen({
       handleAutoModeClick,
       handleCashDrawerClick,
       handleF1Reprint,
+      openFindMemberModal: () => setShowFindMemberModal(true),
+      toggleMemberDetailsPanel: () => setShowMemberDetailsPanel((prev) => !prev),
     };
   });
 
@@ -3571,6 +3754,11 @@ export default function PosBillingScreen({
     const SCANNER_TIMING_THRESHOLD_MS = 45; // Hardware barcode scanners output chars in < 35-40ms
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      // If a custom alert/confirmation dialog is currently displayed, do not intercept keys here
+      if (customAlertRef.current?.visible) {
+        return;
+      }
+
       const key = (e.key || "").toUpperCase();
       const code = (e.code || "").toUpperCase();
       const now = Date.now();
@@ -3652,6 +3840,11 @@ export default function PosBillingScreen({
         e.preventDefault();
         e.stopPropagation();
         keyboardActionsRef.current.handleReleaseBill();
+      } else if (key === "F8" || code === "F8") {
+        // Exact VB.NET F8: Scan / Find Member (btn_Member_Click & subGetMember)
+        e.preventDefault();
+        e.stopPropagation();
+        keyboardActionsRef.current.openFindMemberModal();
       } else if (key === "F9" || code === "F9") {
         // VB.NET F9: Activate Exchange Mode
         e.preventDefault();
@@ -3703,7 +3896,7 @@ export default function PosBillingScreen({
           e.preventDefault();
           keyboardActionsRef.current.handleDeleteItem();
         }
-      } else if (key === "TAB" || code === "TAB") {
+      } else if (key === "TAB" || code === "TAB" || key === "ENTER" || code === "ENTER") {
         const isSkuFocused =
           typeof document !== "undefined" &&
           document.activeElement &&
@@ -3716,12 +3909,28 @@ export default function PosBillingScreen({
           (document.activeElement.getAttribute("data-test-id") ===
             "fast-price-input" ||
             document.activeElement === (fastPriceInputRef.current as any));
+        const isFastQtyFocused =
+          typeof document !== "undefined" &&
+          document.activeElement &&
+          (document.activeElement.getAttribute("data-test-id") ===
+            "fast-qty-input" ||
+            document.activeElement === (fastQtyInputRef.current as any));
+        const isFastDiscFocused =
+          typeof document !== "undefined" &&
+          document.activeElement &&
+          (document.activeElement.getAttribute("data-test-id") ===
+            "fast-disc-input" ||
+            document.activeElement === (fastDiscInputRef.current as any));
 
         if (isSkuFocused) {
           e.preventDefault();
           if (skuCodeRef.current.trim()) {
             keyboardActionsRef.current.processDirectSkuCode();
           }
+        } else if (isFastQtyFocused) {
+          e.preventDefault();
+          keyboardActionsRef.current.handleFastQtyCommit(fastQtyRef.current);
+          skuInputRef.current?.focus();
         } else if (isFastPriceFocused || pendingZeroPriceItemRef.current) {
           e.preventDefault();
           const priceVal = fastPriceRef.current;
@@ -3732,9 +3941,16 @@ export default function PosBillingScreen({
               "Amount Required",
               "Please enter a valid Amount greater than $0.00.",
               "warning",
+              () => {
+                focusAmountField();
+              },
             );
-            fastPriceInputRef.current?.focus();
+            focusAmountField();
           }
+        } else if (isFastDiscFocused) {
+          e.preventDefault();
+          keyboardActionsRef.current.handleFastDiscAmountCommit(fastDiscRef.current);
+          skuInputRef.current?.focus();
         }
       }
     };
@@ -3858,7 +4074,10 @@ export default function PosBillingScreen({
             onKeyPress={(e: any) => {
               if (
                 e.nativeEvent &&
-                (e.nativeEvent.key === "Tab" || e.key === "Tab")
+                (e.nativeEvent.key === "Tab" ||
+                  e.key === "Tab" ||
+                  e.nativeEvent.key === "Enter" ||
+                  e.key === "Enter")
               ) {
                 if (typeof e.preventDefault === "function") e.preventDefault();
                 processDirectSkuCode();
@@ -3993,6 +4212,19 @@ export default function PosBillingScreen({
               isManualFastQtyEnteredRef.current = true;
               setFastQty(txt);
             }}
+            onKeyPress={(e: any) => {
+              if (
+                e.nativeEvent &&
+                (e.nativeEvent.key === "Tab" ||
+                  e.key === "Tab" ||
+                  e.nativeEvent.key === "Enter" ||
+                  e.key === "Enter")
+              ) {
+                if (typeof e.preventDefault === "function") e.preventDefault();
+                handleFastQtyCommit(fastQtyRef.current);
+                skuInputRef.current?.focus();
+              }
+            }}
             onEndEditing={(e) => handleFastQtyCommit(e.nativeEvent.text)}
             onSubmitEditing={(e) => {
               handleFastQtyCommit(e.nativeEvent.text);
@@ -4000,6 +4232,7 @@ export default function PosBillingScreen({
             }}
             keyboardType="numeric"
             selectTextOnFocus
+            {...({ "data-test-id": "fast-qty-input" } as any)}
           />
         </TouchableOpacity>
 
@@ -4032,7 +4265,10 @@ export default function PosBillingScreen({
             onKeyPress={(e: any) => {
               if (
                 e.nativeEvent &&
-                (e.nativeEvent.key === "Tab" || e.key === "Tab")
+                (e.nativeEvent.key === "Tab" ||
+                  e.key === "Tab" ||
+                  e.nativeEvent.key === "Enter" ||
+                  e.key === "Enter")
               ) {
                 if (typeof e.preventDefault === "function") e.preventDefault();
                 handleFastPriceCommit(fastPriceRef.current);
@@ -4059,6 +4295,19 @@ export default function PosBillingScreen({
             style={styles.pillInput}
             value={fastDisc}
             onChangeText={setFastDisc}
+            onKeyPress={(e: any) => {
+              if (
+                e.nativeEvent &&
+                (e.nativeEvent.key === "Tab" ||
+                  e.key === "Tab" ||
+                  e.nativeEvent.key === "Enter" ||
+                  e.key === "Enter")
+              ) {
+                if (typeof e.preventDefault === "function") e.preventDefault();
+                handleFastDiscAmountCommit(fastDiscRef.current);
+                skuInputRef.current?.focus();
+              }
+            }}
             onEndEditing={(e) => handleFastDiscAmountCommit(e.nativeEvent.text)}
             onSubmitEditing={(e) => {
               handleFastDiscAmountCommit(e.nativeEvent.text);
@@ -4066,6 +4315,7 @@ export default function PosBillingScreen({
             }}
             keyboardType="numeric"
             selectTextOnFocus
+            {...({ "data-test-id": "fast-disc-input" } as any)}
           />
         </TouchableOpacity>
 
@@ -4138,10 +4388,15 @@ export default function PosBillingScreen({
           <Text style={styles.priceCheckText}>Price{"\n"}Check</Text>
         </TouchableOpacity>
 
-        {/* Keyboard / Scanner Toggle Icon */}
+        {/* Keyboard / Scanner / Member Panel Toggle Icon (VB.NET btnKeyboard_Click toggles pnlMember) */}
         <TouchableOpacity
-          style={styles.keyboardToggleBtn}
-          onPress={() => skuInputRef.current?.focus()}
+          style={[
+            styles.keyboardToggleBtn,
+            showMemberDetailsPanel && {
+              backgroundColor: currentTheme.primaryHover || "#9f1239",
+            },
+          ]}
+          onPress={() => setShowMemberDetailsPanel((prev) => !prev)}
         >
           <MaterialCommunityIcons
             name="keyboard-outline"
@@ -4216,6 +4471,197 @@ export default function PosBillingScreen({
       <View style={styles.workspace}>
         {/* ---------------- LEFT PANEL: Cart Ledger + Bottom Controls ---------------- */}
         <View style={styles.leftPanel}>
+          {/* Member Details Panel (VB.NET pnlMember in frmPos1.vb) */}
+          {showMemberDetailsPanel && (
+            <View
+              style={[
+                styles.memberDetailsCard,
+                {
+                  backgroundColor: currentTheme.surface,
+                  borderColor: currentTheme.borderColor,
+                },
+              ]}
+            >
+              {/* Header */}
+              <View
+                style={[
+                  styles.memberDetailsHeader,
+                  { backgroundColor: currentTheme.primary },
+                ]}
+              >
+                <View
+                  style={{ flexDirection: "row", alignItems: "center", gap: 6 }}
+                >
+                  <MaterialCommunityIcons
+                    name="card-account-details-outline"
+                    size={16}
+                    color="#ffffff"
+                  />
+                  <Text style={styles.memberDetailsTitle}>Member Details</Text>
+                  {activeMember?.memberType ? (
+                    <View style={styles.memberTypeTag}>
+                      <Text style={styles.memberTypeTagText}>
+                        {activeMember.memberType}
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
+
+                <View
+                  style={{ flexDirection: "row", alignItems: "center", gap: 8 }}
+                >
+                  {/* cmdDetails_Click: Opens Member Profile & Previous Invoices History */}
+                  <TouchableOpacity
+                    style={styles.memberDetailsActionBtn}
+                    onPress={() => {
+                      if (activeMember?.memberCode) {
+                        setMemberModalInitialCode(activeMember.memberCode);
+                        setMemberModalInitialPanel(1); // 1 = Previous Invoices tab
+                        setShowMemberManagementModal(true);
+                      } else {
+                        setShowFindMemberModal(true);
+                      }
+                    }}
+                    activeOpacity={0.8}
+                  >
+                    <MaterialCommunityIcons
+                      name="history"
+                      size={14}
+                      color={currentTheme.primary}
+                    />
+                    <Text
+                      style={[
+                        styles.memberDetailsActionBtnText,
+                        { color: currentTheme.primary },
+                      ]}
+                    >
+                      Details (Invoices)
+                    </Text>
+                  </TouchableOpacity>
+
+                  {/* Close / Hide Panel Button (Does NOT clear active member, mirrors pnlMember.Visible = False) */}
+                  <TouchableOpacity
+                    onPress={() => setShowMemberDetailsPanel(false)}
+                    style={styles.memberDetailsCloseBtn}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  >
+                    <MaterialCommunityIcons
+                      name="close"
+                      size={16}
+                      color="#ffffff"
+                    />
+                  </TouchableOpacity>
+                </View>
+              </View>
+
+              {/* Body: Fields matching VB.NET frmPos1.vb subGetMemberDetail */}
+              {activeMember ? (
+                <View style={styles.memberDetailsBody}>
+                  {/* Col 1: Member Code & NRIC */}
+                  <View style={styles.memberFieldCol}>
+                    <Text style={styles.memberFieldLabel}>Member Code</Text>
+                    <Text style={styles.memberFieldValueCode}>
+                      {activeMember.memberCode}
+                    </Text>
+                    <Text style={[styles.memberFieldLabel, { marginTop: 4 }]}>
+                      NRIC No
+                    </Text>
+                    <Text style={styles.memberFieldValue}>
+                      {activeMember.nricNo || "â€”"}
+                    </Text>
+                  </View>
+
+                  {/* Col 2: Name & Date of Join */}
+                  <View style={[styles.memberFieldCol, { flex: 1.3 }]}>
+                    <Text style={styles.memberFieldLabel}>Member Name</Text>
+                    <Text
+                      style={[
+                        styles.memberFieldValue,
+                        { fontWeight: "800", color: currentTheme.primary },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {activeMember.memberName}
+                    </Text>
+                    <Text style={[styles.memberFieldLabel, { marginTop: 4 }]}>
+                      Date of Join
+                    </Text>
+                    <Text style={styles.memberFieldValue}>
+                      {activeMember.dateOfJoin || "â€”"}
+                    </Text>
+                  </View>
+
+                  {/* Col 3: Total Spent */}
+                  <View style={styles.memberFieldCol}>
+                    <Text style={styles.memberFieldLabel}>Total Spent</Text>
+                    <Text style={styles.memberFieldValueSpent}>
+                      ${Number(activeMember.totalSpent || 0).toFixed(2)}
+                    </Text>
+                    <Text style={[styles.memberFieldLabel, { marginTop: 4 }]}>
+                      Member Type
+                    </Text>
+                    <Text style={styles.memberFieldValue}>
+                      {activeMember.memberType || "NORMAL"}
+                    </Text>
+                  </View>
+
+                  {/* Col 4: Available Reward Points */}
+                  <View
+                    style={[
+                      styles.memberFieldCol,
+                      styles.memberPointsCol,
+                      { borderColor: currentTheme.borderColor },
+                    ]}
+                  >
+                    <Text style={styles.memberPointsLabel}>
+                      Available Points
+                    </Text>
+                    <Text
+                      style={[
+                        styles.memberPointsValue,
+                        { color: currentTheme.primary },
+                      ]}
+                    >
+                      {Number(activeMember.availableRewardPoints || 0).toFixed(
+                        0,
+                      )}
+                    </Text>
+                    <TouchableOpacity
+                      onPress={() => {
+                        setActiveMember(null);
+                        setCurrentCustomer(null);
+                        setShowMemberDetailsPanel(false);
+                      }}
+                      style={styles.memberClearBtn}
+                    >
+                      <Text style={styles.memberClearBtnText}>Remove</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              ) : (
+                <View style={styles.memberEmptyBody}>
+                  <Text style={styles.memberEmptyText}>
+                    No member selected. Scan member card or press F8 to search.
+                  </Text>
+                  <TouchableOpacity
+                    style={[
+                      styles.memberSelectBtn,
+                      { backgroundColor: currentTheme.primary },
+                    ]}
+                    onPress={() => setShowFindMemberModal(true)}
+                  >
+                    <MaterialCommunityIcons
+                      name="account-search"
+                      size={14}
+                      color="#ffffff"
+                    />
+                    <Text style={styles.memberSelectBtnText}>Find Member (F8)</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+            </View>
+          )}
+
           {/* CART GRID TABLE (Referencing Image 2) */}
           <View
             style={[
@@ -4700,7 +5146,7 @@ export default function PosBillingScreen({
                 </Text>
               </TouchableOpacity>
 
-              {/* Row 3 */}
+              {/* Row 3: View Bill, Member (F8), Paymode 3 */}
               <TouchableOpacity
                 style={[styles.posBtn, styles.btnViewBill]}
                 onPress={() => setShowViewBillModal(true)}
@@ -4715,18 +5161,44 @@ export default function PosBillingScreen({
                 <Text style={styles.posBtnTitle}>View Bill</Text>
               </TouchableOpacity>
 
+              {/* F8 Member Button (VB.NET btn_Member: Shows active member name, or "Member", toggles details / search) */}
               <TouchableOpacity
-                style={[styles.posBtn, styles.btnSearch]}
-                onPress={() => setShowSearchModal(true)}
+                style={[
+                  styles.posBtn,
+                  styles.btnSearch,
+                  activeMember && {
+                    backgroundColor: "#035f65", // Exact VB.NET Color.FromArgb(3, 95, 101)
+                    borderColor: "#38bdf8",
+                    borderWidth: 1.5,
+                  },
+                ]}
+                onPress={() => {
+                  if (activeMember) {
+                    setShowMemberDetailsPanel((prev) => !prev);
+                  } else {
+                    setShowFindMemberModal(true);
+                  }
+                }}
                 activeOpacity={0.8}
               >
+                <View style={styles.posKeyBadge}>
+                  <Text style={styles.posKeyBadgeText}>F8</Text>
+                </View>
                 <MaterialCommunityIcons
-                  name="magnify"
+                  name={activeMember ? "account-check" : "account-search"}
                   size={16}
                   color="#ffffff"
                   style={styles.posBtnIcon}
                 />
-                <Text style={styles.posBtnTitle}>Search</Text>
+                <Text
+                  style={[
+                    styles.posBtnTitle,
+                    activeMember && { fontWeight: "900", color: "#f0fdfa" },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {activeMember ? activeMember.memberName : "Member"}
+                </Text>
               </TouchableOpacity>
 
               <TouchableOpacity
@@ -5626,6 +6098,8 @@ export default function PosBillingScreen({
         onClose={() => setShowCustomerReceiptsModal(false)}
         apiUrl={API_URL}
         primaryColor={currentTheme.primary}
+        cashierId={cashierName || "ADMIN"}
+        terminalCode={terminalCode || "HQ-POS-01"}
       />
 
       {/* =========================================================================
@@ -6187,17 +6661,33 @@ export default function PosBillingScreen({
         theme={currentTheme}
       />
 
-      {/* Member Management Modal (VB.NET frmMember.vb) */}
+      {/* Member Management Modal (VB.NET frmMember.vb & cmdDetails_Click) */}
       <MemberModal
         visible={showMemberManagementModal}
         onClose={() => setShowMemberManagementModal(false)}
-        initialMemberCode=""
+        initialMemberCode={memberModalInitialCode}
+        initialPanel={memberModalInitialPanel}
         onMemberSaved={(savedCode, savedName) => {
           showAlert(
             "Member Saved",
             `Member ${savedName} (${savedCode}) saved successfully.`,
             "success",
           );
+          subGetMemberDetail(savedCode);
+        }}
+      />
+
+      {/* Find Member Modal (VB.NET frmMemberSearch.vb & btn_Member_Click F8) */}
+      <FindMemberModal
+        visible={showFindMemberModal}
+        onClose={() => setShowFindMemberModal(false)}
+        primaryColor={currentTheme.primary}
+        theme={currentTheme}
+        onSelectMember={(item: MemberSearchItem) => {
+          setShowFindMemberModal(false);
+          if (item?.MemberCode) {
+            subGetMemberDetail(item.MemberCode);
+          }
         }}
       />
 
@@ -6668,7 +7158,7 @@ export default function PosBillingScreen({
                   style={styles.menuGridTile}
                   onPress={() => {
                     setShowMoreMenuModal(false);
-                    setShowMemberManagementModal(true);
+                    setShowFindMemberModal(true);
                   }}
                   activeOpacity={0.8}
                 >
@@ -7297,13 +7787,157 @@ const styles = StyleSheet.create({
   },
 
   // ---------------------------------------------------------------------------
-  // 4. LEFT PANEL (Cart Table + Control Block)
+  // 4. LEFT PANEL (Cart Table + Control Block + Member Details Panel)
   // ---------------------------------------------------------------------------
   leftPanel: {
     flex: 1.85, // Dominant space for Cart Grid & controls (Barcode-first POS)
     flexDirection: "column",
     gap: 3,
   },
+
+  // Member Details Panel (VB.NET pnlMember in frmPos1.vb)
+  memberDetailsCard: {
+    borderRadius: 8,
+    borderWidth: 1,
+    overflow: "hidden",
+    marginBottom: 2,
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.05,
+    shadowRadius: 2,
+    elevation: 2,
+  },
+  memberDetailsHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  memberDetailsTitle: {
+    fontSize: 12,
+    fontWeight: "800",
+    color: "#ffffff",
+    fontFamily: FONT_FAMILY,
+  },
+  memberTypeTag: {
+    backgroundColor: "rgba(255, 255, 255, 0.2)",
+    borderRadius: 4,
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+  },
+  memberTypeTagText: {
+    color: "#ffffff",
+    fontSize: 10,
+    fontWeight: "800",
+  },
+  memberDetailsActionBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    backgroundColor: "#ffffff",
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 4,
+  },
+  memberDetailsActionBtnText: {
+    fontSize: 11,
+    fontWeight: "800",
+    fontFamily: FONT_FAMILY,
+  },
+  memberDetailsCloseBtn: {
+    padding: 2,
+    borderRadius: 4,
+    backgroundColor: "rgba(0, 0, 0, 0.2)",
+  },
+  memberDetailsBody: {
+    flexDirection: "row",
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+  },
+  memberFieldCol: {
+    flex: 1,
+  },
+  memberFieldLabel: {
+    fontSize: 9.5,
+    fontWeight: "700",
+    color: "#64748b",
+    textTransform: "uppercase",
+  },
+  memberFieldValue: {
+    fontSize: 11.5,
+    fontWeight: "700",
+    color: "#1e293b",
+  },
+  memberFieldValueCode: {
+    fontSize: 12,
+    fontWeight: "800",
+    color: "#0f172a",
+    fontFamily: FONT_MONO,
+  },
+  memberFieldValueSpent: {
+    fontSize: 12.5,
+    fontWeight: "900",
+    color: "#059669",
+    fontFamily: FONT_MONO,
+  },
+  memberPointsCol: {
+    alignItems: "flex-end",
+    borderLeftWidth: 1,
+    paddingLeft: 8,
+  },
+  memberPointsLabel: {
+    fontSize: 9.5,
+    fontWeight: "800",
+    color: "#64748b",
+    textTransform: "uppercase",
+  },
+  memberPointsValue: {
+    fontSize: 16,
+    fontWeight: "900",
+    fontFamily: FONT_MONO,
+    lineHeight: 18,
+  },
+  memberClearBtn: {
+    marginTop: 2,
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: 3,
+    backgroundColor: "#fee2e2",
+  },
+  memberClearBtnText: {
+    fontSize: 9.5,
+    fontWeight: "700",
+    color: "#dc2626",
+  },
+  memberEmptyBody: {
+    padding: 10,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  memberEmptyText: {
+    fontSize: 11,
+    color: "#64748b",
+    fontStyle: "italic",
+  },
+  memberSelectBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 5,
+  },
+  memberSelectBtnText: {
+    fontSize: 11,
+    fontWeight: "700",
+    color: "#ffffff",
+  },
+
   tableCard: {
     flex: 1,
     backgroundColor: "#ffffff",

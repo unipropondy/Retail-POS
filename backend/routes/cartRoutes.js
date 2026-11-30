@@ -1231,6 +1231,8 @@ router.post('/checkout', async (req, res) => {
       }
 
       // 4. Save Payment Mode Detail via sp_POS_PayModeDetail (supports split payments or single mode)
+      // Exact parity with frmPos1.vb (Lines 2543-2546):
+      // If sPayMode = "CASH", nPayAmount = nPayAmount - Val(lblReturn.Text) (net cash received recorded in DB)
       const payList = (payments && Array.isArray(payments) && payments.length > 0)
         ? payments.filter(p => Number(p.amount) > 0)
         : [{ payMode: payMode || 'CASH', amount: finalNetTotal, slipNo: '' }];
@@ -1239,39 +1241,170 @@ router.post('/checkout', async (req, res) => {
         payList.push({ payMode: payMode || 'CASH', amount: finalNetTotal, slipNo: '' });
       }
 
+      // Fetch active commission rates from tblInvPaymode
+      let paymodeCommissions = {};
+      try {
+        const commReq = new sql.Request(transaction);
+        const commRes = await commReq.query("SELECT RTRIM(LTRIM(UPPER(PayMode))) AS PayMode, ISNULL(Commission, 0) AS Commission FROM tblInvPaymode WHERE Active = 1");
+        if (commRes.recordset) {
+          commRes.recordset.forEach(c => {
+            paymodeCommissions[c.PayMode] = Number(c.Commission) || 0;
+          });
+        }
+      } catch (commErr) {
+        console.warn('⚠️ [COMMISSION FETCH WARN]:', commErr.message);
+      }
+
       let hasCreditPaymode = false;
+      let remainingChangeToDeduct = finalBalance; // change due
+
       for (const p of payList) {
         const pMode = String(p.payMode || 'CASH').trim().toUpperCase();
         if (pMode === 'CREDIT') {
           hasCreditPaymode = true;
         }
 
+        // Amount entered for this payment mode
+        const pAmt = Number(p.amount) || 0;
+        let recordedAmount = pAmt;
+
+        // In VB.NET: If cashier entered the full tendered cash in the CASH row (e.g. $10 on a $4 bill),
+        // nPayAmount is reduced by change due so net sale cash is recorded.
+        // But if cashier entered the allocated split portion (e.g. $4), pAmt is already the net amount.
+        if (pMode === 'CASH' && remainingChangeToDeduct > 0 && pAmt > finalNetTotal) {
+          recordedAmount = Math.max(0, pAmt - remainingChangeToDeduct);
+          remainingChangeToDeduct = 0;
+        }
+
+        // Commission calculation (if configured on paymode)
+        const commRate = paymodeCommissions[pMode] || 0;
+        const commAmount = commRate > 0 ? parseFloat(((recordedAmount * commRate) / 100).toFixed(2)) : (Number(p.commission) || 0);
+
         const payReq = new sql.Request(transaction);
         payReq.input('InvoiceNo', sql.VarChar(10), officialInvoiceNo.slice(0, 10));
         payReq.input('sDate', sql.DateTime, new Date());
-        payReq.input('PayMode', sql.VarChar(20), String(p.payMode || 'CASH').trim().slice(0, 10));
-        payReq.input('Amount', sql.Money, Number(p.amount) || 0);
-        payReq.input('Commision', sql.Money, 0);
+        payReq.input('PayMode', sql.VarChar(20), pMode.slice(0, 10));
+        payReq.input('Amount', sql.Money, recordedAmount);
+        payReq.input('Commision', sql.Money, commAmount);
         payReq.input('SlipNo', sql.VarChar(10), String(p.slipNo || '').trim().slice(0, 10));
         payReq.input('UserID', sql.VarChar(10), String(cashierId || 'UPS').trim().slice(0, 10));
 
         await payReq.execute('sp_POS_PayModeDetail');
       }
 
-      // If sale has CREDIT tender, post to Accounts Receivable ledger (exact parity with frmPos1.vb:2610-2628)
+      // If sale has CREDIT tender, post to Accounts Receivable ledger (exact parity with frmPos1.vb:2631-2649 & clsSales.vb)
       if (hasCreditPaymode) {
         try {
-          const postReq = new sql.Request(transaction);
-          postReq.input('inv', sql.VarChar(50), officialInvoiceNo);
-          postReq.input('uid', sql.VarChar(50), String(cashierId || 'UPS'));
-          await postReq.query(`
-            IF EXISTS (SELECT 1 FROM sys.procedures WHERE name = 'sp_PostSalesInvoice')
-              EXEC sp_PostSalesInvoice @inv, @uid;
-            IF EXISTS (SELECT 1 FROM sys.procedures WHERE name = 'sp_insert_AccountsReceivable')
-              EXEC sp_insert_AccountsReceivable @inv, @uid;
-          `);
+          const creditPaymentLine = payList.find(p => String(p.payMode).trim().toUpperCase() === 'CREDIT');
+          const creditAmount = creditPaymentLine ? Number(creditPaymentLine.amount) || 0 : finalNetTotal;
+          const targetCustCode = String(customerCode || 'CASH').trim();
+
+          // Fetch customer or member details if available
+          let custName = String(customerName || 'CASH').trim();
+          let custAddr1 = '';
+          let custAddr2 = '';
+          let custPhone = '';
+          try {
+            const custInfoReq = new sql.Request(transaction);
+            custInfoReq.input('cCode', sql.VarChar(50), targetCustCode);
+            const custInfoRes = await custInfoReq.query('SELECT TOP 1 CustomerName, Address1, Address2, Phone FROM tblInvCustomer WHERE RTRIM(LTRIM(CustomerCode)) = @cCode');
+            if (custInfoRes.recordset && custInfoRes.recordset.length > 0) {
+              const cRow = custInfoRes.recordset[0];
+              if (cRow.CustomerName) custName = String(cRow.CustomerName).trim();
+              if (cRow.Address1) custAddr1 = String(cRow.Address1).trim();
+              if (cRow.Address2) custAddr2 = String(cRow.Address2).trim();
+              if (cRow.Phone) custPhone = String(cRow.Phone).trim();
+            } else {
+              // Check tblMember if not in tblInvCustomer
+              const memInfoReq = new sql.Request(transaction);
+              memInfoReq.input('mCode', sql.VarChar(50), targetCustCode);
+              const memInfoRes = await memInfoReq.query("SELECT TOP 1 MemberName, Address1, Address2, COALESCE(NULLIF(Mobile, ''), NULLIF(ResPhone, ''), NULLIF(OffPhone, ''), '') AS Phone FROM tblMember WHERE RTRIM(LTRIM(MemberCode)) = @mCode");
+              if (memInfoRes.recordset && memInfoRes.recordset.length > 0) {
+                const mRow = memInfoRes.recordset[0];
+                if (mRow.MemberName) custName = String(mRow.MemberName).trim();
+                if (mRow.Address1) custAddr1 = String(mRow.Address1).trim();
+                if (mRow.Address2) custAddr2 = String(mRow.Address2).trim();
+                if (mRow.Phone) custPhone = String(mRow.Phone).trim();
+              }
+            }
+          } catch (cErr) {
+            console.warn('⚠️ [CUSTOMER/MEMBER INFO FETCH WARN]:', cErr.message);
+          }
+
+          // 1. Create/Ensure Header in tblSalesInvoiceHeader via sp_creditSalesinvoiceHeader
+          const creditHdrReq = new sql.Request(transaction);
+          creditHdrReq.input('InvoiceNo', sql.Char(20), officialInvoiceNo.slice(0, 20));
+          creditHdrReq.input('sDate', sql.DateTime, new Date());
+          creditHdrReq.input('CustomerCode', sql.Char(20), targetCustCode.slice(0, 20));
+          creditHdrReq.input('CustomerName', sql.Char(50), custName.slice(0, 50));
+          creditHdrReq.input('TenderAmount', sql.Decimal(18, 3), creditAmount);
+          creditHdrReq.input('TotalValue', sql.Decimal(18, 3), finalTotalValue);
+          creditHdrReq.input('NetTotal', sql.Decimal(18, 3), finalNetTotal);
+          creditHdrReq.input('Address1', sql.Char(50), custAddr1.slice(0, 50));
+          creditHdrReq.input('Address2', sql.Char(50), custAddr2.slice(0, 50));
+          creditHdrReq.input('Phone', sql.Char(15), custPhone.slice(0, 15));
+          creditHdrReq.input('gst', sql.Decimal(18, 3), finalGst);
+          creditHdrReq.input('DetailDiscount', sql.Decimal(18, 3), finalDetailDiscount);
+          creditHdrReq.input('NetDiscount', sql.Decimal(18, 3), finalBillDiscount);
+          creditHdrReq.input('TerminalCode', sql.VarChar(20), termCode.slice(0, 20));
+          creditHdrReq.input('UserID', sql.Char(10), String(cashierId || 'UPS').slice(0, 10));
+          await creditHdrReq.execute('sp_creditSalesinvoiceHeader');
+
+          // 2. Insert line items into tblSalesInvoiceDetail via sp_creditSalesinvoicedetail
+          for (const it of items) {
+            const invCode = String(it.code || '').trim();
+            const qtyNum = Number(it.qty) || 1;
+            const priceNum = Number(it.price) || 0;
+            const totalVal = parseFloat((qtyNum * priceNum).toFixed(2));
+            const discNum = Number(it.disc) || 0;
+            const netAmount = qtyNum < 0 ? parseFloat((totalVal - discNum).toFixed(2)) : Math.max(0, parseFloat((totalVal - discNum).toFixed(2)));
+            const gstPrec = Number(it.gstPrec) || 0;
+            const gstVal = gstPrec > 0 ? parseFloat(((netAmount * gstPrec) / (100 + gstPrec)).toFixed(2)) : 0;
+            const actualSalesVal = parseFloat((netAmount - gstVal).toFixed(2));
+
+            const crDtlReq = new sql.Request(transaction);
+            crDtlReq.input('InvoiceNo', sql.Char(20), officialInvoiceNo.slice(0, 20));
+            crDtlReq.input('InventoryCode', sql.Char(20), invCode.slice(0, 20));
+            crDtlReq.input('Description', sql.NVarChar(200), String(it.description || '').slice(0, 200));
+            crDtlReq.input('Qty', sql.Decimal(18, 4), qtyNum);
+            crDtlReq.input('Price', sql.Decimal(18, 4), priceNum);
+            crDtlReq.input('TotalValue', sql.Decimal(18, 4), totalVal);
+            crDtlReq.input('Discount', sql.Decimal(18, 4), discNum);
+            crDtlReq.input('NetDiscount', sql.Decimal(18, 4), discNum);
+            crDtlReq.input('NetAmount', sql.Decimal(18, 4), netAmount);
+            crDtlReq.input('ActualSales', sql.Decimal(18, 4), actualSalesVal);
+            crDtlReq.input('Gst', sql.Decimal(18, 4), gstVal);
+            crDtlReq.input('TaxPerc', sql.Decimal(18, 4), gstPrec);
+            crDtlReq.input('DeptCode', sql.Char(10), 'GENERAL');
+            crDtlReq.input('UserID', sql.Char(10), String(cashierId || 'UPS').slice(0, 10));
+            crDtlReq.input('PosRemarks', sql.NVarChar(20), '');
+            await crDtlReq.execute('sp_creditSalesinvoicedetail');
+          }
+
+          // 3. Mark sales invoice as posted (exact parity with fncUpdateIspoted: UPDATE tblSalesInvoiceHeader SET isPosted=1)
+          const markPostedReq = new sql.Request(transaction);
+          markPostedReq.input('invNo', sql.VarChar(20), officialInvoiceNo);
+          markPostedReq.input('uId', sql.VarChar(20), String(cashierId || 'UPS'));
+          await markPostedReq.query('UPDATE tblSalesInvoiceHeader SET isPosted = 1, PostedBy = @uId, PostedDate = GETDATE() WHERE RTRIM(LTRIM(SalesInvoiceNo)) = RTRIM(LTRIM(@invNo))');
+
+          // 4. Insert into tblAccountsReceivable via sp_insert_AccountsReceivable (fncAccountsReceivable parity)
+          const arInsertReq = new sql.Request(transaction);
+          arInsertReq.input('salesInvoiceNo', sql.VarChar(20), officialInvoiceNo);
+          arInsertReq.input('createUser', sql.VarChar(20), String(cashierId || 'UPS'));
+          await arInsertReq.execute('sp_insert_AccountsReceivable');
+
+          // 5. Update BalanceAmt and PaidAmt if split payment (fncUpdateBalAmt parity: BalanceAmt = creditAmount, PaidAmt = finalNetTotal - creditAmount)
+          const nonCreditPaid = Math.max(0, parseFloat((finalNetTotal - creditAmount).toFixed(2)));
+          const updateBalReq = new sql.Request(transaction);
+          updateBalReq.input('invNo', sql.VarChar(20), officialInvoiceNo);
+          updateBalReq.input('balAmt', sql.Decimal(18, 4), creditAmount);
+          updateBalReq.input('paidAmt', sql.Decimal(18, 4), nonCreditPaid);
+          await updateBalReq.query('UPDATE tblAccountsReceivable SET BalanceAmt = @balAmt, Paidamt = @paidAmt WHERE RTRIM(LTRIM(TranNo)) = RTRIM(LTRIM(@invNo))');
+
+          console.log(`✅ [CREDIT A/R POSTED]: Invoice ${officialInvoiceNo} recorded in tblAccountsReceivable (Balance: $${creditAmount}, Paid: $${nonCreditPaid})`);
         } catch (arErr) {
-          console.warn('⚠️ [A/R POSTING WARN]:', arErr.message);
+          console.error('❌ [A/R POSTING ERROR]:', arErr.message);
+          throw new Error('Failed to record Credit Sale into Accounts Receivable: ' + arErr.message);
         }
       }
 

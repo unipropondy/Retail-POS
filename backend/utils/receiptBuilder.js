@@ -671,11 +671,92 @@ function buildDayEndReceipt(params) {
   return b.getBuffer();
 }
 
+// ==============================================================================
+// CUSTOMER RECEIVABLE RECEIPT (Accounts Receipt Parity)
+// Matches frmCustomerReceiveEntry.vb reprint & direct spooling
+// ==============================================================================
+function buildCustomerReceivableReceipt(params) {
+  const b = new ReceiptBuilder(42);
+  const payModeUpper = String(params.payMode || 'CASH').toUpperCase();
+  if (params.kickDrawerOnCash || payModeUpper.includes('CASH')) {
+    b.kickDrawer();
+  }
+
+  const company = params.company || {};
+  b.alignCenter();
+  b.setBold(true).setDoubleHeight(true);
+  b.textLine(company.CompanyName || company.Name || 'RETAIL SUPERMARKET');
+  b.setDoubleHeight(false).setBold(false);
+
+  if (company.Address1) b.textLine(company.Address1);
+  if (company.Address2) b.textLine(company.Address2);
+  const cityZip = [company.Country, company.PostalCode].filter(Boolean).join(' - ');
+  if (cityZip) b.textLine(cityZip);
+  if (company.GSTRegNo) b.textLine(`GST Reg No : ${company.GSTRegNo}`);
+
+  b.lineFeed();
+  if (params.isReprint) {
+    b.setBold(true).textLine('*** DUPLICATE RECEIPT ***').setBold(false);
+  } else {
+    b.setBold(true).textLine('*** CUSTOMER RECEIPT ***').setBold(false);
+  }
+  b.doubleDivider();
+
+  b.alignLeft();
+  b.row(`Receipt No: ${params.receiptNo || ''}`, `Date: ${params.receiptDate || new Date().toLocaleDateString('en-GB')}`);
+  b.row(`Customer  : ${params.customerCode || ''}`, `Term: ${params.counter || params.terminalCode || 'HQ-POS'}`);
+  if (params.customerName) b.textLine(`Name      : ${params.customerName}`);
+  b.row(`Pay Mode  : ${params.payMode || 'CASH'}`, `Cashier: ${params.cashier || 'ADMIN'}`);
+
+  if (payModeUpper !== 'CASH') {
+    if (params.bankCode || params.bankName) {
+      b.textLine(`Bank      : ${[params.bankCode, params.bankName].filter(Boolean).join(' - ')}`);
+    }
+    if (params.chequeNo) {
+      b.textLine(`Cheque No : ${params.chequeNo}  Date: ${params.chequeDate || ''}`);
+    }
+  }
+
+  if (params.remarks) {
+    b.textLine(`Remarks   : ${params.remarks}`);
+  }
+
+  b.divider('-');
+  b.textLine('Tran No        Tran Date    Amount Paid');
+  b.divider('-');
+
+  const items = Array.isArray(params.items) ? params.items : [];
+  for (const it of items) {
+    const tNo = String(it.tranNo || it.TranNo || '').substring(0, 14).padEnd(15, ' ');
+    const tDate = String(it.tranDate || it.TranDate || '').substring(0, 10).padEnd(12, ' ');
+    const pAmt = `$${Number(it.paidUp || it.amountToPay || it.amount || 0).toFixed(2)}`.padStart(15, ' ');
+    b.textLine(`${tNo}${tDate}${pAmt}`);
+    if (it.referenceNo || it.refNo) {
+      b.textLine(`  Ref: ${it.referenceNo || it.refNo}`);
+    }
+  }
+
+  b.divider('-');
+  b.setBold(true);
+  b.row('Total Amount Paid :', `$${Number(params.totalAmount || 0).toFixed(2)}`);
+  b.setBold(false);
+  b.divider('-');
+
+  b.alignCenter();
+  b.textLine('OFFICIAL RECEIPT');
+  b.textLine('THANK YOU FOR YOUR PAYMENT');
+  b.lineFeed(2);
+  b.cutPaper();
+
+  return b.getBuffer();
+}
+
 module.exports = {
   ReceiptBuilder,
   buildSaleReceipt,
   buildSettlementReceipt,
   buildDayEndReceipt,
+  buildCustomerReceivableReceipt,
   buildTemplate1Receipt,
   buildTemplate2Receipt,
   buildTemplate3Receipt,

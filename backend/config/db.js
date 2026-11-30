@@ -49,8 +49,9 @@ const dbConfig = {
     idleTimeoutMillis: 60000,
   },
 
-  // Connection timeout in milliseconds (8 seconds)
-  connectionTimeout: 8000,
+  // Connection timeout in milliseconds (25 seconds for reliable Radmin VPN latency)
+  connectionTimeout: 25000,
+  requestTimeout: 25000,
 };
 
 // Variable holding the active pool promise

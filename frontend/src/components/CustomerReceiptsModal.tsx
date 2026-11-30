@@ -1,12 +1,15 @@
 // ==============================================================================
+// Author: JAVITH, BAVANI
 // Project: Supermarket Retail POS
-// Module: Customer Receipts Modal (frmCustomerReceipts.vb Parity)
+// Module: Customer Receipts & Credit Receivables (frmCustomerReceipts.vb Parity)
 // File: frontend/src/components/CustomerReceiptsModal.tsx
-// Description: Matches legacy frmCustomerReceipts.vb:
-//              - Tabs: Uncleared (Outstanding Credit Receivables) & Cleared (Settled Receipts)
-//              - Live search by Customer Code or Customer Name
-//              - Displays Outstanding Balance, Transaction Amount, Cheque info, and Receipt numbers
-//              - Zero hardcoding: Data-driven directly from SQL Server
+// Description: Matches Screenshot 1 (Customer Receipts & Credit Receivables):
+//              - Header: Maroon (#800020 / #881337) with Customer Receipts icon & circular Close X
+//              - Tabs: Uncleared Receivables (count) & Cleared Receipts (count)
+//              - Customer search by Code or Name with Search button
+//              - Table columns: CUSTOMER CODE, CUSTOMER NAME, BALANCE DUE ($), TRAN AMOUNT ($), CHEQUE NO, ACTION
+//              - Action: [💵 Receive] button opens Customer Receivable Payment Entry Screen
+//              - Footer: Total Outstanding Balance ($XX.XX in bold red) and [❌ Close (Esc)] button
 // ==============================================================================
 
 import React, { useState, useEffect, useRef } from "react";
@@ -22,6 +25,7 @@ import {
   Platform,
 } from "react-native";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
+import CustomerReceiveEntryModal from "./CustomerReceiveEntryModal";
 
 interface UnclearedRow {
   CustomerCode: string;
@@ -49,33 +53,80 @@ interface CustomerReceiptsModalProps {
   onClose: () => void;
   apiUrl: string;
   primaryColor?: string;
+  cashierId?: string;
+  terminalCode?: string;
 }
 
 export default function CustomerReceiptsModal({
   visible,
   onClose,
   apiUrl,
-  primaryColor = "#155d36",
+  primaryColor = "#881337", // Matching Reference Screenshot 1 Maroon
+  cashierId = "UPS",
+  terminalCode = "HQ-POS-01",
 }: CustomerReceiptsModalProps) {
   const [activeTab, setActiveTab] = useState<"UNCLEARED" | "CLEARED">("UNCLEARED");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [unclearedList, setUnclearedList] = useState<UnclearedRow[]>([]);
   const [clearedList, setClearedList] = useState<ClearedRow[]>([]);
+  const [masterUncleared, setMasterUncleared] = useState<UnclearedRow[]>([]);
+  const [masterCleared, setMasterCleared] = useState<ClearedRow[]>([]);
   const [errorMsg, setErrorMsg] = useState<string>("");
+  const [reprintingNo, setReprintingNo] = useState<string>("");
+  const [reprintSuccessMsg, setReprintSuccessMsg] = useState<string>("");
+
+  // Customer Receive Entry Modal State (Screenshot 2)
+  const [showReceiveEntryModal, setShowReceiveEntryModal] = useState<boolean>(false);
+  const [selectedCustomer, setSelectedCustomer] = useState<{ code: string; name: string } | null>(null);
 
   const searchInputRef = useRef<any>(null);
+
+  const filterListLocally = (
+    txt: string,
+    uSource: UnclearedRow[] = masterUncleared,
+    cSource: ClearedRow[] = masterCleared
+  ) => {
+    const q = txt.trim().toLowerCase();
+    if (!q) {
+      setUnclearedList(uSource);
+      setClearedList(cSource);
+      return;
+    }
+    const filteredU = uSource.filter(
+      (r) =>
+        r.CustomerCode.toLowerCase().includes(q) ||
+        (r.CustomerName && r.CustomerName.toLowerCase().includes(q)) ||
+        (r.ChequeNo && r.ChequeNo.toLowerCase().includes(q))
+    );
+    const filteredC = cSource.filter(
+      (r) =>
+        r.CustomerCode.toLowerCase().includes(q) ||
+        (r.CustomerName && r.CustomerName.toLowerCase().includes(q)) ||
+        (r.ReceiptNo && r.ReceiptNo.toLowerCase().includes(q)) ||
+        (r.ChequeNo && r.ChequeNo.toLowerCase().includes(q))
+    );
+    setUnclearedList(filteredU);
+    setClearedList(filteredC);
+  };
 
   const fetchCustomerReceipts = async (query: string = "") => {
     try {
       setIsLoading(true);
       setErrorMsg("");
-      const url = `${apiUrl}/api/customer-receipts/list?search=${encodeURIComponent(query.trim())}`;
+      const cleanQ = query.trim();
+      const url = `${apiUrl}/api/customer-receipts/list?search=${encodeURIComponent(cleanQ)}`;
       const res = await fetch(url);
       const data = await res.json();
       if (res.ok && data.success) {
-        setUnclearedList(data.uncleared || []);
-        setClearedList(data.cleared || []);
+        const uList: UnclearedRow[] = data.uncleared || [];
+        const cList: ClearedRow[] = data.cleared || [];
+        setUnclearedList(uList);
+        setClearedList(cList);
+        if (!cleanQ) {
+          setMasterUncleared(uList);
+          setMasterCleared(cList);
+        }
       } else {
         setErrorMsg(data.message || "Failed to load customer receipts.");
       }
@@ -96,8 +147,60 @@ export default function CustomerReceiptsModal({
     }
   }, [visible]);
 
+  // Handle ESC key on Web desktop
+  useEffect(() => {
+    if (!visible || Platform.OS !== "web") return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (showReceiveEntryModal) {
+          setShowReceiveEntryModal(false);
+        } else {
+          onClose();
+        }
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [visible, showReceiveEntryModal, onClose]);
+
+  const handleSearchChange = (txt: string) => {
+    setSearchQuery(txt);
+    filterListLocally(txt, masterUncleared, masterCleared);
+  };
+
   const handleSearchSubmit = () => {
-    fetchCustomerReceipts(searchQuery);
+    if (searchQuery.trim()) {
+      filterListLocally(searchQuery, masterUncleared, masterCleared);
+      fetchCustomerReceipts(searchQuery);
+    } else {
+      setUnclearedList(masterUncleared);
+      setClearedList(masterCleared);
+      fetchCustomerReceipts("");
+    }
+  };
+
+  const handleReprintReceipt = async (receiptNo: string) => {
+    if (!receiptNo) return;
+    try {
+      setReprintingNo(receiptNo);
+      setReprintSuccessMsg("");
+      const res = await fetch(`${apiUrl}/api/customer-receipts/reprint`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ receiptNo, terminalCode }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setReprintSuccessMsg(`Receipt ${receiptNo} spooled to printer successfully.`);
+        setTimeout(() => setReprintSuccessMsg(""), 3500);
+      } else {
+        alert(data.message || "Failed to reprint receipt.");
+      }
+    } catch (err: any) {
+      alert(err.message || "Network error reprinting receipt.");
+    } finally {
+      setReprintingNo("");
+    }
   };
 
   const totalUnclearedBalance = unclearedList.reduce(
@@ -106,46 +209,46 @@ export default function CustomerReceiptsModal({
   );
 
   return (
-    <Modal
-      visible={visible}
-      transparent
-      animationType="fade"
-      onRequestClose={onClose}
-    >
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
       <View style={styles.backdrop}>
         <View style={styles.modalCard}>
-          {/* Header Bar */}
+          {/* Header Bar - Screenshot 1 Maroon */}
           <View style={[styles.headerBar, { backgroundColor: primaryColor }]}>
             <View style={styles.headerLeft}>
-              <MaterialCommunityIcons name="account-cash-outline" size={24} color="#FFFFFF" />
+              <MaterialCommunityIcons name="badge-account-horizontal" size={26} color="#FFFFFF" style={{ marginRight: 10 }} />
               <Text style={styles.headerTitle}>Customer Receipts & Credit Receivables</Text>
             </View>
-            <TouchableOpacity onPress={onClose} style={styles.closeBtn} activeOpacity={0.7}>
+            <TouchableOpacity onPress={onClose} style={styles.closeCircleBtn} activeOpacity={0.7}>
               <MaterialCommunityIcons name="close" size={20} color="#FFFFFF" />
             </TouchableOpacity>
           </View>
 
-          {/* Subheader / Search & Tabs */}
+          {/* Subheader / Tabs & Search */}
           <View style={styles.controlsBar}>
             {/* Tabs */}
             <View style={styles.tabsContainer}>
               <TouchableOpacity
                 style={[
-                  styles.tabButton,
-                  activeTab === "UNCLEARED" && [styles.tabButtonActive, { borderColor: primaryColor }],
+                  styles.tabPill,
+                  activeTab === "UNCLEARED"
+                    ? [styles.tabPillActive, { borderColor: primaryColor }]
+                    : styles.tabPillInactive,
                 ]}
                 onPress={() => setActiveTab("UNCLEARED")}
                 activeOpacity={0.8}
               >
                 <MaterialCommunityIcons
-                  name="clock-alert-outline"
+                  name="history"
                   size={16}
                   color={activeTab === "UNCLEARED" ? primaryColor : "#64748B"}
+                  style={{ marginRight: 6 }}
                 />
                 <Text
                   style={[
-                    styles.tabButtonText,
-                    activeTab === "UNCLEARED" && [styles.tabButtonTextActive, { color: primaryColor }],
+                    styles.tabPillText,
+                    activeTab === "UNCLEARED"
+                      ? [styles.tabPillTextActive, { color: primaryColor }]
+                      : styles.tabPillTextInactive,
                   ]}
                 >
                   Uncleared Receivables ({unclearedList.length})
@@ -154,8 +257,10 @@ export default function CustomerReceiptsModal({
 
               <TouchableOpacity
                 style={[
-                  styles.tabButton,
-                  activeTab === "CLEARED" && [styles.tabButtonActive, { borderColor: primaryColor }],
+                  styles.tabPill,
+                  activeTab === "CLEARED"
+                    ? [styles.tabPillActive, { borderColor: primaryColor }]
+                    : styles.tabPillInactive,
                 ]}
                 onPress={() => setActiveTab("CLEARED")}
                 activeOpacity={0.8}
@@ -164,11 +269,14 @@ export default function CustomerReceiptsModal({
                   name="check-circle-outline"
                   size={16}
                   color={activeTab === "CLEARED" ? primaryColor : "#64748B"}
+                  style={{ marginRight: 6 }}
                 />
                 <Text
                   style={[
-                    styles.tabButtonText,
-                    activeTab === "CLEARED" && [styles.tabButtonTextActive, { color: primaryColor }],
+                    styles.tabPillText,
+                    activeTab === "CLEARED"
+                      ? [styles.tabPillTextActive, { color: primaryColor }]
+                      : styles.tabPillTextInactive,
                   ]}
                 >
                   Cleared Receipts ({clearedList.length})
@@ -176,165 +284,218 @@ export default function CustomerReceiptsModal({
               </TouchableOpacity>
             </View>
 
-            {/* Search Input */}
-            <View style={styles.searchContainer}>
-              <MaterialCommunityIcons name="magnify" size={18} color="#64748B" style={{ marginLeft: 8 }} />
-              <TextInput
-                ref={searchInputRef}
-                style={styles.searchInput}
-                placeholder="Search Customer Code or Name..."
-                placeholderTextColor="#94A3B8"
-                value={searchQuery}
-                onChangeText={setSearchQuery}
-                onSubmitEditing={handleSearchSubmit}
-              />
-              {searchQuery ? (
-                <TouchableOpacity
-                  onPress={() => {
-                    setSearchQuery("");
-                    fetchCustomerReceipts("");
-                  }}
-                  style={{ padding: 4, marginRight: 4 }}
-                >
-                  <MaterialCommunityIcons name="close-circle" size={16} color="#94A3B8" />
-                </TouchableOpacity>
-              ) : null}
+            {/* Search Input Box */}
+            <View style={styles.searchSection}>
+              <View style={styles.searchBox}>
+                <MaterialCommunityIcons name="magnify" size={19} color="#64748B" style={{ marginLeft: 10, marginRight: 6 }} />
+                <TextInput
+                  ref={searchInputRef}
+                  style={styles.searchInput}
+                  placeholder="Search Customer Code or Name..."
+                  placeholderTextColor="#94A3B8"
+                  value={searchQuery}
+                  onChangeText={handleSearchChange}
+                  onSubmitEditing={handleSearchSubmit}
+                  returnKeyType="search"
+                />
+                {searchQuery ? (
+                  <TouchableOpacity
+                    onPress={() => {
+                      setSearchQuery("");
+                      filterListLocally("", masterUncleared, masterCleared);
+                    }}
+                    style={{ padding: 6 }}
+                  >
+                    <MaterialCommunityIcons name="close-circle" size={16} color="#94A3B8" />
+                  </TouchableOpacity>
+                ) : null}
+              </View>
               <TouchableOpacity
-                style={[styles.searchBtn, { backgroundColor: primaryColor }]}
+                style={[styles.searchSubmitBtn, { backgroundColor: primaryColor }]}
                 onPress={handleSearchSubmit}
                 activeOpacity={0.8}
               >
-                <Text style={styles.searchBtnText}>Search</Text>
+                <Text style={styles.searchSubmitBtnText}>Search</Text>
               </TouchableOpacity>
             </View>
           </View>
+
+          {/* Success Banner */}
+          {reprintSuccessMsg ? (
+            <View style={styles.reprintSuccessBanner}>
+              <MaterialCommunityIcons name="printer-check" size={18} color="#065F46" />
+              <Text style={styles.reprintSuccessText}>{reprintSuccessMsg}</Text>
+            </View>
+          ) : null}
 
           {/* Grid Content */}
           <View style={styles.gridContainer}>
             {isLoading ? (
               <View style={styles.loadingBox}>
                 <ActivityIndicator size="large" color={primaryColor} />
-                <Text style={styles.loadingText}>Fetching customer receivable data...</Text>
+                <Text style={styles.loadingText}>Fetching customer receivable records...</Text>
               </View>
             ) : errorMsg ? (
               <View style={styles.emptyBox}>
-                <MaterialCommunityIcons name="alert-circle-outline" size={40} color="#EF4444" />
+                <MaterialCommunityIcons name="alert-circle-outline" size={44} color="#EF4444" />
                 <Text style={styles.errorText}>{errorMsg}</Text>
               </View>
             ) : activeTab === "UNCLEARED" ? (
-              /* Uncleared Table */
+              /* Uncleared Table (Screenshot 1) */
               unclearedList.length === 0 ? (
                 <View style={styles.emptyBox}>
-                  <MaterialCommunityIcons name="cash-check" size={48} color="#94A3B8" />
+                  <MaterialCommunityIcons name="cash-check" size={52} color="#94A3B8" />
                   <Text style={styles.emptyTitle}>No Uncleared Receivables Found</Text>
-                  <Text style={styles.emptySub}>All customer credit accounts are fully balanced.</Text>
+                  <Text style={styles.emptySub}>All customer credit accounts are completely cleared.</Text>
                 </View>
               ) : (
-                <ScrollView style={styles.scrollArea}>
-                  {/* Table Header */}
+                <View style={styles.tableWrapper}>
+                  {/* Table Header Row */}
                   <View style={styles.tableHeaderRow}>
-                    <Text style={[styles.tableHeaderCol, { flex: 1.2 }]}>Customer Code</Text>
-                    <Text style={[styles.tableHeaderCol, { flex: 2.2 }]}>Customer Name</Text>
-                    <Text style={[styles.tableHeaderCol, { flex: 1.2, textAlign: "right" }]}>Balance Due ($)</Text>
-                    <Text style={[styles.tableHeaderCol, { flex: 1.2, textAlign: "right" }]}>Tran Amount ($)</Text>
-                    <Text style={[styles.tableHeaderCol, { flex: 1.2, textAlign: "center" }]}>Cheque No</Text>
+                    <Text style={[styles.tableHeaderCol, { flex: 1.3 }]}>CUSTOMER CODE</Text>
+                    <Text style={[styles.tableHeaderCol, { flex: 2.3 }]}>CUSTOMER NAME</Text>
+                    <Text style={[styles.tableHeaderCol, { flex: 1.3, textAlign: "right" }]}>BALANCE DUE ($)</Text>
+                    <Text style={[styles.tableHeaderCol, { flex: 1.3, textAlign: "right" }]}>TRAN AMOUNT ($)</Text>
+                    <Text style={[styles.tableHeaderCol, { flex: 1.1, textAlign: "center" }]}>CHEQUE NO</Text>
+                    <Text style={[styles.tableHeaderCol, { flex: 1.2, textAlign: "center" }]}>ACTION</Text>
                   </View>
 
-                  {/* Table Rows */}
-                  {unclearedList.map((row, idx) => (
-                    <View
-                      key={`${row.CustomerCode}-${idx}`}
-                      style={[
-                        styles.tableDataRow,
-                        idx % 2 === 1 && styles.tableDataRowAlt,
-                      ]}
-                    >
-                      <Text style={[styles.tableDataColBold, { flex: 1.2 }]}>{row.CustomerCode}</Text>
-                      <Text style={[styles.tableDataCol, { flex: 2.2 }]}>{row.CustomerName || "—"}</Text>
-                      <Text style={[styles.tableDataColDue, { flex: 1.2, textAlign: "right" }]}>
-                        ${Number(row.BalanceAmt || 0).toFixed(2)}
-                      </Text>
-                      <Text style={[styles.tableDataCol, { flex: 1.2, textAlign: "right" }]}>
-                        ${Number(row.TranAmt || 0).toFixed(2)}
-                      </Text>
-                      <Text style={[styles.tableDataCol, { flex: 1.2, textAlign: "center" }]}>
-                        {row.ChequeNo || "—"}
-                      </Text>
-                    </View>
-                  ))}
-                </ScrollView>
+                  <ScrollView style={styles.scrollArea} showsVerticalScrollIndicator={true}>
+                    {unclearedList.map((row, idx) => (
+                      <View
+                        key={`${row.CustomerCode}-${idx}`}
+                        style={[
+                          styles.tableDataRow,
+                          idx % 2 === 1 && styles.tableDataRowAlt,
+                        ]}
+                      >
+                        <Text style={[styles.customerCodeText, { flex: 1.3 }]}>{row.CustomerCode}</Text>
+                        <Text style={[styles.customerNameText, { flex: 2.3 }]}>{row.CustomerName || "—"}</Text>
+                        <Text style={[styles.balanceDueText, { flex: 1.3, textAlign: "right" }]}>
+                          ${Number(row.BalanceAmt || 0).toFixed(2)}
+                        </Text>
+                        <Text style={[styles.tranAmountText, { flex: 1.3, textAlign: "right" }]}>
+                          ${Number(row.TranAmt || 0).toFixed(2)}
+                        </Text>
+                        <Text style={[styles.chequeNoText, { flex: 1.1, textAlign: "center" }]}>
+                          {row.ChequeNo || "—"}
+                        </Text>
+                        <View style={{ flex: 1.2, alignItems: "center", justifyContent: "center" }}>
+                          <TouchableOpacity
+                            style={[styles.receiveBtn, { backgroundColor: primaryColor }]}
+                            onPress={() => {
+                              setSelectedCustomer({ code: row.CustomerCode, name: row.CustomerName });
+                              setShowReceiveEntryModal(true);
+                            }}
+                            activeOpacity={0.8}
+                          >
+                            <MaterialCommunityIcons name="cash" size={15} color="#FFFFFF" style={{ marginRight: 4 }} />
+                            <Text style={styles.receiveBtnText}>Receive</Text>
+                          </TouchableOpacity>
+                        </View>
+                      </View>
+                    ))}
+                  </ScrollView>
+                </View>
               )
             ) : (
-              /* Cleared Table */
+              /* Cleared Receipts Table */
               clearedList.length === 0 ? (
                 <View style={styles.emptyBox}>
-                  <MaterialCommunityIcons name="receipt" size={48} color="#94A3B8" />
+                  <MaterialCommunityIcons name="receipt" size={52} color="#94A3B8" />
                   <Text style={styles.emptyTitle}>No Cleared Receipts Found</Text>
-                  <Text style={styles.emptySub}>No settled customer receipts recorded yet.</Text>
+                  <Text style={styles.emptySub}>No customer payments settled yet.</Text>
                 </View>
               ) : (
-                <ScrollView style={styles.scrollArea}>
-                  {/* Table Header */}
+                <View style={styles.tableWrapper}>
+                  {/* Table Header Row */}
                   <View style={styles.tableHeaderRow}>
-                    <Text style={[styles.tableHeaderCol, { flex: 1.2 }]}>Receipt No</Text>
-                    <Text style={[styles.tableHeaderCol, { flex: 1.2 }]}>Customer Code</Text>
-                    <Text style={[styles.tableHeaderCol, { flex: 2.0 }]}>Customer Name</Text>
-                    <Text style={[styles.tableHeaderCol, { flex: 1.2, textAlign: "right" }]}>Cheque Amt ($)</Text>
-                    <Text style={[styles.tableHeaderCol, { flex: 1.2, textAlign: "center" }]}>Cleared Date</Text>
+                    <Text style={[styles.tableHeaderCol, { flex: 1.3 }]}>RECEIPT NO</Text>
+                    <Text style={[styles.tableHeaderCol, { flex: 1.3 }]}>CUSTOMER CODE</Text>
+                    <Text style={[styles.tableHeaderCol, { flex: 2.0 }]}>CUSTOMER NAME</Text>
+                    <Text style={[styles.tableHeaderCol, { flex: 1.0, textAlign: "center" }]}>CHEQUE NO</Text>
+                    <Text style={[styles.tableHeaderCol, { flex: 1.1, textAlign: "center" }]}>CHEQUE DATE</Text>
+                    <Text style={[styles.tableHeaderCol, { flex: 1.2, textAlign: "right" }]}>AMOUNT ($)</Text>
+                    <Text style={[styles.tableHeaderCol, { flex: 1.1, textAlign: "center" }]}>ACTION</Text>
                   </View>
 
-                  {/* Table Rows */}
-                  {clearedList.map((row, idx) => (
-                    <View
-                      key={`${row.ReceiptNo}-${idx}`}
-                      style={[
-                        styles.tableDataRow,
-                        idx % 2 === 1 && styles.tableDataRowAlt,
-                      ]}
-                    >
-                      <Text style={[styles.tableDataColBold, { flex: 1.2, color: primaryColor }]}>
-                        {row.ReceiptNo}
-                      </Text>
-                      <Text style={[styles.tableDataCol, { flex: 1.2 }]}>{row.CustomerCode}</Text>
-                      <Text style={[styles.tableDataCol, { flex: 2.0 }]}>{row.CustomerName || "—"}</Text>
-                      <Text style={[styles.tableDataCol, { flex: 1.2, textAlign: "right", fontWeight: "700" }]}>
-                        ${Number(row.ChequeAmt || 0).toFixed(2)}
-                      </Text>
-                      <Text style={[styles.tableDataCol, { flex: 1.2, textAlign: "center" }]}>
-                        {row.ClearedDate || "—"}
-                      </Text>
-                    </View>
-                  ))}
-                </ScrollView>
+                  <ScrollView style={styles.scrollArea} showsVerticalScrollIndicator={true}>
+                    {clearedList.map((row, idx) => (
+                      <View
+                        key={`${row.ReceiptNo}-${idx}`}
+                        style={[
+                          styles.tableDataRow,
+                          idx % 2 === 1 && styles.tableDataRowAlt,
+                        ]}
+                      >
+                        <Text style={[styles.customerCodeText, { flex: 1.3 }]}>{row.ReceiptNo}</Text>
+                        <Text style={[styles.customerNameText, { flex: 1.3 }]}>{row.CustomerCode}</Text>
+                        <Text style={[styles.customerNameText, { flex: 2.0 }]}>{row.CustomerName || "—"}</Text>
+                        <Text style={[styles.chequeNoText, { flex: 1.0, textAlign: "center" }]}>
+                          {row.ChequeNo || "CASH"}
+                        </Text>
+                        <Text style={[styles.chequeNoText, { flex: 1.1, textAlign: "center" }]}>
+                          {row.ChequeDate || row.ClearedDate || "—"}
+                        </Text>
+                        <Text style={[styles.clearedAmountText, { flex: 1.2, textAlign: "right" }]}>
+                          ${Number(row.ChequeAmt || 0).toFixed(2)}
+                        </Text>
+                        <View style={{ flex: 1.1, alignItems: "center", justifyContent: "center" }}>
+                          <TouchableOpacity
+                            style={styles.reprintPillBtn}
+                            onPress={() => handleReprintReceipt(row.ReceiptNo)}
+                            disabled={reprintingNo === row.ReceiptNo}
+                            activeOpacity={0.8}
+                          >
+                            {reprintingNo === row.ReceiptNo ? (
+                              <ActivityIndicator size="small" color="#1E293B" />
+                            ) : (
+                              <>
+                                <MaterialCommunityIcons name="printer" size={14} color="#1E293B" style={{ marginRight: 4 }} />
+                                <Text style={styles.reprintPillText}>Reprint</Text>
+                              </>
+                            )}
+                          </TouchableOpacity>
+                        </View>
+                      </View>
+                    ))}
+                  </ScrollView>
+                </View>
               )
             )}
           </View>
 
-          {/* Footer Bar */}
+          {/* Footer Bar (Screenshot 1: Total Outstanding Balance + Close (Esc) button) */}
           <View style={styles.footerBar}>
-            {activeTab === "UNCLEARED" ? (
-              <View style={styles.footerSummary}>
-                <Text style={styles.footerSummaryLabel}>Total Outstanding Balance:</Text>
-                <Text style={styles.footerSummaryVal}>${totalUnclearedBalance.toFixed(2)}</Text>
-              </View>
-            ) : (
-              <View style={styles.footerSummary}>
-                <Text style={styles.footerSummaryLabel}>Total Cleared Records:</Text>
-                <Text style={[styles.footerSummaryVal, { color: primaryColor }]}>{clearedList.length}</Text>
-              </View>
-            )}
+            <View style={styles.footerBalanceContainer}>
+              <Text style={styles.footerBalanceLabel}>Total Outstanding Balance: </Text>
+              <Text style={styles.footerBalanceValue}>${totalUnclearedBalance.toFixed(2)}</Text>
+            </View>
 
-            <TouchableOpacity
-              style={styles.closeFooterBtn}
-              onPress={onClose}
-              activeOpacity={0.8}
-            >
-              <MaterialCommunityIcons name="close-circle-outline" size={18} color="#334155" />
+            <TouchableOpacity style={styles.closeFooterBtn} onPress={onClose} activeOpacity={0.8}>
+              <MaterialCommunityIcons name="close-circle-outline" size={18} color="#334155" style={{ marginRight: 6 }} />
               <Text style={styles.closeFooterBtnText}>Close (Esc)</Text>
             </TouchableOpacity>
           </View>
         </View>
       </View>
+
+      {/* Customer Receivable Entry Modal (Screenshot 2) */}
+      {selectedCustomer && (
+        <CustomerReceiveEntryModal
+          visible={showReceiveEntryModal}
+          onClose={() => setShowReceiveEntryModal(false)}
+          onSaveSuccess={() => {
+            fetchCustomerReceipts(searchQuery);
+          }}
+          apiUrl={apiUrl}
+          customerCode={selectedCustomer.code}
+          customerName={selectedCustomer.name}
+          primaryColor={primaryColor}
+          cashierId={cashierId}
+          terminalCode={terminalCode}
+        />
+      )}
     </Modal>
   );
 }
@@ -342,25 +503,26 @@ export default function CustomerReceiptsModal({
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: "rgba(15, 23, 42, 0.65)",
+    backgroundColor: "rgba(0, 0, 0, 0.65)",
     justifyContent: "center",
     alignItems: "center",
     padding: 16,
   },
   modalCard: {
-    width: "92%",
-    maxWidth: 960,
-    maxHeight: "88%",
+    width: "100%",
+    maxWidth: 1100,
+    height: "90%",
+    maxHeight: 700,
     backgroundColor: "#FFFFFF",
-    borderRadius: 14,
+    borderRadius: 10,
     overflow: "hidden",
+    display: "flex",
+    flexDirection: "column",
     shadowColor: "#000",
     shadowOffset: { width: 0, height: 8 },
     shadowOpacity: 0.25,
     shadowRadius: 16,
-    elevation: 8,
-    display: "flex",
-    flexDirection: "column",
+    elevation: 10,
   },
   headerBar: {
     flexDirection: "row",
@@ -372,214 +534,279 @@ const styles = StyleSheet.create({
   headerLeft: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 10,
   },
   headerTitle: {
-    fontSize: 16,
-    fontWeight: "800",
+    fontSize: 18,
+    fontWeight: "700",
     color: "#FFFFFF",
-    letterSpacing: 0.4,
+    letterSpacing: 0.3,
   },
-  closeBtn: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
+  closeCircleBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
     backgroundColor: "rgba(255, 255, 255, 0.2)",
-    justifyContent: "center",
     alignItems: "center",
+    justifyContent: "center",
   },
   controlsBar: {
     flexDirection: "row",
-    justifyContent: "space-between",
     alignItems: "center",
-    paddingHorizontal: 16,
+    justifyContent: "space-between",
+    paddingHorizontal: 18,
     paddingVertical: 12,
+    backgroundColor: "#FFFFFF",
     borderBottomWidth: 1,
     borderBottomColor: "#E2E8F0",
-    backgroundColor: "#F8FAFC",
     flexWrap: "wrap",
     gap: 12,
   },
   tabsContainer: {
     flexDirection: "row",
-    gap: 8,
+    alignItems: "center",
+    gap: 10,
   },
-  tabButton: {
+  tabPill: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 6,
     paddingHorizontal: 14,
     paddingVertical: 8,
     borderRadius: 8,
-    borderWidth: 1,
+    borderWidth: 1.5,
+  },
+  tabPillActive: {
+    backgroundColor: "#FFFFFF",
+  },
+  tabPillInactive: {
+    backgroundColor: "#FFFFFF",
     borderColor: "#CBD5E1",
-    backgroundColor: "#FFFFFF",
   },
-  tabButtonActive: {
-    backgroundColor: "#FFFFFF",
-    borderWidth: 2,
-  },
-  tabButtonText: {
+  tabPillText: {
     fontSize: 13,
+    fontWeight: "600",
+  },
+  tabPillTextActive: {
     fontWeight: "700",
-    color: "#64748B",
   },
-  tabButtonTextActive: {
-    fontWeight: "800",
+  tabPillTextInactive: {
+    color: "#475569",
   },
-  searchContainer: {
+  searchSection: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  searchBox: {
     flexDirection: "row",
     alignItems: "center",
     backgroundColor: "#FFFFFF",
     borderWidth: 1,
     borderColor: "#CBD5E1",
-    borderRadius: 8,
-    overflow: "hidden",
-    minWidth: 320,
-    flex: 1,
-    maxWidth: 420,
+    borderRadius: 6,
+    width: 280,
+    height: 38,
   },
   searchInput: {
     flex: 1,
-    height: 36,
-    paddingHorizontal: 8,
     fontSize: 13,
-    color: "#0F172A",
-    outlineStyle: "none" as any,
-  },
-  searchBtn: {
-    paddingHorizontal: 14,
-    height: 36,
-    justifyContent: "center",
+    color: "#1E293B",
+    paddingVertical: 4,
+    outlineWidth: 0,
+  } as any,
+  searchSubmitBtn: {
+    paddingHorizontal: 18,
+    height: 38,
+    borderRadius: 6,
     alignItems: "center",
-  },
-  searchBtnText: {
+    justifyContent: "center",
+    cursor: "pointer",
+  } as any,
+  searchSubmitBtnText: {
     color: "#FFFFFF",
-    fontSize: 12.5,
-    fontWeight: "700",
+    fontSize: 13,
+    fontWeight: "600",
+  },
+  reprintSuccessBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "#D1FAE5",
+    paddingHorizontal: 18,
+    paddingVertical: 8,
+    gap: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: "#A7F3D0",
+  },
+  reprintSuccessText: {
+    fontSize: 13,
+    fontWeight: "600",
+    color: "#065F46",
   },
   gridContainer: {
     flex: 1,
-    minHeight: 320,
     backgroundColor: "#FFFFFF",
   },
-  scrollArea: {
+  tableWrapper: {
     flex: 1,
   },
   tableHeaderRow: {
     flexDirection: "row",
+    alignItems: "center",
     backgroundColor: "#F1F5F9",
     paddingHorizontal: 16,
-    paddingVertical: 10,
+    paddingVertical: 12,
     borderBottomWidth: 1,
-    borderBottomColor: "#CBD5E1",
+    borderBottomColor: "#E2E8F0",
   },
   tableHeaderCol: {
     fontSize: 12,
-    fontWeight: "800",
-    color: "#475569",
-    textTransform: "uppercase",
+    fontWeight: "700",
+    color: "#334155",
+    letterSpacing: 0.5,
+  },
+  scrollArea: {
+    flex: 1,
   },
   tableDataRow: {
     flexDirection: "row",
+    alignItems: "center",
     paddingHorizontal: 16,
-    paddingVertical: 11,
+    paddingVertical: 14,
     borderBottomWidth: 1,
     borderBottomColor: "#F1F5F9",
-    alignItems: "center",
+    backgroundColor: "#FFFFFF",
   },
   tableDataRowAlt: {
     backgroundColor: "#FAFAFA",
   },
-  tableDataCol: {
-    fontSize: 13,
-    color: "#334155",
-  },
-  tableDataColBold: {
-    fontSize: 13,
-    fontWeight: "800",
+  customerCodeText: {
+    fontSize: 14,
+    fontWeight: "700",
     color: "#0F172A",
   },
-  tableDataColDue: {
-    fontSize: 13.5,
-    fontWeight: "800",
-    color: "#DC2626",
-  },
-  loadingBox: {
-    flex: 1,
-    justifyContent: "center",
-    alignItems: "center",
-    padding: 30,
-    gap: 12,
-  },
-  loadingText: {
-    fontSize: 13.5,
-    color: "#64748B",
-    fontWeight: "600",
-  },
-  emptyBox: {
-    flex: 1,
-    justifyContent: "center",
-    alignItems: "center",
-    padding: 36,
-    gap: 6,
-  },
-  emptyTitle: {
-    fontSize: 15,
-    fontWeight: "800",
-    color: "#334155",
-    marginTop: 6,
-  },
-  emptySub: {
-    fontSize: 13,
-    color: "#94A3B8",
-  },
-  errorText: {
+  customerNameText: {
     fontSize: 14,
-    color: "#EF4444",
+    fontWeight: "400",
+    color: "#334155",
+  },
+  balanceDueText: {
+    fontSize: 14,
+    fontWeight: "700",
+    color: "#DC2626", // Red bold as per Screenshot 1
+  },
+  tranAmountText: {
+    fontSize: 14,
+    fontWeight: "400",
+    color: "#475569",
+  },
+  chequeNoText: {
+    fontSize: 13,
+    color: "#64748B",
+  },
+  clearedAmountText: {
+    fontSize: 14,
+    fontWeight: "700",
+    color: "#059669",
+  },
+  receiveBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 6,
+  },
+  receiveBtnText: {
+    color: "#FFFFFF",
+    fontSize: 13,
+    fontWeight: "700",
+  },
+  reprintPillBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 6,
+    backgroundColor: "#F1F5F9",
+    borderWidth: 1,
+    borderColor: "#CBD5E1",
+  },
+  reprintPillText: {
+    fontSize: 12,
     fontWeight: "600",
-    textAlign: "center",
+    color: "#1E293B",
   },
   footerBar: {
     flexDirection: "row",
-    justifyContent: "space-between",
     alignItems: "center",
+    justifyContent: "space-between",
     paddingHorizontal: 18,
-    paddingVertical: 12,
+    paddingVertical: 14,
+    backgroundColor: "#FFFFFF",
     borderTopWidth: 1,
     borderTopColor: "#E2E8F0",
-    backgroundColor: "#F8FAFC",
   },
-  footerSummary: {
+  footerBalanceContainer: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 8,
   },
-  footerSummaryLabel: {
-    fontSize: 13,
-    fontWeight: "700",
-    color: "#475569",
+  footerBalanceLabel: {
+    fontSize: 14,
+    fontWeight: "600",
+    color: "#334155",
   },
-  footerSummaryVal: {
-    fontSize: 15,
-    fontWeight: "900",
-    color: "#DC2626",
+  footerBalanceValue: {
+    fontSize: 16,
+    fontWeight: "800",
+    color: "#DC2626", // Bold Red Total as per Screenshot 1
   },
   closeFooterBtn: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 6,
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-    borderRadius: 8,
+    backgroundColor: "#FFFFFF",
     borderWidth: 1,
     borderColor: "#CBD5E1",
-    backgroundColor: "#FFFFFF",
+    borderRadius: 6,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
   },
   closeFooterBtnText: {
     fontSize: 13,
-    fontWeight: "700",
+    fontWeight: "600",
     color: "#334155",
   },
+  loadingBox: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    padding: 40,
+  },
+  loadingText: {
+    marginTop: 12,
+    fontSize: 14,
+    color: "#64748B",
+  },
+  emptyBox: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    padding: 40,
+  },
+  emptyTitle: {
+    fontSize: 16,
+    fontWeight: "700",
+    color: "#334155",
+    marginTop: 10,
+  },
+  emptySub: {
+    fontSize: 13,
+    color: "#64748B",
+    marginTop: 4,
+  },
+  errorText: {
+    fontSize: 14,
+    color: "#DC2626",
+    marginTop: 8,
+    textAlign: "center",
+  },
 });
-

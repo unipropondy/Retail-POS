@@ -154,8 +154,8 @@ app.use("/api/print", printRoutes);
 // 4. SERVER STARTUP (NON-BLOCKING)
 // ==============================================================================
 
-// Start listening for HTTP connections immediately
-app.listen(PORT, async () => {
+// Start listening for HTTP connections explicitly on all interfaces
+app.listen(PORT, '0.0.0.0', async () => {
   console.log("====================================================");
   console.log(`🚀 Retail POS Server is live on port: ${PORT}`);
   console.log(`🌐 Base URL: http://localhost:${PORT}`);

@@ -1,0 +1,1017 @@
+Imports System.IO
+Imports Unipro.NetsECR
+Imports ECR3MESSAGE
+Imports System
+Imports System.Collections.Generic
+Imports System.ComponentModel
+Imports System.Data
+Imports System.Drawing
+Imports System.IO.Ports
+Imports System.Linq
+Imports System.Net
+Imports System.Net.Sockets
+Imports System.Text
+Imports System.Threading.Tasks
+Imports System.Windows.Forms
+Imports ECR3_API
+Imports ECR3_API.Classes
+Imports ECR3_API.Classes.CLS_Interface_ECR3_Data_Logon
+Imports Newtonsoft.Json
+Public Class frmPayment
+    Public nCreditAvailable As Decimal
+    Public nTotalAmt As Decimal
+    Public sSalesType As String
+    Public bRefund As Boolean
+    Dim nAmout As Decimal
+    Dim nOldRow As Decimal
+    Dim iRowNo As Integer
+    Dim sPayMode As String
+    Public nRedeemVchamt As Decimal
+    Dim nNextSeqNo As Integer
+    Public FullResults As Dictionary(Of String, EcrField)
+    Public Property IsDebugSlected() As Boolean
+    Private Sub frmPayment_Load(sender As Object, e As EventArgs) Handles Me.Load
+        Dim nPayAmount As Double
+        Dim outputMessage As String = ""
+        Dim sApprovalCode As String = ""
+        Dim iRow As Long
+        Dim ObjPrint As New clsPrint
+        '  gbAutoNETS = True
+        'setForm(Me)
+
+        Try
+            frmPos1.bRedeemCancelPaymode = False
+            If frmPos1.nVoucherDiscAmt > 0 Then
+                nRedeemVchamt = frmPos1.nVoucherDiscAmt
+                'lblRedeemCaption.Visible = True
+                'lblRedeemAmt.Visible = True
+
+                'lblRedeemCaption.BackColor = ColorTranslator.FromOle(RGB(49, 48, 49))
+                'lblRedeemAmt.BackColor = ColorTranslator.FromOle(RGB(49, 48, 49))
+                'lblRedeemCaption.ForeColor = Color.Yellow
+                'lblRedeemAmt.ForeColor = Color.Yellow
+
+                'lblRedeemAmt.Text = Format(Val(nRedeemVchamt), "0.00")
+                nTotalAmt = nTotalAmt - nRedeemVchamt
+            End If
+
+            subLoadPayMode()
+
+            subCalcTotal()
+            SubDisplayTotalAmount()
+            Me.CenterToScreen()
+            If gsCompanyShortCode = "STY" Then
+                btn_Save.Text = "Enter(F4)"
+            End If
+            If gbAutoNETS And frmPos1.bNets Then
+                'code here to process nets
+                frmPos1.bNets = False
+                For iRow = 0 To dgvPaymode.RowCount - 1
+                    If UCase$(fnGetText(dgvPaymode, iRow, CPaymode.Index)) = "NETS" Then
+                        sPayMode = Convert.ToString(fnGetText(dgvPaymode, iRow, CPaymode.Index)).Trim
+                        fnSetNumeric(dgvPaymode, iRow, CAmount.Index, Val(lbl_Total.Text))
+                        fnSetText(dgvPaymode, iRow, CValueExists.Index, True)
+                        nPayAmount = Val(fnGetText(dgvPaymode, iRow, CAmount.Index))
+                        Application.DoEvents()
+                        Exit For
+                    End If
+                Next iRow
+                If gsNETSDesk5000 = 1 Then
+                    frmPos1.bNets = False
+
+
+                    If UCase$(Trim(sPayMode)) = "NETS" Then
+                        If sPayMode = "NETS" Then
+                            frmPos1.bNets = False
+                            nNextSeqNo = GetNextNETSSeqNo()
+
+                            Dim FinalECR3Message_JSON As String = String.Empty
+
+                            Dim data As New CLS_Interface_ECR3_Data_Payment() With {
+                        .man_1_MessageType = message_type.MSG_TYPE_PAYMENT,
+                        .man_2_MessageCode = GetPaymentMessageCode("AUTO"),'(cmb_PaymentMode.SelectedItem.ToString()),
+                        .man_3_Amount = nPayAmount * 100,'txt_SaleAmount.Text,
+                        .man_4_TransactionType = "AUTO",
+                        .opt_5_MerchantReferenceNumber = "1",'txt_SaleReferenceNumber.Text,
+                        .man_6_MessageSequence = Convert.ToUInt32(nNextSeqNo), 'Convert.ToUInt32(txt_sequenceNumber.Text),
+                        .opt_7_ReceiptRequired = 1
+            }
+
+                            Dim strJSON_PaymentData As String = data.ToJSON()
+                            Dim sTxnStatus As String
+                            Dim eCR3_API_Main As New ECR3_API_Main(IsDebugSlected)
+                            lblNETSStatus.Visible = True
+                            lblNETSStatus.BackColor = Color.Yellow
+                            lblNETSStatus.ForeColor = Color.Black
+                            lblNETSStatus.Text = "NETS Processing..."
+                            Application.DoEvents()
+                            If eCR3_API_Main.Process_Payment(strJSON_PaymentData, FinalECR3Message_JSON) Then
+                                Dim _ECR3_ResponseData_Payment As CLS_Interface_ECR3_ResponseData_Payment = JsonConvert.DeserializeObject(Of CLS_Interface_ECR3_ResponseData_Payment)(FinalECR3Message_JSON)
+                                Dim sCardType As String
+                                If _ECR3_ResponseData_Payment.Message_7_Status.ToString() = "Success" Then
+                                    For Each _Fields As MSG_Fields In _ECR3_ResponseData_Payment.Response_9_Fields
+                                        If _Fields.Field_1_Id = "FIELD_ID_TXN_RESPONSE_TEXT" AndAlso Trim(_Fields.Field_2_Data) = "APPROVED" Then
+                                            If gbNETSDetailsinReceipt And sCardType = "8192" Then
+                                                ObjPrint.PrintNETSTransaction_CC(_ECR3_ResponseData_Payment.Response_9_Fields)
+                                                sCardType = ""
+
+                                            End If
+                                            fnSetText(dgvPaymode, iRow, CSlipNo.Index, sApprovalCode)
+                                            btn_Save.Enabled = True
+                                            Application.DoEvents()
+                                            Me.Close()
+                                            frmPos1.lblTender.Text = lbl_Paid.Text
+                                            frmPos1.lblReturn.Text = lbl_Balance.Text
+                                            subTenderDisplay()
+                                            frmPos1.subSave()
+                                            Me.Dispose()
+
+                                        ElseIf _Fields.Field_1_Id = "FIELD_ID_TXN_RESPONSE_TEXT" And Not Trim(_Fields.Field_2_Data) = "APPROVED" Then
+                                            MessageBox.Show("Transaction FAILED :" + Trim(_Fields.Field_2_Data))
+                                            Me.Dispose()
+                                            Exit Sub
+                                        ElseIf _Fields.Field_1_Id = "FIELD_ID_TXN_TYPE" Then
+                                            sCardType = Trim(_Fields.Field_2_Data)
+                                        Else
+                                        End If
+                                    Next _Fields
+                                Else
+                                    lblNETSStatus.Text = "Failed"
+                                    MessageBox.Show("Failed")
+                                    Me.Dispose()
+                                    Exit Sub
+                                End If
+                            Else
+                                Dim _ECR3_ResponseData_Payment1 As CLS_Interface_ECR3_ResponseData_Payment = JsonConvert.DeserializeObject(Of CLS_Interface_ECR3_ResponseData_Payment)(FinalECR3Message_JSON)
+                                lblNETSStatus.Text = _ECR3_ResponseData_Payment1.Message_7_Status.ToString()
+                                MessageBox.Show("Processing Failure , TRANSACTION:  " + _ECR3_ResponseData_Payment1.Message_7_Status.ToString())
+                                Me.Dispose()
+                                Exit Sub
+                            End If
+                        Else
+                            MessageBox.Show("This Paymode is not defined in POS")
+                            Exit Sub
+                        End If
+
+                    End If
+                Else
+                    If UCase$(Trim(sPayMode)) = "NETS" Then
+                        Using nets As New NetsMain()
+                            lblNETSStatus.Visible = True
+                            lblNETSStatus.Text = "NETS Processing..."
+                            Application.DoEvents()
+                            If nets.Process_NETS("", Val(nPayAmount), outputMessage, sApprovalCode) Then
+                                If UCase(outputMessage).Trim() = UCase("Approved") Then
+                                    fnSetText(dgvPaymode, iRow, CSlipNo.Index, sApprovalCode)
+                                    btn_Save.Enabled = True
+                                    lblNETSStatus.Text = outputMessage.Trim() & "  " & sApprovalCode.Trim()
+                                    FullResults = nets.GetFullTransactionResults()
+                                    Application.DoEvents()
+                                    frmPos1.subSave()
+                                    Me.Dispose()
+                                Else
+                                    lblNETSStatus.Text = outputMessage.Trim()
+                                    MessageBox.Show("Failure : " + outputMessage)
+                                    Me.Dispose()
+                                End If
+                                'MessageBox.Show("Success : " + outputMessage)
+                            Else
+                                lblNETSStatus.Text = outputMessage.Trim()
+                                MessageBox.Show("Failure : " + outputMessage)
+                                Me.Dispose()
+                            End If
+                        End Using
+                    End If
+                End If
+            Else
+                If frmPos1.bNets = True Then
+                    fnSetNumeric(dgvPaymode, 1, CAmount.Index, Val(lbl_Total.Text))
+                Else
+                    'If frmPos1.nVoucherDiscAmt > 0 Then
+                    '    fnSetNumeric(dgvPaymode, 0, CAmount.Index, Val(lbl_Total.Text) - nRedeemVchamt)
+                    'Else
+
+                    '    fnSetNumeric(dgvPaymode, 0, CAmount.Index, Val(lbl_Total.Text))
+                    'End If
+
+                End If
+            End If
+            btn_Amount.Text = "$" & lbl_Total.Text
+
+            If gbDinaminationPanel Then
+                subLoadPayAmount()
+            Else
+
+            End If
+
+        Catch ex As Exception
+            MessageBox.Show(ex.Message)
+        End Try
+    End Sub
+    Private Sub subPayAmountCLick(ByVal sender As Object, ByVal e As EventArgs)
+        Dim sAmt As String
+        Dim nAmount As String
+        nAmount = sender.ToString()
+        Dim nAmounts As String() = nAmount.Split(New Char() {"$"c})
+        sAmt = fncExecuteScalar("select Amount from tblMaPayAMount where Amount = " & fncFormatSQLText(nAmounts(1)))
+        sAmt = Decimal.Round(Convert.ToDecimal(sAmt), 2)
+        iRowNo = dgvPaymode.CurrentRow.Index
+        fnSetNumeric(dgvPaymode, iRowNo, 2, sAmt)
+        fnSetText(dgvPaymode, iRowNo, CValueExists.Index, True)
+        subCalcTotal()
+        'If btn_Save.Enabled = True Then
+        '    btn_Save_Click(sender, e)
+        'Else
+        '    dgvPaymode.Focus()
+        'End If
+    End Sub
+    Private Sub subLoadPayAmount()
+        Dim iCnt As Integer
+        iCnt = 0
+        Dim ds As New DataSet
+        Dim bExact As Boolean
+        ds = fncGetDatasetWithQuery(gsConn, "PayAmount", "Select * from tblMaPayAMount where Active = 1 Order by AmountID asc")
+        If ds.Tables("PayAmount").Rows.Count > 0 Then
+            If ds.Tables("PayAmount").Rows.Count < 6 Then
+                For i = 0 To 5
+                    Dim iAmount As Integer
+                    iAmount = Convert.ToInt16(ds.Tables("PayAmount").Rows(i).Item("Amount"))
+                    If iAmount <> 0 Then
+                        btn_1.Text = "$" & Format(iAmount, "#0.00")
+                        btn_1.TextAlign = ContentAlignment.MiddleCenter
+                        AddHandler btn_1.Click, AddressOf subPayAmountCLick
+                    End If
+                    i = i + 1
+                    iAmount = Convert.ToInt16(ds.Tables("PayAmount").Rows(i).Item("Amount"))
+                    If iAmount <> 0 Then
+                        btn_2.Text = "$" & Format(iAmount, "#0.00")
+                        btn_2.TextAlign = ContentAlignment.MiddleCenter
+                        AddHandler btn_2.Click, AddressOf subPayAmountCLick
+                    End If
+                    i = i + 1
+                    iAmount = Convert.ToInt16(ds.Tables("PayAmount").Rows(i).Item("Amount"))
+                    If iAmount <> 0 Then
+                        btn_3.Text = "$" & Format(iAmount, "#0.00")
+                        btn_3.TextAlign = ContentAlignment.MiddleCenter
+                        AddHandler btn_3.Click, AddressOf subPayAmountCLick
+                    End If
+                    i = i + 1
+                    iAmount = Convert.ToInt16(ds.Tables("PayAmount").Rows(i).Item("Amount"))
+                    If iAmount <> 0 Then
+                        btn_4.Text = "$" & Format(iAmount, "#0.00")
+                        btn_4.TextAlign = ContentAlignment.MiddleCenter
+                        AddHandler btn_4.Click, AddressOf subPayAmountCLick
+                    End If
+                    i = i + 1
+                    iAmount = Convert.ToInt16(ds.Tables("PayAmount").Rows(i).Item("Amount"))
+                    If iAmount <> 0 Then
+                        btn_5.Text = "$" & Format(iAmount, "#0.00")
+                        btn_5.TextAlign = ContentAlignment.MiddleCenter
+                        AddHandler btn_5.Click, AddressOf subPayAmountCLick
+                    End If
+                    i = i + 1
+                Next
+            End If
+        End If
+    End Sub
+    Private Sub subLoadPayMode()
+        Dim dsPaymode As New DataSet
+        Dim objPaymode As clsPaymode
+        Dim iRow As Long
+
+        Try
+            objPaymode = New clsPaymode
+            dsPaymode = objPaymode.GetPayModeList(gsConn, "Pay")
+            If dsPaymode.Tables("Pay").Rows.Count > 0 Then
+                For iRow = 0 To dsPaymode.Tables("Pay").Rows.Count - 1
+                    dgvPaymode.Rows.Add()
+                    If Convert.ToString(dsPaymode.Tables("Pay").Rows(iRow).Item("Paymode")).ToUpper.Trim = "CASH" Then
+                        fnSetImage(dgvPaymode, iRow, Image.Index, RetailPOS.My.Resources.CASH)
+                    ElseIf Convert.ToString(dsPaymode.Tables("Pay").Rows(iRow).Item("Paymode")).ToUpper.Trim = "AMEX" Then
+                        fnSetImage(dgvPaymode, iRow, Image.Index, RetailPOS.My.Resources.AMEX)
+                    ElseIf Convert.ToString(dsPaymode.Tables("Pay").Rows(iRow).Item("Paymode")).ToUpper.Trim = "DINERS" Then
+                        fnSetImage(dgvPaymode, iRow, Image.Index, RetailPOS.My.Resources.NoImage)
+                    ElseIf Convert.ToString(dsPaymode.Tables("Pay").Rows(iRow).Item("Paymode")).ToUpper.Trim = "MASTER" Then
+                        fnSetImage(dgvPaymode, iRow, Image.Index, RetailPOS.My.Resources.NoImage)
+                    ElseIf Convert.ToString(dsPaymode.Tables("Pay").Rows(iRow).Item("Paymode")).ToUpper.Trim = "NETS" Then
+                        fnSetImage(dgvPaymode, iRow, Image.Index, RetailPOS.My.Resources.NETS)
+                    ElseIf Convert.ToString(dsPaymode.Tables("Pay").Rows(iRow).Item("Paymode")).ToUpper.Trim = "VISA" Then
+                        fnSetImage(dgvPaymode, iRow, Image.Index, RetailPOS.My.Resources.VISA)
+                    ElseIf Convert.ToString(dsPaymode.Tables("Pay").Rows(iRow).Item("Paymode")).ToUpper.Trim = "PAYNOW" Then
+                        fnSetImage(dgvPaymode, iRow, Image.Index, RetailPOS.My.Resources.NoImage)
+                    Else
+                        fnSetImage(dgvPaymode, iRow, Image.Index, RetailPOS.My.Resources.NoImage)
+                    End If
+
+                    fnSetText(dgvPaymode, iRow, CPaymode.Index, Convert.ToString(dsPaymode.Tables("Pay").Rows(iRow).Item("Paymode")).Trim)
+                    If Convert.ToString(dsPaymode.Tables("Pay").Rows(iRow).Item("Paymode")).ToUpper.Trim = "CASH" Then
+                        dgvPaymode(CSlipNo.Index, dgvPaymode.CurrentRow.Index).ReadOnly = True
+                    End If
+                    fnSetText(dgvPaymode, iRow, CValueExists.Index, False)
+                Next iRow
+            End If
+
+        Catch ex As Exception
+            MsgBox(ex.Message, MsgBoxStyle.Critical)
+        Finally
+            dsPaymode = Nothing
+            objPaymode = Nothing
+        End Try
+    End Sub
+
+    Private Sub btn_cancel_Click(sender As Object, e As EventArgs) Handles btn_cancel.Click
+        If gbDualDisplay Then
+            fncExecuteQuery("update tblDisplaySales set Roundoff='0' where TerminalCode = " & fncFormatSQLText(gsTerminalCode))
+        End If
+        SubDisplayTotalAmount()
+        'frmPos1.bCredit = False
+        'frmPos1.bRedeemCancelPaymode = True
+        Me.Dispose()
+    End Sub
+    Private Sub SubDisplayTotalAmount()
+        SubClearCustomerDisplayLine(0)
+        SubClearCustomerDisplayLine(1)
+        subCustomerDisplayMsg("TOTAL :  " + Format(Val(frmPos1.lblNetTotal.Text), "0.00"), 1)
+        subCameraDisplayMsg("TOTAL :  " + Format(Val(frmPos1.lblNetTotal.Text), "0.00"), 1)
+    End Sub
+
+    Private Sub frmPayment_Activated(sender As Object, e As EventArgs) Handles Me.Activated
+        'Try
+        '    dgvPaymode.Focus()
+        '    If frmPos1.bNets = True Then
+        '        dgvPaymode.CurrentCell = dgvPaymode(cAmount.Index, 1)
+        '        frmPos1.bNets = False
+        '    Else
+        '        dgvPaymode.CurrentCell = dgvPaymode(cAmount.Index, 0)
+        '    End If
+        'Catch ex As Exception
+        '    MsgBox(ex.Message, MsgBoxStyle.Critical)
+        'End Try
+    End Sub
+
+    Private Sub frmPayment_KeyDown(sender As Object, e As KeyEventArgs) Handles Me.KeyDown
+        Select Case e.KeyCode
+            Case Keys.Escape
+                btn_cancel_Click(sender, e)
+            Case Keys.F4
+                dgvPaymode.CurrentCell = dgvPaymode(CPaymode.Index, dgvPaymode.CurrentRow.Index)
+                dgvPaymode.CurrentCell = dgvPaymode(CAmount.Index, dgvPaymode.CurrentRow.Index)
+                If btn_Save.Enabled Then btn_Save_Click(sender, e)
+            Case Keys.Enter
+                dgvPaymode.CurrentCell = dgvPaymode(CPaymode.Index, dgvPaymode.CurrentRow.Index)
+                dgvPaymode.CurrentCell = dgvPaymode(CAmount.Index, dgvPaymode.CurrentRow.Index)
+                If btn_Save.Enabled Then btn_Save_Click(sender, e)
+        End Select
+    End Sub
+    Private Function subEnableButtons() As Boolean
+        Dim nTotalAmount As Decimal
+        Dim nCreditAmount As Decimal
+        Dim nCashAmount As Decimal
+        Try
+            For iRow = 0 To dgvPaymode.RowCount - 1
+                If Convert.ToString(fnGetText(dgvPaymode, iRow, CPaymode.Index)).ToUpper.Trim = "CASH" Then
+                    nCashAmount = Val(fnGetText(dgvPaymode, iRow, CAmount.Index))
+                    nTotalAmount = nTotalAmount + Val(fnGetText(dgvPaymode, iRow, CAmount.Index))
+                ElseIf Convert.ToString(fnGetText(dgvPaymode, iRow, CPaymode.Index)).ToUpper.Trim = "CREDIT" Then
+                    nCreditAmount = Val(fnGetText(dgvPaymode, iRow, CAmount.Index))
+                    nTotalAmount = nTotalAmount + Val(fnGetText(dgvPaymode, iRow, CAmount.Index))
+                Else
+                    nTotalAmount = nTotalAmount + Val(fnGetText(dgvPaymode, iRow, CAmount.Index))
+                End If
+            Next iRow
+            If nCreditAmount > nCreditAvailable Then
+                subEnableButtons = False
+                Exit Function
+            End If
+            If Val(lbl_Total.Text) > 0 And nTotalAmount <= 0 Then
+                subEnableButtons = False
+                Exit Function
+            End If
+            If Val(lbl_Total.Text) > 0 Then
+                If Not nCashAmount - (nTotalAmount - Val(lbl_Total.Text)) >= 0 Then
+                    subEnableButtons = False
+                    Exit Function
+                End If
+            End If
+            If Val(lbl_Balance.Text) < 0 Then
+                subEnableButtons = False
+                Exit Function
+            End If
+
+            subEnableButtons = True
+        Catch ex As Exception
+            MsgBox(ex.Message, MsgBoxStyle.Critical)
+            subEnableButtons = False
+        End Try
+    End Function
+    Private Sub subCalcTotal()
+        Dim iRow As Long
+        Try
+            If nRedeemVchamt > 0 Then
+                lbl_Paid.Text = nRedeemVchamt
+            Else
+                lbl_Paid.Text = 0
+            End If
+
+            lbl_Balance.Text = 0
+
+            For iRow = 0 To dgvPaymode.RowCount - 1
+                lbl_Paid.Text = Val(lbl_Paid.Text) + Val(fnGetText(dgvPaymode, iRow, CAmount.Index))
+                lbl_Balance.Text = Val(lbl_Total.Text) - Val(lbl_Paid.Text)
+
+            Next iRow
+            lbl_Paid.Text = fncFormatNumber(lbl_Paid.Text, 2)
+            lbl_Balance.Text = -fncFormatNumber(lbl_Balance.Text, 2)
+            If subEnableButtons() Then
+                btn_Save.Enabled = True
+            Else
+                btn_Save.Enabled = False
+            End If
+        Catch ex As Exception
+            MsgBox(ex.Message, MsgBoxStyle.Critical)
+        End Try
+    End Sub
+    Public Function GetNextNETSSeqNo() As Integer
+        Dim sExec As String
+        Try
+            OpenConnection()
+            sExec = "Exec Sp_GetNextNETSSeqNo " & fncFormatSQLText(Trim(gsTerminalCode))
+            GetNextNETSSeqNo = fncExecuteNonScalar(sExec, gsConnection, gsTrans)
+            CloseConnection()
+        Catch ex As Exception
+            MsgBox(ex.Message, MsgBoxStyle.Critical)
+            GetNextNETSSeqNo = ""
+        End Try
+    End Function
+    Private Function GetPaymentMessageCode(ByVal payMode As String) As Integer
+        Dim num As Integer
+        Console.WriteLine(payMode)
+        Select Case payMode
+            Case Nothing
+                num = 14
+                Return num
+            Case "AUTO"
+                num = 1
+                Exit Select
+            Case "NETS"
+                num = 2
+                Exit Select
+            Case "BCA"
+                num = 8
+                Exit Select
+            Case "CREDIT CARD"
+                num = 6
+                Exit Select
+            Case "CASHCARD"
+                num = 3
+                Exit Select
+            Case "FLASHPAY"
+                num = 4
+                Exit Select
+            Case "EZLINK"
+                num = 9
+                Exit Select
+            Case "PRE-AUTH"
+                num = 10
+                Exit Select
+            Case Else
+                If payMode <> "PRE-AUTH COMPLETION" Then
+                    num = 14
+                    Return num
+                End If
+                num = 11
+                Exit Select
+        End Select
+        Return num
+    End Function
+    Private Sub btn_Save_Click(sender As Object, e As EventArgs) Handles btn_Save.Click
+        Dim nPayAmount As Double
+        Dim outputMessage As String = ""
+        Dim sApprovalCode As String = ""
+        Dim iRow As Long
+        Dim sMultipaymode As String
+        Dim iGetPaymode As Long
+        Dim ObjPrint As New clsPrint
+        Try
+            sVar1_Type = ""
+            sVar1 = ""
+            sVar2 = ""
+            sVar3 = ""
+            sVar4 = ""
+            sVar5 = ""
+            sVar6 = ""
+            sVar7 = ""
+            sVar8 = ""
+            sVar9 = ""
+            sVar10 = ""
+            sVar11 = ""
+            sVar12 = ""
+            sVar13 = ""
+            sVar14 = ""
+            sVar15 = ""
+            sVar16 = ""
+            sVar16_1 = ""
+            sVar16_2 = ""
+            sVar16_3 = ""
+            sVar16_4 = ""
+            sVar16_4_2 = ""
+            sVar16_5 = ""
+            sVar16_6 = ""
+            sVar16_7 = ""
+            sVar17 = ""
+            sVar18 = ""
+            sVar19 = ""
+            sVar20 = ""
+            sVar21 = ""
+            sVar22 = ""
+            sVar23 = ""
+            sVar24 = ""
+            sVar25 = ""
+            sVar26 = ""
+            sNETSTxnID = ""
+
+            Me.Cursor = Cursors.WaitCursor
+            bKioskMachine = False
+            dgvPaymode.CurrentCell = dgvPaymode(CPaymode.Index, dgvPaymode.CurrentRow.Index)
+            subCalcTotal()
+            For iGetPaymode = 0 To dgvPaymode.RowCount - 1
+                sPayMode = ""
+                If Val(fnGetText(dgvPaymode, iGetPaymode, CAmount.Index)) <> 0 Then
+                    sPayMode = Convert.ToString(fnGetText(dgvPaymode, iGetPaymode, CPaymode.Index)).Trim
+                    nPayAmount = Convert.ToString(fnGetText(dgvPaymode, iGetPaymode, CAmount.Index)).Trim
+                End If
+
+
+                If gbAutoNETS Then
+                    If (sPayMode = "NETS" Or sPayMode = "CASH CARD" Or sPayMode = "FLASHPAY" Or sPayMode = "MASTER" Or sPayMode = "VISA" Or sPayMode = "QRNETS") And Val(fnGetText(dgvPaymode, iGetPaymode, CAmount.Index)) > 0 Then
+                        frmPos1.bNets = False
+
+                        If gsNETSDesk5000 = "1" Then
+
+                            nNextSeqNo = GetNextNETSSeqNo()
+                            Dim FinalECR3Message_JSON As String = String.Empty
+                            Dim data As New CLS_Interface_ECR3_Data_Payment() With {
+                            .man_1_MessageType = message_type.MSG_TYPE_PAYMENT,
+                            .man_2_MessageCode = GetPaymentMessageCode("AUTO"),
+                            .man_3_Amount = nPayAmount * 100,
+                            .man_4_TransactionType = "AUTO",
+                            .opt_5_MerchantReferenceNumber = "1",
+                            .man_6_MessageSequence = Convert.ToUInt32(nNextSeqNo),
+                            .opt_7_ReceiptRequired = 0
+                }
+                            Dim strJSON_PaymentData As String = data.ToJSON()
+                            Dim sTxnStatus As String
+                            Dim eCR3_API_Main As New ECR3_API_Main(IsDebugSlected)
+
+                            lblNETSStatus.Visible = True
+                            lblNETSStatus.BackColor = Color.Yellow
+                            lblNETSStatus.ForeColor = Color.Black
+                            lblNETSStatus.Text = "NETS Processing..."
+                            Application.DoEvents()
+
+                            If eCR3_API_Main.Process_Payment(strJSON_PaymentData, FinalECR3Message_JSON) Then
+                                Dim _ECR3_ResponseData_Payment As CLS_Interface_ECR3_ResponseData_Payment = JsonConvert.DeserializeObject(Of CLS_Interface_ECR3_ResponseData_Payment)(FinalECR3Message_JSON)
+                                Dim sCardType As String
+                                If _ECR3_ResponseData_Payment.Message_7_Status.ToString() = "Success" Then
+                                    For Each _Fields As MSG_Fields In _ECR3_ResponseData_Payment.Response_9_Fields
+                                        If _Fields.Field_1_Id = "FIELD_ID_TXN_RESPONSE_TEXT" AndAlso Trim(_Fields.Field_2_Data) = "APPROVED" Then
+                                            If gbNETSDetailsinReceipt And sCardType = "8192" Then
+                                                ObjPrint.PrintNETSTransaction_CC(_ECR3_ResponseData_Payment.Response_9_Fields)
+                                                sCardType = ""
+                                            End If
+                                            fnSetText(dgvPaymode, iRow, CSlipNo.Index, sApprovalCode)
+                                            btn_Save.Enabled = True
+                                            Application.DoEvents()
+                                        ElseIf _Fields.Field_1_Id = "FIELD_ID_TXN_RESPONSE_TEXT" And Not Trim(_Fields.Field_2_Data) = "APPROVED" Then
+                                            MessageBox.Show("Transaction FAILED :" + Trim(_Fields.Field_2_Data))
+                                            Me.Dispose()
+                                            Exit Sub
+                                        ElseIf _Fields.Field_1_Id = "FIELD_ID_TXN_TYPE" Then
+                                            sCardType = Trim(_Fields.Field_2_Data)
+                                        Else
+                                        End If
+                                    Next _Fields
+                                Else
+                                    lblNETSStatus.Text = "Failed"
+                                    MessageBox.Show("Failed")
+                                    Me.Dispose()
+                                    Exit Sub
+                                End If
+                            Else
+                                Dim _ECR3_ResponseData_Payment1 As CLS_Interface_ECR3_ResponseData_Payment = JsonConvert.DeserializeObject(Of CLS_Interface_ECR3_ResponseData_Payment)(FinalECR3Message_JSON)
+                                lblNETSStatus.Text = _ECR3_ResponseData_Payment1.Message_7_Status.ToString()
+                                MessageBox.Show("Processing Failure , TRANSACTION:  " + _ECR3_ResponseData_Payment1.Message_7_Status.ToString())
+                                Me.Dispose()
+                                Exit Sub
+                            End If
+
+
+                        Else
+
+                            If UCase$(Trim(sPayMode)) = "NETS" Then
+                                Using nets As New NetsMain()
+                                    lblNETSStatus.Visible = True
+                                    lblNETSStatus.Text = "NETS Processing..."
+                                    Application.DoEvents()
+                                    If nets.Process_NETS("", Val(nPayAmount), outputMessage, sApprovalCode) Then
+                                        If UCase(outputMessage).Trim() = UCase("Approved") Then
+                                            fnSetText(dgvPaymode, iRow, CSlipNo.Index, sApprovalCode)
+                                            btn_Save.Enabled = True
+                                            lblNETSStatus.Text = outputMessage.Trim() & "  " & sApprovalCode.Trim()
+                                            FullResults = nets.GetFullTransactionResults()
+                                            Application.DoEvents()
+                                        Else
+                                            lblNETSStatus.Text = outputMessage.Trim()
+                                            MessageBox.Show("Failure : " + outputMessage)
+                                            Me.Dispose()
+                                            Exit Sub
+                                        End If
+                                    Else
+                                        lblNETSStatus.Text = outputMessage.Trim()
+                                        MessageBox.Show("Failure : " + outputMessage)
+                                        Me.Dispose()
+                                        Exit Sub
+                                    End If
+                                End Using
+                            ElseIf UCase$(Trim(sPayMode)) = "FLASHPAY" Then
+                                Using nets As New NetsMain()
+                                    lblNETSStatus.Visible = True
+                                    lblNETSStatus.Text = "NETS FLASHPAY Processing..."
+                                    Application.DoEvents()
+                                    If nets.Process_NETS_FlashPay("", Val(nPayAmount), outputMessage, sApprovalCode) Then
+                                        If UCase(outputMessage).Trim() = UCase("Approved") Then
+                                            fnSetText(dgvPaymode, iRow, CSlipNo.Index, sApprovalCode)
+                                            btn_Save.Enabled = True
+                                            lblNETSStatus.Text = outputMessage.Trim() & "  " & sApprovalCode.Trim()
+                                            FullResults = nets.GetFullTransactionResults()
+                                            Application.DoEvents()
+                                        Else
+                                            lblNETSStatus.Text = outputMessage.Trim()
+                                            MessageBox.Show("Failure : " + outputMessage)
+                                            Me.Dispose()
+                                            Exit Sub
+                                        End If
+                                    Else
+                                        lblNETSStatus.Text = outputMessage.Trim()
+                                        MessageBox.Show("Failure : " + outputMessage)
+                                        Me.Dispose()
+                                        Exit Sub
+                                    End If
+                                End Using
+                            ElseIf UCase$(Trim(sPayMode)) = "CASH CARD" Then
+                                Using nets As New NetsMain()
+                                    lblNETSStatus.Visible = True
+                                    lblNETSStatus.Text = "CASHCARD Processing..."
+                                    Application.DoEvents()
+                                    If nets.Process_NETS_CashCard("", Val(nPayAmount), outputMessage, sApprovalCode) Then
+                                        If UCase(outputMessage).Trim() = UCase("Approved") Then
+                                            fnSetText(dgvPaymode, iRow, CSlipNo.Index, sApprovalCode)
+                                            btn_Save.Enabled = True
+                                            lblNETSStatus.Text = outputMessage.Trim() & "  " & sApprovalCode.Trim()
+                                            FullResults = nets.GetFullTransactionResults()
+                                            Application.DoEvents()
+                                        Else
+                                            lblNETSStatus.Text = outputMessage.Trim()
+                                            MessageBox.Show("Failure : " + outputMessage)
+                                            Me.Dispose()
+                                            Exit Sub
+                                        End If
+                                    Else
+                                        lblNETSStatus.Text = outputMessage.Trim()
+                                        MessageBox.Show("Failure : " + outputMessage)
+                                        Me.Dispose()
+                                        Exit Sub
+                                    End If
+                                End Using
+                            ElseIf UCase$(Trim(sPayMode)) = "MASTER" Then
+                                Using nets As New NetsMain()
+                                    lblNETSStatus.Visible = True
+                                    lblNETSStatus.Text = "MASTERCARD Processing..."
+                                    Application.DoEvents()
+                                    If nets.Process_NETS_CreditCard("", Val(nPayAmount), outputMessage, sApprovalCode) Then
+                                        If UCase(outputMessage).Trim() = UCase("Approved") Then
+                                            fnSetText(dgvPaymode, iRow, CSlipNo.Index, sApprovalCode)
+                                            btn_Save.Enabled = True
+                                            lblNETSStatus.Text = outputMessage.Trim() & "  " & sApprovalCode.Trim()
+                                            Application.DoEvents()
+                                        Else
+                                            lblNETSStatus.Text = outputMessage.Trim()
+                                            MessageBox.Show("Failure : " + outputMessage)
+                                            Me.Dispose()
+                                            Exit Sub
+                                        End If
+                                    Else
+                                        lblNETSStatus.Text = outputMessage.Trim()
+                                        MessageBox.Show("Failure : " + outputMessage)
+                                        Me.Dispose()
+                                        Exit Sub
+                                    End If
+                                End Using
+                            ElseIf UCase$(Trim(sPayMode)) = "VISA" Then
+                                Using nets As New NetsMain()
+                                    lblNETSStatus.Visible = True
+                                    lblNETSStatus.Text = "VISA Processing..."
+                                    Application.DoEvents()
+                                    If nets.Process_NETS_CreditCard("", Val(nPayAmount), outputMessage, sApprovalCode) Then
+                                        If UCase(outputMessage).Trim() = UCase("Approved") Then
+                                            fnSetText(dgvPaymode, iRow, CSlipNo.Index, sApprovalCode)
+                                            btn_Save.Enabled = True
+                                            lblNETSStatus.Text = outputMessage.Trim() & "  " & sApprovalCode.Trim()
+                                            Application.DoEvents()
+                                        Else
+                                            lblNETSStatus.Text = outputMessage.Trim()
+                                            MessageBox.Show("Failure : " + outputMessage)
+                                            Me.Dispose()
+                                            Exit Sub
+                                        End If
+                                    Else
+                                        lblNETSStatus.Text = outputMessage.Trim()
+                                        MessageBox.Show("Failure : " + outputMessage)
+                                        Me.Dispose()
+                                        Exit Sub
+                                    End If
+                                End Using
+                            ElseIf UCase$(Trim(sPayMode)) = "EZLINK" Then
+                                Using nets As New NetsMain()
+                                    lblNETSStatus.Visible = True
+                                    lblNETSStatus.Text = "EZLINK Processing..."
+                                    Application.DoEvents()
+                                    If nets.Process_NETS_EZlink("", Val(nPayAmount), outputMessage, sApprovalCode) Then
+                                        If UCase(outputMessage).Trim() = UCase("Approved") Then
+                                            fnSetText(dgvPaymode, iRow, CSlipNo.Index, sApprovalCode)
+                                            btn_Save.Enabled = True
+                                            lblNETSStatus.Text = outputMessage.Trim() & "  " & sApprovalCode.Trim()
+                                            Application.DoEvents()
+                                        Else
+                                            lblNETSStatus.Text = outputMessage.Trim()
+                                            MessageBox.Show("Failure : " + outputMessage)
+                                            Me.Dispose()
+                                            Exit Sub
+                                        End If
+                                    Else
+                                        lblNETSStatus.Text = outputMessage.Trim()
+                                        MessageBox.Show("Failure : " + outputMessage)
+                                        Me.Dispose()
+                                        Exit Sub
+                                    End If
+                                End Using
+                            ElseIf UCase$(Trim(sPayMode)) = "QRNETS" Then
+                                Using nets As New NetsMain()
+                                    lblNETSStatus.Visible = True
+                                    lblNETSStatus.Text = "QR NETS Processing..."
+                                    Application.DoEvents()
+                                    If nets.Process_NETS_QR("", Val(nPayAmount), outputMessage, sApprovalCode) Then
+                                        If UCase(outputMessage).Trim() = UCase("Approved") Then
+                                            fnSetText(dgvPaymode, iRow, CSlipNo.Index, sApprovalCode)
+                                            btn_Save.Enabled = True
+                                            lblNETSStatus.Text = outputMessage.Trim() & "  " & sApprovalCode.Trim()
+                                            FullResults = nets.GetFullTransactionResults()
+                                            Application.DoEvents()
+                                        Else
+                                            lblNETSStatus.Text = outputMessage.Trim()
+                                            MessageBox.Show("Failure : " + outputMessage)
+                                            Me.Dispose()
+                                            Exit Sub
+                                        End If
+                                    Else
+                                        lblNETSStatus.Text = outputMessage.Trim()
+                                        MessageBox.Show("Failure : " + outputMessage)
+                                        Me.Dispose()
+                                        Exit Sub
+                                    End If
+                                End Using
+                            End If
+
+                        End If
+
+                    Else
+                    End If
+                End If
+
+            Next iGetPaymode
+
+            If gsCompanyShortCode = "NSP" Or gsAllowCreditSales = True Then
+                If UCase$(Trim(sPayMode)) = "CREDITSALE" Then
+                    'If frmPos1_New.bCredit = False Then
+                    '    MsgBox("Please Choose Customer before do Credit Sales  ", MsgBoxStyle.Information)
+                    '    Me.Dispose()
+                    '    Exit Sub
+                    'End If
+                End If
+            End If
+
+            If sSalesType = "POS" Then
+                Me.Close()
+                frmPos1.lblTender.Text = lbl_Paid.Text
+                frmPos1.lblReturn.Text = lbl_Balance.Text
+                subTenderDisplay()
+                frmPos1.subSave()
+                Me.Dispose()
+            ElseIf sSalesType = "CR" Then
+                Me.Close()
+                Me.Dispose()
+            End If
+        Catch ex As Exception
+            MsgBox(ex.Message, MsgBoxStyle.Critical)
+        Finally
+            Me.Cursor = Cursors.Default
+        End Try
+    End Sub
+    Private Sub subTenderDisplay()
+        SubClearCustomerDisplayLine(0)
+        SubClearCustomerDisplayLine(1)
+        subCustomerDisplayMsg("Tender => " + Format(Val(lbl_Paid.Text), "0.00"), 1)
+        subCameraDisplayMsg("Tender => " + Format(Val(lbl_Paid.Text), "0.00"), 1)
+        SubSetCustomerDisplayPosition(2)
+        subCustomerDisplayMsg("Change => " + Format(Val(lbl_Balance.Text), "0.00"), 0)
+        subCameraDisplayMsg("Change => " + Format(Val(lbl_Balance.Text), "0.00"), 0)
+    End Sub
+
+    Private Sub dgvPaymode_CellEndEdit(sender As Object, e As DataGridViewCellEventArgs) Handles dgvPaymode.CellEndEdit
+        Try
+            If fnGetText(dgvPaymode, e.RowIndex, CPaymode.Index) = "CASH" Then
+                btn_1.Enabled = True
+                btn_2.Enabled = True
+                btn_3.Enabled = True
+                btn_4.Enabled = True
+                btn_5.Enabled = True
+            Else
+                btn_1.Enabled = False
+                btn_2.Enabled = False
+                btn_3.Enabled = False
+                btn_4.Enabled = False
+                btn_5.Enabled = False
+            End If
+            If fnGetNumeric(dgvPaymode, e.RowIndex, CAmount.Index) = "0.00" Then
+                fnSetText(dgvPaymode, e.RowIndex, CValueExists.Index, False)
+            Else
+                fnSetText(dgvPaymode, e.RowIndex, CValueExists.Index, True)
+            End If
+            If subEnableButtons() Then
+                btn_Save.Enabled = True
+            Else
+                btn_Save.Enabled = False
+            End If
+            If (Val(lbl_Total.Text) - Val(lbl_Paid.Text)) <= 0 Or bRefund Then
+                btn_Save.Focus()
+            End If
+        Catch ex As Exception
+            MsgBox(ex.Message, MsgBoxStyle.Critical)
+        End Try
+    End Sub
+
+    Private Sub dgvPaymode_CellEnter(sender As Object, e As DataGridViewCellEventArgs) Handles dgvPaymode.CellEnter
+        Try
+            If fnGetText(dgvPaymode, e.RowIndex, CPaymode.Index) = "CASH" Then
+                btn_1.Enabled = True
+                btn_2.Enabled = True
+                btn_3.Enabled = True
+                btn_4.Enabled = True
+                btn_5.Enabled = True
+            Else
+                btn_1.Enabled = False
+                btn_2.Enabled = False
+                btn_3.Enabled = False
+                btn_4.Enabled = False
+                btn_5.Enabled = False
+            End If
+            subCalcTotal()
+        Catch ex As Exception
+            MsgBox(ex.Message, MsgBoxStyle.Critical)
+        End Try
+    End Sub
+
+    Private Sub dgvPaymode_CellValueChanged(sender As Object, e As DataGridViewCellEventArgs) Handles dgvPaymode.CellValueChanged
+        Try
+            If e.ColumnIndex = CAmount.Index Then
+                subCalcTotal()
+            End If
+        Catch ex As Exception
+            MsgBox(ex.Message, MsgBoxStyle.Critical)
+        End Try
+    End Sub
+
+    Private Sub dgvPaymode_CellContentClick(sender As Object, e As DataGridViewCellEventArgs) Handles dgvPaymode.CellContentClick
+        Try
+            'If TablePanelAmount.Controls.Count > 0 Then
+            '    sPayMode = fnGetText(dgvPaymode, e.RowIndex, 1)
+            '    If sPayMode = "CASH" Then
+            '        For Each item As Control In TablePanelAmount.Controls
+            '            item.Enabled = True
+            '        Next
+            '    Else
+            '        For Each item As Control In TablePanelAmount.Controls
+            '            item.Enabled = False
+            '        Next
+            '    End If
+            'End If
+            If fnGetText(dgvPaymode, e.RowIndex, CPaymode.Index) = "CASH" Then
+                btn_1.Enabled = True
+                btn_2.Enabled = True
+                btn_3.Enabled = True
+                btn_4.Enabled = True
+                btn_5.Enabled = True
+            Else
+                btn_1.Enabled = False
+                btn_2.Enabled = False
+                btn_3.Enabled = False
+                btn_4.Enabled = False
+                btn_5.Enabled = False
+            End If
+
+            subCalcTotal()
+        Catch ex As Exception
+            MsgBox(ex.Message, MsgBoxStyle.Critical)
+        End Try
+    End Sub
+
+    Private Sub dgvPaymode_CellMouseClick(sender As Object, e As DataGridViewCellMouseEventArgs) Handles dgvPaymode.CellMouseClick
+        Dim nTotalPaid As Decimal
+        Try
+            If fnGetText(dgvPaymode, e.RowIndex, CPaymode.Index) = "CASH" Then
+                btn_1.Enabled = True
+                btn_2.Enabled = True
+                btn_3.Enabled = True
+                btn_4.Enabled = True
+                btn_5.Enabled = True
+            Else
+                btn_1.Enabled = False
+                btn_2.Enabled = False
+                btn_3.Enabled = False
+                btn_4.Enabled = False
+                btn_5.Enabled = False
+            End If
+            If e.RowIndex >= 0 Then
+                For iRow = 0 To dgvPaymode.Rows.Count - 1
+                    If fnGetText(dgvPaymode, iRow, CValueExists.Index) = False Then
+                        If bRefund = False Then fnSetNumeric(dgvPaymode, iRow, CAmount.Index, "0")
+                    End If
+                    nTotalPaid = nTotalPaid + fnGetNumeric(dgvPaymode, iRow, CAmount.Index)
+                Next iRow
+
+                If fnGetText(dgvPaymode, e.RowIndex, CValueExists.Index) = False Then
+                    If Val(lbl_Total.Text) - nTotalPaid > 0 Then
+                        If nRedeemVchamt > 0 Then
+                            fnSetNumeric(dgvPaymode, e.RowIndex, CAmount.Index, Val(lbl_Total.Text) - nTotalPaid - nRedeemVchamt)
+                        Else
+                            fnSetNumeric(dgvPaymode, e.RowIndex, CAmount.Index, Val(lbl_Total.Text) - nTotalPaid)
+                        End If
+
+                    End If
+                End If
+                subCalcTotal()
+            End If
+
+        Catch ex As Exception
+            MsgBox(ex.Message, MsgBoxStyle.Critical)
+        End Try
+    End Sub
+
+    Private Sub dgvPaymode_KeyUp(sender As Object, e As KeyEventArgs) Handles dgvPaymode.KeyUp
+        Dim nTotalPaid As Decimal
+        Try
+            If e.KeyCode = Keys.Up Or e.KeyCode = Keys.Down Or e.KeyCode = Keys.Enter Then
+                For iRow = 0 To dgvPaymode.Rows.Count - 1
+                    If fnGetText(dgvPaymode, iRow, CValueExists.Index) = False Then
+                    End If
+                    nTotalPaid = nTotalPaid + fnGetNumeric(dgvPaymode, iRow, CAmount.Index)
+                Next iRow
+                If fnGetText(dgvPaymode, dgvPaymode.CurrentRow.Index, CValueExists.Index) = False Then
+                    If (Val(lbl_Total.Text) - nTotalPaid) > 0 Then
+                        If nRedeemVchamt > 0 Then
+                            fnSetNumeric(dgvPaymode, dgvPaymode.CurrentRow.Index, CAmount.Index, Val(lbl_Total.Text) - nTotalPaid - nRedeemVchamt)
+                        Else
+                            fnSetNumeric(dgvPaymode, dgvPaymode.CurrentRow.Index, CAmount.Index, Val(lbl_Total.Text) - nTotalPaid)
+                        End If
+
+                    End If
+                    subCalcTotal()
+                End If
+            End If
+        Catch ex As Exception
+            MsgBox(ex.Message)
+        End Try
+    End Sub
+
+    Private Sub dgvPaymode_KeyDown(sender As Object, e As KeyEventArgs) Handles dgvPaymode.KeyDown
+        Dim nTotalPaid As Decimal
+        Try
+            For iRow = 0 To dgvPaymode.Rows.Count - 1
+                If fnGetText(dgvPaymode, iRow, CValueExists.Index) = False Then
+                    If bRefund = False Then fnSetNumeric(dgvPaymode, iRow, CAmount.Index, "0")
+                End If
+                nTotalPaid = nTotalPaid + fnGetNumeric(dgvPaymode, iRow, CAmount.Index)
+            Next iRow
+            subCalcTotal()
+        Catch ex As Exception
+            MsgBox(ex.Message, MsgBoxStyle.Critical)
+        End Try
+    End Sub
+
+    Private Sub dgvPaymode_EditingControlShowing(sender As Object, e As DataGridViewEditingControlShowingEventArgs) Handles dgvPaymode.EditingControlShowing
+        Dim txt As TextBox
+        If dgvPaymode.CurrentCell.ColumnIndex = 2 Then
+            txt = CType(e.Control, TextBox)
+        End If
+    End Sub
+End Class

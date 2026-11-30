@@ -27,6 +27,7 @@ export interface CustomerItem {
   CreditLimit: number;
   outstanding?: number;
   availableCredit?: number;
+  RecordType?: "CUSTOMER" | "MEMBER";
 }
 
 interface CustomerSelectModalProps {
@@ -181,32 +182,34 @@ export const CustomerSelectModal: React.FC<CustomerSelectModalProps> = ({
             {/* Customer Table Grid */}
             <View style={styles.gridCard}>
               <View style={styles.tableHeader}>
-                <Text style={[styles.thCell, { width: 120 }]}>Customer Code</Text>
-                <Text style={[styles.thCell, { flex: 1 }]}>Customer Name</Text>
-                <Text style={[styles.thCell, { width: 130 }]}>Phone</Text>
-                <Text style={[styles.thCell, { width: 130, textAlign: "right" }]}>Credit Limit</Text>
+                <Text style={[styles.thCell, { width: 120 }]}>Code</Text>
+                <Text style={[styles.thCell, { flex: 1 }]}>Name</Text>
+                <Text style={[styles.thCell, { width: 90, textAlign: "center" }]}>Type</Text>
+                <Text style={[styles.thCell, { width: 120 }]}>Phone</Text>
+                <Text style={[styles.thCell, { width: 120, textAlign: "right" }]}>Credit Limit</Text>
               </View>
 
               {loading ? (
                 <View style={styles.centerBox}>
                   <ActivityIndicator size="large" color={primaryColor} />
-                  <Text style={styles.loadingText}>Searching customer records...</Text>
+                  <Text style={styles.loadingText}>Searching customer and member records...</Text>
                 </View>
               ) : customers.length === 0 ? (
                 <View style={styles.centerBox}>
                   <MaterialCommunityIcons name="account-question-outline" size={44} color="#94a3b8" />
-                  <Text style={styles.emptyTitle}>No matching customers found</Text>
+                  <Text style={styles.emptyTitle}>No matching records found</Text>
                   <Text style={styles.emptySub}>
-                    Try searching with another keyword or customer code from tblInvCustomer.
+                    Try searching with another keyword, customer code, or member code.
                   </Text>
                 </View>
               ) : (
                 <FlatList
                   data={customers}
-                  keyExtractor={(item) => item.CustomerCode}
+                  keyExtractor={(item) => `${item.RecordType || 'CUST'}_${item.CustomerCode}`}
                   keyboardShouldPersistTaps="handled"
                   renderItem={({ item, index }) => {
                     const isSelected = selectedCust?.CustomerCode === item.CustomerCode;
+                    const isMember = item.RecordType === "MEMBER";
                     return (
                       <TouchableOpacity
                         style={[
@@ -223,10 +226,30 @@ export const CustomerSelectModal: React.FC<CustomerSelectModalProps> = ({
                         <Text style={[styles.tdCell, { flex: 1, fontWeight: "600" }]} numberOfLines={1}>
                           {item.CustomerName}
                         </Text>
-                        <Text style={[styles.tdCell, { width: 130, color: "#475569" }]}>
+                        <View style={{ width: 90, alignItems: "center", justifyContent: "center" }}>
+                          <View
+                            style={{
+                              paddingHorizontal: 6,
+                              paddingVertical: 2,
+                              borderRadius: 4,
+                              backgroundColor: isMember ? "#e0f2fe" : "#f1f5f9",
+                            }}
+                          >
+                            <Text
+                              style={{
+                                fontSize: 10,
+                                fontWeight: "800",
+                                color: isMember ? "#0284c7" : "#475569",
+                              }}
+                            >
+                              {isMember ? "MEMBER" : "CUSTOMER"}
+                            </Text>
+                          </View>
+                        </View>
+                        <Text style={[styles.tdCell, { width: 120, color: "#475569" }]}>
                           {item.Phone || "-"}
                         </Text>
-                        <Text style={[styles.tdCell, { width: 130, textAlign: "right", fontWeight: "800", color: "#0284c7" }]}>
+                        <Text style={[styles.tdCell, { width: 120, textAlign: "right", fontWeight: "800", color: "#0284c7" }]}>
                           ${Number(item.CreditLimit || 0).toFixed(2)}
                         </Text>
                       </TouchableOpacity>

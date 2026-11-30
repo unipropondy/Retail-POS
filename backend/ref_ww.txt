@@ -1,0 +1,73 @@
+Public Class clsPaymode
+    Public Function GetTotalSales(ByVal sConn As String, ByVal sDsName As String) As DataSet
+        Dim ds As DataSet
+        Dim sSql As String
+
+        sSql = "SELECT TerminalCode,Paymode,Sum(Amount) Amount FROM tblpossalesheadercur A join tblpospaymodedetailcur B on A.invoiceno=b.Invoiceno   group by terminalcode,paymode order by TerminalCode,PayMode"
+
+        ds = fncGetDatasetWithQuery(sConn, sDsName, sSql)
+        GetTotalSales = ds
+        ds = Nothing
+    End Function
+    Public Function GetPayModeList(ByVal sConn As String, ByVal sDsName As String) As DataSet
+        Dim ds As DataSet
+        Dim sSql As String
+        If UCase(gsPOSDB) = "OLD" Then
+            sSql = "SELECT * FROM ERP_tblInvPaymode Where Active = 1 Order by Position"
+        Else
+            sSql = "SELECT * FROM tblInvPaymode Where Active = 1 order by Position"
+        End If
+        ds = fncGetDatasetWithQuery(sConn, sDsName, sSql)
+        GetPayModeList = ds
+        ds = Nothing
+    End Function
+    Public Function GetVoucherList(ByVal sConn As String, ByVal sDsName As String) As DataSet
+        Dim ds As DataSet
+        Dim sSql As String
+        If UCase(gsPOSDB) = "OLD" Then
+            sSql = "SELECT * FROM ERP_tblInvPaymode Where Active = 1 Order by Position"
+        Else
+            sSql = "SELECT * FROM tblMaVoucherDiscountMaster order by VAmount"
+        End If
+        ds = fncGetDatasetWithQuery(sConn, sDsName, sSql)
+        GetVoucherList = ds
+        ds = Nothing
+    End Function
+    Public Function GetPayModeCommission(ByVal sConn As String, ByVal sDsName As String) As DataSet
+        Dim ds As DataSet
+        Dim sSql As String
+        If UCase(gsPOSDB) = "OLD" Then
+            sSql = "SELECT * FROM ERP_tblInvPaymode Where Paymode <> 'CASH' and Commission <> 0 and  Active = 1 Order by Position"
+        Else
+            sSql = "SELECT * FROM tblInvPaymode Where Paymode <> 'CASH' and Commission <> 0 and  Active = 1 Order by Position"
+        End If
+        ds = fncGetDatasetWithQuery(sConn, sDsName, sSql)
+        GetPayModeCommission = ds
+        ds = Nothing
+    End Function
+    Public Function GetMswipeNextInvoiceNo(ByVal sConn As String, ByVal sDsName As String) As DataSet
+
+        Dim sSql As String = "Exec Sp_GetMswipeNextInvoiceNo '" & ModVariables.gsTerminalCode & "'"
+
+        Dim ds As DataSet = modMain.fncGetDatasetWithQuery(sConn, sDsName, sSql)
+
+        Dim GetPayModeList As DataSet = ds
+        ds = Nothing
+
+        Return GetPayModeList
+
+    End Function
+    Public Function GetMemberVoucherList(ByVal sConn As String, ByVal sDsName As String, ByVal nMemberPoint As Decimal) As DataSet
+        Dim ds As DataSet
+        Dim sSql As String
+        If UCase(gsPOSDB) = "OLD" Then
+            ''sSql = "SELECT * FROM ERP_tblInvPaymode Where Active = 1 Order by Position"
+            sSql = "SELECT * FROM tblMemberVoucherMaster where RPUsage <= " & nMemberPoint & " order by VAmount"
+        Else
+            sSql = "SELECT * FROM tblMemberVoucherMaster where RPUsage <= " & nMemberPoint & " order by VAmount"
+        End If
+        ds = fncGetDatasetWithQuery(sConn, sDsName, sSql)
+        GetMemberVoucherList = ds
+        ds = Nothing
+    End Function
+End Class

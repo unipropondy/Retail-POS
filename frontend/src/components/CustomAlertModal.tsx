@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useRef } from "react";
 import {
   Modal,
   View,
@@ -36,11 +36,56 @@ export default function CustomAlertModal({
   theme,
   primaryColor,
 }: CustomAlertModalProps) {
-  if (!alertState.visible) return null;
-
   // Derive theme colors with safe fallbacks
   const themePrimary = theme?.primary || primaryColor || "#881337";
   const isDark = theme?.isDark || false;
+
+  const handleConfirmRef = useRef<() => void>(() => {});
+  const handleCancelRef = useRef<() => void>(() => {});
+
+  const handleConfirm = () => {
+    onClose();
+    if (alertState.onConfirm) {
+      alertState.onConfirm();
+    }
+  };
+
+  const handleCancel = () => {
+    onClose();
+    if (alertState.onCancel) {
+      alertState.onCancel();
+    }
+  };
+
+  handleConfirmRef.current = handleConfirm;
+  handleCancelRef.current = handleCancel;
+
+  // Web keyboard handler: Enter or Space triggers OK / Confirm, Escape triggers Cancel / Close
+  useEffect(() => {
+    if (Platform.OS !== "web" || !alertState.visible) return;
+
+    const handleModalKeyDown = (e: KeyboardEvent) => {
+      const key = (e.key || "").toUpperCase();
+      const code = (e.code || "").toUpperCase();
+
+      if (key === "ENTER" || code === "ENTER" || key === " " || code === "SPACE") {
+        e.preventDefault();
+        e.stopPropagation();
+        handleConfirmRef.current();
+      } else if (key === "ESCAPE" || code === "ESCAPE") {
+        e.preventDefault();
+        e.stopPropagation();
+        handleCancelRef.current();
+      }
+    };
+
+    window.addEventListener("keydown", handleModalKeyDown, true);
+    return () => {
+      window.removeEventListener("keydown", handleModalKeyDown, true);
+    };
+  }, [alertState.visible]);
+
+  if (!alertState.visible) return null;
 
   const getTypeStyle = () => {
     switch (alertState.type) {
@@ -79,20 +124,6 @@ export default function CustomAlertModal({
   };
 
   const typeConfig = getTypeStyle();
-
-  const handleConfirm = () => {
-    onClose();
-    if (alertState.onConfirm) {
-      alertState.onConfirm();
-    }
-  };
-
-  const handleCancel = () => {
-    onClose();
-    if (alertState.onCancel) {
-      alertState.onCancel();
-    }
-  };
 
   return (
     <Modal
