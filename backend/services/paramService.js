@@ -125,8 +125,117 @@ async function fncGetCashMemberCode(pool) {
   }
 }
 
+async function loadCompanyBillingConfig(pool) {
+  if (!pool) {
+    return {
+      gstType: 'Z',
+      salesTaxType: 'I',
+      taxPerc: 0,
+      companyShortCode: '',
+      maxDiscountAllowed: 100,
+      maxPriceChangeAllowed: 100,
+      locationCode: 'HQ',
+      allowShortDesc: false,
+      allowItemWiseTax: true,
+      allowNegativeStock: true,
+      negativeStockValidationInAdd: true,
+      allowMemberPrice: false,
+      allowMemberDiscount: false,
+      posPriceChangeMode: 0,
+      salesDecimalRoundOff: 2,
+      posNetTotRndOff: false,
+      tenCents: false,
+      roundOffAbsorb: false,
+      roundDown: false,
+    };
+  }
+
+  try {
+    const [compRes, paramMaster] = await Promise.all([
+      pool.request().query(`
+        SELECT TOP 1
+          RTRIM(LTRIM(ISNULL(TaxType, 'Z'))) AS TaxType,
+          RTRIM(LTRIM(ISNULL(SalesTaxType, 'I'))) AS SalesTaxType,
+          ISNULL(TaxPerc, 0) AS TaxPerc,
+          RTRIM(LTRIM(ISNULL(CompanyShortCode, ''))) AS CompanyShortCode,
+          ISNULL(MaxDiscountAllowed, 100) AS MaxDiscountAllowed,
+          ISNULL(MaxPriceChangeAllowed, 100) AS MaxPriceChangeAllowed,
+          RTRIM(LTRIM(ISNULL(LocationCode, 'HQ'))) AS LocationCode
+        FROM tblMaCompany
+      `),
+      loadParamMaster(pool),
+    ]);
+
+    const comp = compRes.recordset?.[0] || {};
+    const p = paramMaster.params || {};
+    const getFlag = (keys, fallback = false) => {
+      for (const k of keys) {
+        const matchKey = Object.keys(p).find((pk) => pk.toUpperCase() === k.toUpperCase());
+        if (matchKey !== undefined) return Boolean(p[matchKey]);
+      }
+      return fallback;
+    };
+    const getNum = (keys, fallback = 0) => {
+      for (const k of keys) {
+        const matchKey = Object.keys(p).find((pk) => pk.toUpperCase() === k.toUpperCase());
+        if (matchKey !== undefined && !isNaN(Number(p[matchKey]))) return Number(p[matchKey]);
+      }
+      return fallback;
+    };
+
+    const gstTypeRaw = String(comp.TaxType || 'Z').trim().toUpperCase();
+    const gstType = ['I', 'E', 'Z'].includes(gstTypeRaw) ? gstTypeRaw : 'Z';
+
+    return {
+      gstType,
+      salesTaxType: String(comp.SalesTaxType || 'I').trim().toUpperCase(),
+      taxPerc: Number(comp.TaxPerc || 0),
+      companyShortCode: String(comp.CompanyShortCode || '').trim(),
+      maxDiscountAllowed: Number(comp.MaxDiscountAllowed ?? 100),
+      maxPriceChangeAllowed: Number(comp.MaxPriceChangeAllowed ?? 100),
+      locationCode: String(comp.LocationCode || 'HQ').trim(),
+      allowShortDesc: getFlag(['ALLOWSHORTDESC'], false),
+      allowItemWiseTax: getFlag(['ALLOWITEMWISETAX'], true),
+      allowNegativeStock: getFlag(['ALLOWNEGATIVESTOCK'], true),
+      negativeStockValidationInAdd: getFlag(['NEGATIVESTOCKVALIDATIONINADD'], true),
+      allowMemberPrice: getFlag(['ALLOW MEMBER PRICE', 'ALLOWMEMBERPRICE'], false),
+      allowMemberDiscount: getFlag(['ALLOWMEMBERDISCOUNT', 'MEMBER DISCOUNT ALLO'], false),
+      posPriceChangeMode: getNum(['POSPRICECHANGEMODE'], 0),
+      salesDecimalRoundOff: getNum(['SALESDECIMALROUNDOFF'], 2),
+      posNetTotRndOff: getFlag(['POSNETTOTRNDOFF'], false),
+      tenCents: getFlag(['TENCENTROUNDOFF'], false),
+      roundOffAbsorb: getFlag(['ROUNDOFFABSORB'], false),
+      roundDown: getFlag(['ROUNDDOWN'], false),
+    };
+  } catch (err) {
+    console.warn('⚠️ [COMPANY BILLING CONFIG] Failed to load config:', err.message);
+    return {
+      gstType: 'Z',
+      salesTaxType: 'I',
+      taxPerc: 0,
+      companyShortCode: '',
+      maxDiscountAllowed: 100,
+      maxPriceChangeAllowed: 100,
+      locationCode: 'HQ',
+      allowShortDesc: false,
+      allowItemWiseTax: true,
+      allowNegativeStock: true,
+      negativeStockValidationInAdd: true,
+      allowMemberPrice: false,
+      allowMemberDiscount: false,
+      posPriceChangeMode: 0,
+      salesDecimalRoundOff: 2,
+      posNetTotRndOff: false,
+      tenCents: false,
+      roundOffAbsorb: false,
+      roundDown: false,
+    };
+  }
+}
+
 module.exports = {
   loadParamMaster,
   fncGetCashMemberCode,
+  loadCompanyBillingConfig,
 };
 

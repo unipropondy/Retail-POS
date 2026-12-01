@@ -12,6 +12,7 @@
 // ==============================================================================
 
 const { sql, getPool } = require('../config/db');
+const { calculateLineGst } = require('./billingCalcService');
 
 // ==============================================================================
 // IN-MEMORY PROMOTION RULES CACHE (30-Second TTL + Single-Flight Refresh)
@@ -303,7 +304,7 @@ async function getBreakPrices(pool, inventoryCodes = [], locationCode = 'HQ') {
  *   Step 5: Check & apply Multi-Buy Promotions (tblRMDiscountPriceHeader/Detail, subGetDiscountPrice)
  *   Step 6: Recalculate GST & Line Amount
  */
-async function recalculateCartPromotions(pool, cartItems = [], locationCode = 'HQ') {
+async function recalculateCartPromotions(pool, cartItems = [], locationCode = 'HQ', billingConfig = {}) {
   if (!cartItems || cartItems.length === 0) return [];
 
   const tStartRecalc = Date.now();
@@ -344,6 +345,8 @@ async function recalculateCartPromotions(pool, cartItems = [], locationCode = 'H
     const parsedQty = Number(rawQty);
     const currentQty = !isNaN(parsedQty) && parsedQty !== 0 ? parsedQty : 1;
     const cleanCode = String(it.code || it.InventoryCode || it.inventoryCode || '').trim().toUpperCase();
+    const itemType = String(it.itemType || it.ItemType || 'NORMAL').trim().toUpperCase();
+    const nonTaxItem = Boolean(it.nonTaxItem ?? it.NonTaxItem);
 
     return {
       ...it,
@@ -357,11 +360,14 @@ async function recalculateCartPromotions(pool, cartItems = [], locationCode = 'H
       pairDisc: 0,
       disc: manualDiscount,
       promoCode: '',
-      promoName: '',
+      promoName: itemType === 'BCRS' ? (it.promoName || cleanCode) : '',
       discountPriceCode: '',
       discPriceQty: 0,
       allocatedDPQty: 0,
-      gstPrec: Number(it.gstPrec !== undefined ? it.gstPrec : (it.TaxPerc !== undefined ? it.TaxPerc : 0)),
+      itemType,
+      nonTaxItem,
+      charge: Number(it.charge ?? it.Charge ?? 0),
+      gstPrec: nonTaxItem ? 0 : Number(it.gstPrec !== undefined ? it.gstPrec : (it.TaxPerc !== undefined ? it.TaxPerc : 0)),
     };
   });
 
@@ -370,6 +376,7 @@ async function recalculateCartPromotions(pool, cartItems = [], locationCode = 'H
   // frmPos1.vb L4269: If fncBreakPrice(code, qty) Then txtPrice.Text = dBreakPrice
   // ----------------------------------------------------------------------------
   for (const item of calculatedItems) {
+    if (item.itemType === '1' || item.itemType === 'BCRS' || item.qty <= 0) continue;
     const matchingBreaks = breakRows.filter(
       (b) => b.InventoryCode.toUpperCase() === item.code && item.qty >= Number(b.BreakQty)
     );
@@ -392,6 +399,7 @@ async function recalculateCartPromotions(pool, cartItems = [], locationCode = 'H
   // Price sanity check: PromoPrice is only applied if it is lower than SellingPrice
   // ----------------------------------------------------------------------------
   for (const item of calculatedItems) {
+    if (item.itemType === '1' || item.itemType === 'BCRS' || item.qty <= 0) continue;
     const promo = itemPromoMap.get(item.code);
     if (promo && promo.promoPrice > 0) {
       if (promo.breakQty === 0 || item.qty >= promo.breakQty) {
@@ -538,16 +546,28 @@ async function recalculateCartPromotions(pool, cartItems = [], locationCode = 'H
   // ----------------------------------------------------------------------------
   // STEP 6: Final Line Totals & Tax Calculation
   // ----------------------------------------------------------------------------
+  const gstType = String(billingConfig.gstType || 'Z').trim().toUpperCase();
+
   const finalResult = calculatedItems.map((it) => {
     const totalLineDiscount = it.qty < 0 
       ? 0 
       : parseFloat((it.manualDisc + it.promoDisc + it.pairDisc).toFixed(2));
-    const lineTotal = parseFloat((it.qty * it.price - totalLineDiscount).toFixed(2));
+    // Weighing scale rows (ItemType = '1') with fixed total encoded in Charge preserve Amount = Charge (frmPos1 L5424)
+    const grossLine = (it.itemType === '1' && it.charge !== 0)
+      ? Number(it.charge)
+      : (it.qty * it.price);
+    const lineTotal = parseFloat((grossLine - totalLineDiscount).toFixed(2));
     const safeAmount = it.qty < 0 ? lineTotal : Math.max(0, lineTotal);
 
-    // GST calculation (Tax inclusive format matching frmPos1)
-    const gstPerc = it.gstPrec || 0;
-    const gstAmount = gstPerc > 0 ? parseFloat(((safeAmount * gstPerc) / (100 + gstPerc)).toFixed(2)) : 0;
+    const gstPrec = it.nonTaxItem ? 0 : (it.gstPrec || 0);
+    const gstAmount = parseFloat(
+      calculateLineGst({
+        netAmount: safeAmount,
+        gstPrec,
+        gstType,
+        nonTaxItem: it.nonTaxItem,
+      }).toFixed(2)
+    );
 
     return {
       ...it,
@@ -557,6 +577,7 @@ async function recalculateCartPromotions(pool, cartItems = [], locationCode = 'H
       Amount: safeAmount,
       gst: gstAmount,
       Gst: gstAmount,
+      gstPrec,
       promoName: it.promoName || it.code,
       DiscountPriceCode: it.discountPriceCode,
       DiscPriceQty: it.discPriceQty,
@@ -586,24 +607,30 @@ async function batchUpdateTempSalesPromotions(pool, recalculatedItems = []) {
 
   validItems.forEach((c, idx) => {
     const idParam = `tId_${idx}`;
+    const priceParam = `p_${idx}`;
     const discParam = `d_${idx}`;
     const amtParam = `a_${idx}`;
+    const gstPrecParam = `gp_${idx}`;
     const gstParam = `g_${idx}`;
     const dpcParam = `dpc_${idx}`;
     const pnParam = `pn_${idx}`;
 
     batchReq.input(idParam, sql.Int, parseInt(c.id, 10));
+    batchReq.input(priceParam, sql.Decimal(18, 2), Number(c.price) || 0);
     batchReq.input(discParam, sql.Decimal(18, 2), Number(c.disc) || 0);
     batchReq.input(amtParam, sql.Decimal(18, 2), Number(c.amount) || 0);
+    batchReq.input(gstPrecParam, sql.Decimal(18, 2), Number(c.gstPrec) || 0);
     batchReq.input(gstParam, sql.Decimal(18, 2), Number(c.gst) || 0);
     batchReq.input(dpcParam, sql.VarChar(50), String(c.discountPriceCode || '').trim().slice(0, 50));
     batchReq.input(pnParam, sql.VarChar(100), String(c.promoName || c.code || '').trim().slice(0, 100));
 
     sqlBatch += `
       UPDATE tblTempSales
-      SET Discount = @${discParam},
+      SET Price = CASE WHEN RTRIM(LTRIM(ISNULL(ItemType, ''))) IN ('1', 'BCRS') THEN Price ELSE @${priceParam} END,
+          Discount = @${discParam},
           NetDiscount = @${discParam},
           Amount = @${amtParam},
+          GstPrec = @${gstPrecParam},
           GST = @${gstParam},
           DiscountPriceCode = @${dpcParam},
           PromoName = @${pnParam}

@@ -239,6 +239,76 @@ async function validateSalesman(pool, salesmanCode) {
   return res.recordset[0] || null;
 }
 
+/**
+ * Resolve effective display description obeying ALLOWSHORTDESC (frmPos1 L1555)
+ */
+function resolveEffectiveDisplayDesc(item, billingConfig = {}) {
+  const fullDesc = String(item?.Description || '').trim();
+  const shortDesc = String(item?.ShortDescription || '').trim();
+  if (billingConfig.allowShortDesc && shortDesc) {
+    return shortDesc;
+  }
+  return fullDesc;
+}
+
+/**
+ * Truncate quantity for non-fractional UOM items (frmPos1 L6126-6134)
+ */
+function normalizeQuantityByUOM(rawQty, uom = 'PCS') {
+  const cleanUom = String(uom || 'PCS').trim().toUpperCase();
+  const allowFraction = cleanUom === 'KG' || cleanUom === 'MTR';
+  const parsed = Number(rawQty);
+  if (isNaN(parsed) || parsed === 0) {
+    return { allowFraction, qty: 1, decimalRejected: false };
+  }
+  if (allowFraction) {
+    return { allowFraction: true, qty: parseFloat(parsed.toFixed(4)), decimalRejected: false };
+  }
+  const truncated = Math.trunc(parsed);
+  if (truncated === 0) {
+    return { allowFraction: false, qty: 0, decimalRejected: true };
+  }
+  return { allowFraction: false, qty: truncated, decimalRejected: false };
+}
+
+/**
+ * Computes unit price & exact line amount for weighing scale barcodes (frmPos1 L1716-1721, L5422)
+ */
+function computeScalePricing(scaleRes, qtyNum, fallbackPrice) {
+  if (!scaleRes || !scaleRes.isScale) {
+    return {
+      qty: qtyNum,
+      unitPrice: fallbackPrice,
+      fixedAmount: null,
+      itemType: 'NORMAL',
+    };
+  }
+  const sign = qtyNum < 0 ? -1 : 1;
+  if (scaleRes.weightKg && scaleRes.weightKg > 0) {
+    const effectiveQty = parseFloat((sign * Math.abs(scaleRes.weightKg)).toFixed(3));
+    const encodedAmt = Number(scaleRes.encodedPrice || 0);
+    const unitPrice = encodedAmt > 0
+      ? parseFloat((encodedAmt / Math.abs(scaleRes.weightKg)).toFixed(4))
+      : fallbackPrice;
+    const fixedAmount = encodedAmt > 0
+      ? parseFloat((sign * Math.abs(encodedAmt)).toFixed(2))
+      : parseFloat((effectiveQty * unitPrice).toFixed(2));
+    return {
+      qty: effectiveQty,
+      unitPrice,
+      fixedAmount,
+      itemType: '1',
+    };
+  }
+  const encodedUnit = Number(scaleRes.encodedPrice || 0) > 0 ? Number(scaleRes.encodedPrice) : fallbackPrice;
+  return {
+    qty: qtyNum,
+    unitPrice: encodedUnit,
+    fixedAmount: parseFloat((qtyNum * encodedUnit).toFixed(2)),
+    itemType: '1',
+  };
+}
+
 module.exports = {
   parseQtyPrefix,
   parseWeighingScaleBarcode,
@@ -246,4 +316,7 @@ module.exports = {
   getInventoryMaster,
   getItemStock,
   validateSalesman,
+  resolveEffectiveDisplayDesc,
+  normalizeQuantityByUOM,
+  computeScalePricing,
 };

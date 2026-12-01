@@ -21,7 +21,7 @@ const jwt = require("jsonwebtoken");
 const { sql, getPool } = require("../config/db");
 
 // ParamMaster & Cash Customer loading service (matching VB.NET frmSignOn / clsCompany flow)
-const { loadParamMaster, fncGetCashMemberCode } = require("../services/paramService");
+const { loadParamMaster, fncGetCashMemberCode, loadCompanyBillingConfig } = require("../services/paramService");
 
 // Config service & Raw thermal printer utils for Login Slip (LoginPrint)
 const configService = require("../config/configService");
@@ -557,6 +557,9 @@ module.exports = function (jwtSecret) {
         });
       }
 
+      // Load company + paramMaster billing configuration alongside login
+      const billingConfig = await loadCompanyBillingConfig(pool);
+
       // Return user profile, terminal configuration, loaded paramMaster, and session token IMMEDIATELY
       return res.status(200).json({
         success: true,
@@ -582,6 +585,7 @@ module.exports = function (jwtSecret) {
         },
         cashCustomerCode,
         paramMaster,
+        billingConfig,
       });
     } catch (error) {
       console.error("❌ [AUTH ERROR] Database query exception:", error.message);
@@ -589,6 +593,23 @@ module.exports = function (jwtSecret) {
         success: false,
         message: "Database query error: " + error.message,
       });
+    }
+  });
+
+  // ----------------------------------------------------------------------------
+  // GET /api/auth/billing-config
+  // Returns company tax, round-off, and paramMaster billing configuration
+  // ----------------------------------------------------------------------------
+  router.get("/billing-config", async (req, res) => {
+    try {
+      const pool = await getPool();
+      if (!pool) {
+        return res.status(503).json({ success: false, message: "Database offline" });
+      }
+      const billingConfig = await loadCompanyBillingConfig(pool);
+      return res.status(200).json({ success: true, billingConfig });
+    } catch (error) {
+      return res.status(500).json({ success: false, message: error.message });
     }
   });
 

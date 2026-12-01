@@ -19,6 +19,10 @@ const { sql, getPool } = require('../config/db');
 const configService = require('../config/configService');
 const { resolveSalesmanValue } = require('../services/salesmanService');
 const { getDbLocationCode } = require('../services/locationService');
+const { loadCompanyBillingConfig } = require('../services/paramService');
+const { resolveItemGstPrec, calculateLineGst } = require('../services/billingCalcService');
+const { syncBcrsDepositForParent, recalculateAndSyncTempCart } = require('../services/tempCartSyncService');
+const posItemService = require('../services/posItemService');
 
 // ------------------------------------------------------------------------------
 // GET /api/inventory/touch-groups
@@ -307,13 +311,22 @@ router.post('/lookup', async (req, res) => {
       });
     }
 
-    // Check D: Pricing determination
-    let price = Number(item.RetailPrice);
+    const billingConfig = await loadCompanyBillingConfig(pool);
+    const displayDesc = posItemService.resolveEffectiveDisplayDesc(item, billingConfig);
+    const effectiveGstPrec = resolveItemGstPrec(item, billingConfig);
+
+    // Check D: Pricing determination (Carton -> Weighing Scale -> Normal RetailPrice)
+    let rawBasePrice = Number(item.RetailPrice || item.SellingPrice || 0);
     if (resolveRes.isCarton) {
-      price = resolveRes.unitPriceFromCarton;
-    } else if (scaleRes.isScale && scaleRes.encodedPrice > 0) {
-      price = scaleRes.encodedPrice;
+      rawBasePrice = resolveRes.unitPriceFromCarton;
     }
+
+    const rawQty = resolveRes.isCarton ? parsedQty * resolveRes.cartonQty : parsedQty;
+    const scaleCalc = posItemService.computeScalePricing(scaleRes, rawQty, rawBasePrice);
+    const uomNorm = posItemService.normalizeQuantityByUOM(scaleCalc.qty, item.UOM || 'PCS');
+
+    let price = scaleRes.isScale ? scaleCalc.unitPrice : rawBasePrice;
+    const effectiveQty = scaleRes.isScale ? scaleCalc.qty : uomNorm.qty;
 
     // 6. QOH Stock Check
     const qoh = await posItemService.getItemStock(pool, item.InventoryCode, effectiveLoc);
@@ -321,39 +334,48 @@ router.post('/lookup', async (req, res) => {
     // Check E: Zero Price allowance
     const allowZero = Boolean(item.AllowZeroPrice);
     if (price <= 0 && !allowZero) {
-      if (item.UOM !== 'KG') {
+      if (String(item.UOM || '').trim().toUpperCase() !== 'KG') {
         return res.status(200).json({
           success: true,
           requiresPricePrompt: true,
           item: {
             InventoryCode: item.InventoryCode,
-            Description: item.Description,
+            Description: displayDesc,
+            ShortDescription: item.ShortDescription,
             SellingPrice: 0,
             RetailPrice: 0,
             Price: 0,
             UOM: item.UOM || 'PCS',
             Stock: qoh !== undefined ? qoh : 0,
+            QOH: qoh !== undefined ? qoh : 0,
+            NonTaxItem: Boolean(item.NonTaxItem),
+            OutputTax: effectiveGstPrec,
+            WebInfo: Boolean(item.WebInfo),
+            Chilled: Boolean(item.Chilled),
+            ChilledPrice: Number(item.ChilledPrice || 0),
           },
           message: 'Please set the price. Zero price item requires quantity and price.',
         });
       }
     }
 
-    // 7. Determine fractional UOM allowance
-    const allowFraction = (item.UOM === 'KG' || item.UOM === 'MTR');
-    let effectiveQty = parsedQty;
-    if (resolveRes.isCarton) {
-      effectiveQty = parsedQty * resolveRes.cartonQty;
-    } else if (scaleRes.isScale && scaleRes.weightKg) {
-      effectiveQty = scaleRes.weightKg;
+    // Negative stock check (when ALLOWNEGATIVESTOCK = 0 and item AllowNegativeStock = 0)
+    if (!billingConfig.allowNegativeStock && !Boolean(item.AllowNegativeStock) && effectiveQty > 0 && effectiveQty > qoh) {
+      return res.status(400).json({
+        success: false,
+        errorCode: 'NEGATIVE_STOCK_NOT_ALLOWED',
+        message: `Negative stock not allowed for ${displayDesc}. Available stock: ${qoh}`,
+      });
     }
+
+    const allowFraction = uomNorm.allowFraction;
 
     // 8. Determine Salesman value:
     // If an explicit salesman was passed in request, use it directly.
     // Otherwise compute based on the 4 conditions:
     const explicitSalesmanParam = (req.body.salesmanCode && String(req.body.salesmanCode).trim()) || '';
     let finalSalesmanCode = explicitSalesmanParam;
-    
+
     // Resolve terminal location code from DB if not passed
     let termLoc = (locationCode && String(locationCode).trim()) || '';
     if (!termLoc && req.body.terminalCode) {
@@ -379,9 +401,16 @@ router.post('/lookup', async (req, res) => {
       requiresSalesman: false, // Never open popup, auto-assigned
       salesman: finalSalesmanCode,
       salesmanCode: finalSalesmanCode,
+      price,
+      quantity: effectiveQty,
+      stock: qoh,
+      isWeighingScale: scaleRes.isScale,
+      itemType: scaleCalc.itemType,
+      fixedAmount: scaleCalc.fixedAmount,
       item: {
         InventoryCode: item.InventoryCode,
-        Description: item.Description,
+        Description: displayDesc,
+        FullDescription: item.Description,
         ShortDescription: item.ShortDescription,
         RetailPrice: Number(item.RetailPrice),
         SellingPrice: Number(item.SellingPrice),
@@ -391,6 +420,8 @@ router.post('/lookup', async (req, res) => {
         IsScale: scaleRes.isScale,
         LockQty: scaleRes.lockQty || false,
         Qty: effectiveQty,
+        ItemType: scaleCalc.itemType,
+        FixedAmount: scaleCalc.fixedAmount,
         IsCarton: resolveRes.isCarton,
         CartonQty: resolveRes.cartonQty || 1,
         CartonPrice: resolveRes.cartonPrice || 0,
@@ -406,8 +437,12 @@ router.post('/lookup', async (req, res) => {
         AllowZeroPrice: allowZero,
         AllowMemberPrice: Boolean(item.AllowMemberPrice),
         NonTaxItem: Boolean(item.NonTaxItem),
-        OutputTax: Number(item.OutputTax),
+        OutputTax: effectiveGstPrec,
         WebInfo: Boolean(item.WebInfo),
+        Chilled: Boolean(item.Chilled),
+        ChilledPrice: Number(item.ChilledPrice || 0),
+        IsVoucherItem: Boolean(item.IsVoucherItem),
+        Stock: qoh,
         QOH: qoh,
       },
     });
@@ -529,6 +564,8 @@ router.post('/direct-sku', async (req, res) => {
       qty = 1,
       disc = 0,
       overridePrice,
+      overrideDesc,
+      specialPriceChoice,
       salesmanCode,
       cashierId,
       locationCode = '',
@@ -544,21 +581,17 @@ router.post('/direct-sku', async (req, res) => {
       return res.status(400).json({ success: false, message: 'TerminalCode is required.' });
     }
 
-    const parsedQty = Number(qty);
-    const qtyNum = !isNaN(parsedQty) && parsedQty !== 0 ? parsedQty : 1;
+    const billingConfig = await loadCompanyBillingConfig(pool);
+    const parsedInitialQty = !isNaN(Number(qty)) && Number(qty) !== 0 ? Number(qty) : 1;
     const discNum = Number(disc) >= 0 ? Number(disc) : 0;
 
-    // Step 2: Check tblInventory strictly matching InventoryCode
-    const invReq = pool.request();
-    invReq.input('InventoryCode', sql.VarChar(50), trimmedSku);
+    // Step 2: Full VB.NET barcode / qty-prefix / weighing-scale / carton / SKU resolution
+    const { code: unprefixCode, qty: prefixedQty } = posItemService.parseQtyPrefix(trimmedSku, parsedInitialQty);
+    const allowScale = configService.get('ALLOWWEIGHINSCALE') !== '0';
+    const scaleRes = posItemService.parseWeighingScaleBarcode(unprefixCode, allowScale);
+    const resolveRes = await posItemService.resolveInventoryCode(pool, scaleRes.code);
 
-    const invRes = await invReq.query(`
-      SELECT TOP 1 *
-      FROM tblInventory
-      WHERE UPPER(RTRIM(LTRIM(InventoryCode))) = UPPER(@InventoryCode)
-    `);
-
-    if (invRes.recordset.length === 0) {
+    if (!resolveRes.resolvedCode) {
       return res.status(404).json({
         success: false,
         errorCode: 'ITEM_NOT_FOUND',
@@ -566,10 +599,16 @@ router.post('/direct-sku', async (req, res) => {
       });
     }
 
-    const item = invRes.recordset[0];
+    const item = await posItemService.getInventoryMaster(pool, resolveRes.resolvedCode);
+    if (!item) {
+      return res.status(404).json({
+        success: false,
+        errorCode: 'ITEM_NOT_FOUND',
+        message: 'Invalid SKU Code. Item not found in Inventory.',
+      });
+    }
 
     // Step 3: Validate item eligibility
-    // A: Discontinued check
     if (Boolean(item.Discontinued)) {
       return res.status(400).json({
         success: false,
@@ -578,7 +617,6 @@ router.post('/direct-sku', async (req, res) => {
       });
     }
 
-    // B: InActive check
     if (Boolean(item.InActive)) {
       return res.status(400).json({
         success: false,
@@ -587,8 +625,7 @@ router.post('/direct-sku', async (req, res) => {
       });
     }
 
-    // C: BCRS Deposit check
-    if (String(item.Description || '').toUpperCase() === 'BCRS DEPOSIT') {
+    if (String(item.Description || '').trim().toUpperCase() === 'BCRS DEPOSIT') {
       return res.status(400).json({
         success: false,
         errorCode: 'BCRS_DEPOSIT_DIRECT',
@@ -599,42 +636,128 @@ router.post('/direct-sku', async (req, res) => {
     // Resolve terminal LocationCode from DB (tblmaTerminal / tblMaCompany) if not provided
     const loc = await getDbLocationCode(pool, termCode, locationCode);
 
-    // E: Stock QOH Check
-    const posItemService = require('../services/posItemService');
-    const qoh = await posItemService.getItemStock(pool, item.InventoryCode, loc);
+    // Check voucher vs normal item mixing (frmPos1 L1413-1436)
+    const isVoucher = Boolean(item.IsVoucherItem);
+    const cartCheckReq = pool.request();
+    cartCheckReq.input('term', sql.VarChar(20), termCode);
+    const existingCartMeta = await cartCheckReq.query(`
+      SELECT TOP 1 ISNULL(inv.IsVoucherItem, 0) AS IsVoucherItem
+      FROM tblTempSales ts
+      LEFT JOIN tblInventory inv ON UPPER(RTRIM(LTRIM(ts.InventoryCode))) = UPPER(RTRIM(LTRIM(inv.InventoryCode)))
+      WHERE UPPER(RTRIM(LTRIM(ts.TerminalCode))) = UPPER(@term)
+    `);
+    if (existingCartMeta.recordset.length > 0) {
+      const cartHasVoucher = Boolean(existingCartMeta.recordset[0].IsVoucherItem);
+      if (cartHasVoucher !== isVoucher) {
+        return res.status(400).json({
+          success: false,
+          errorCode: 'VOUCHER_MIX_NOT_ALLOWED',
+          message: 'System does not allow to mix Normal item with Voucher item!',
+        });
+      }
+    }
 
-    // D: Determine retail price
-    const baseRetailPrice = Number(item.RetailPrice !== null && item.RetailPrice !== undefined ? item.RetailPrice : item.SellingPrice) || 0;
-    const retailPrice = overridePrice !== undefined && Number(overridePrice) > 0 ? Number(overridePrice) : baseRetailPrice;
+    const displayDesc = (overrideDesc && String(overrideDesc).trim())
+      || posItemService.resolveEffectiveDisplayDesc(item, billingConfig);
+
+    // Determine effective base price
+    let baseUnitPrice = Number(item.RetailPrice !== null && item.RetailPrice !== undefined ? item.RetailPrice : item.SellingPrice) || 0;
+    if (resolveRes.isCarton) {
+      baseUnitPrice = resolveRes.unitPriceFromCarton;
+    }
+
+    // Chilled / Special item prompt (frmPos1 L1687-1702)
+    if (overridePrice === undefined && !scaleRes.isScale && Boolean(item.Chilled) && Number(item.ChilledPrice || 0) > 0) {
+      if (specialPriceChoice === 'special') {
+        baseUnitPrice = Number(item.ChilledPrice);
+      } else if (specialPriceChoice === 'original') {
+        baseUnitPrice = Number(item.RetailPrice !== null && item.RetailPrice !== undefined ? item.RetailPrice : item.SellingPrice) || 0;
+      } else {
+        const qohForPrompt = await posItemService.getItemStock(pool, item.InventoryCode, loc);
+        return res.status(200).json({
+          success: true,
+          requiresSpecialPricePrompt: true,
+          item: {
+            InventoryCode: item.InventoryCode,
+            Description: displayDesc,
+            RetailPrice: baseUnitPrice,
+            ChilledPrice: Number(item.ChilledPrice || 0),
+            Price: baseUnitPrice,
+            UOM: item.UOM || 'PCS',
+            Qty: prefixedQty,
+            Stock: qohForPrompt,
+            IsFixedPrice: Boolean(item.IsFixedPrice),
+          },
+          message: `Special Price $${Number(item.ChilledPrice || 0).toFixed(2)} / Original Price $${baseUnitPrice.toFixed(2)}`,
+        });
+      }
+    }
+
+    const rawQtyBeforeScale = resolveRes.isCarton ? prefixedQty * resolveRes.cartonQty : prefixedQty;
+    const scaleCalc = posItemService.computeScalePricing(scaleRes, rawQtyBeforeScale, baseUnitPrice);
+    const uomNorm = posItemService.normalizeQuantityByUOM(scaleCalc.qty, item.UOM || 'PCS');
+
+    if (uomNorm.decimalRejected) {
+      return res.status(400).json({
+        success: false,
+        errorCode: 'DECIMAL_QTY_NOT_ALLOWED',
+        message: 'Decimal Quantity Not Allowed For This Item.',
+      });
+    }
+
+    const qtyNum = scaleRes.isScale ? scaleCalc.qty : uomNorm.qty;
+    const effectiveItemType = scaleCalc.itemType;
+    const retailPrice = overridePrice !== undefined && overridePrice !== null && Number(overridePrice) > 0
+      ? Number(overridePrice)
+      : (scaleRes.isScale ? scaleCalc.unitPrice : baseUnitPrice);
     const allowZero = Boolean(item.AllowZeroPrice);
 
+    // Fetch QOH stock on hand
+    const qoh = await posItemService.getItemStock(pool, item.InventoryCode, loc);
+
+    // Zero price prompt
     if (retailPrice <= 0 && !allowZero) {
-      // Return requiresPricePrompt so frontend populates SKU & Description and prompts for price
       return res.status(200).json({
         success: true,
         requiresPricePrompt: true,
         item: {
-          InventoryCode: trimmedSku,
-          Description: item.Description,
+          InventoryCode: item.InventoryCode,
+          Description: displayDesc,
           Price: 0,
           SellingPrice: 0,
           RetailPrice: 0,
           Stock: qoh !== undefined ? qoh : 0,
+          QOH: qoh !== undefined ? qoh : 0,
+          Qty: qtyNum,
           UOM: item.UOM || 'PCS',
+          IsFixedPrice: Boolean(item.IsFixedPrice),
         },
         message: 'Please enter quantity and price for this item.',
       });
     }
 
-    // Determine Salesman column value:
-    // If an explicit salesman was chosen (and is not terminal Location Code), use it directly.
-    // Otherwise, determine Salesman column value based on the 4 DB conditions:
-    // 1. tblMaParamMaster where Value = 1
-    // 2. tblMaUserMaster where IsSalesMan = 1
-    // 3. tblInventory where SalesmanRequired = 1
-    // 4. tblInvDepartment where SalesmanRequired = 1
-    // If SalesmanRequired = 1: User Name
-    // If SalesmanRequired = 0: Location Name
+    // Negative stock validation when ALLOWNEGATIVESTOCK = 0 and item AllowNegativeStock = 0
+    if (!billingConfig.allowNegativeStock && !Boolean(item.AllowNegativeStock) && qtyNum > 0) {
+      const stockInCartReq = pool.request();
+      stockInCartReq.input('term', sql.VarChar(20), termCode);
+      stockInCartReq.input('code', sql.VarChar(50), item.InventoryCode);
+      const stockInCartRes = await stockInCartReq.query(`
+        SELECT ISNULL(SUM(Qty), 0) AS InCartQty
+        FROM tblTempSales
+        WHERE UPPER(RTRIM(LTRIM(TerminalCode))) = UPPER(@term)
+          AND UPPER(RTRIM(LTRIM(InventoryCode))) = UPPER(@code)
+      `);
+      const existingQty = Number(stockInCartRes.recordset?.[0]?.InCartQty || 0);
+      if (existingQty + qtyNum > qoh) {
+        return res.status(400).json({
+          success: false,
+          errorCode: 'NEGATIVE_STOCK_NOT_ALLOWED',
+          message: `Negative stock not allowed for ${displayDesc}. Available stock: ${qoh}`,
+        });
+      }
+    }
+
+    // Determine Salesman column value
     let effectiveSalesman = (salesmanCode && String(salesmanCode).trim()) || '';
 
     if (!effectiveSalesman || (loc && effectiveSalesman.toUpperCase() === loc.toUpperCase())) {
@@ -651,81 +774,122 @@ router.post('/direct-sku', async (req, res) => {
 
     // Step 4: Insert / update into tblTempSales
     const invCode = String(item.InventoryCode).trim();
-    const lineDesc = String(item.Description || '').trim();
-    const effectivePromoName = invCode;
+    const lineDesc = displayDesc;
+    const effectivePromoName = trimmedSku || invCode;
+    const gstPerc = resolveItemGstPrec(item, billingConfig);
 
-    // Check if item with matching sign already exists in tblTempSales for this terminal
-    // (Positive purchases merge together; negative exchange items merge together or stay distinct)
-    const checkReq = pool.request();
-    checkReq.input('term', sql.VarChar(20), termCode);
-    checkReq.input('code', sql.VarChar(50), invCode);
-    checkReq.input('isNegative', sql.Bit, qtyNum < 0 ? 1 : 0);
-    const existing = await checkReq.query(`
-      SELECT TOP 1 TempID, Qty, Discount, Price, NetDiscount
-      FROM tblTempSales
-      WHERE RTRIM(LTRIM(TerminalCode)) = @term 
-        AND RTRIM(LTRIM(InventoryCode)) = @code
-        AND ((@isNegative = 1 AND Qty < 0) OR (@isNegative = 0 AND Qty > 0))
-      ORDER BY TempID DESC
-    `);
-
-    const gstPerc = Number(item.OutputTax || 0);
+    // Exact frmPos1 subAddtoGrid merge criteria (L4951-4952, L5365):
+    // Merge only when NOT weighing scale (ItemType <> '1'), same code, same desc, same price, and same sign
+    let existing = { recordset: [] };
+    if (effectiveItemType !== '1') {
+      const checkReq = pool.request();
+      checkReq.input('term', sql.VarChar(20), termCode);
+      checkReq.input('code', sql.VarChar(50), invCode);
+      checkReq.input('desc', sql.VarChar(200), lineDesc);
+      checkReq.input('price', sql.Decimal(18, 2), parseFloat(retailPrice.toFixed(2)));
+      checkReq.input('isNegative', sql.Bit, qtyNum < 0 ? 1 : 0);
+      existing = await checkReq.query(`
+        SELECT TOP 1 TempID, Qty, Discount, Price, Charge, NetDiscount
+        FROM tblTempSales
+        WHERE UPPER(RTRIM(LTRIM(TerminalCode))) = UPPER(@term)
+          AND UPPER(RTRIM(LTRIM(InventoryCode))) = UPPER(@code)
+          AND UPPER(RTRIM(LTRIM(ISNULL(Description, '')))) = UPPER(@desc)
+          AND ABS(ISNULL(Price, 0) - @price) < 0.01
+          AND RTRIM(LTRIM(ISNULL(ItemType, 'NORMAL'))) NOT IN ('1', 'BCRS')
+          AND ((@isNegative = 1 AND Qty < 0) OR (@isNegative = 0 AND Qty > 0))
+        ORDER BY TempID DESC
+      `);
+    }
 
     if (existing.recordset.length > 0) {
-      // Increment existing row
       const existingRow = existing.recordset[0];
       const newQty = Number(existingRow.Qty) + qtyNum;
-      const effectivePrice = Number(existingRow.Price) || retailPrice;
-      const totalDisc = Number(existingRow.Discount) + discNum;
-      const lineTotal = parseFloat((newQty * effectivePrice - totalDisc).toFixed(2));
-      const gstAmount = parseFloat(((lineTotal * gstPerc) / (100 + gstPerc)).toFixed(2));
+      if (newQty === 0) {
+        const delZeroReq = pool.request();
+        delZeroReq.input('tempId', sql.Int, existingRow.TempID);
+        await delZeroReq.query('DELETE FROM tblTempSales WHERE TempID = @tempId');
+      } else {
+        const effectivePrice = Number(existingRow.Charge) > 0 ? Number(existingRow.Charge) : (Number(existingRow.Price) || retailPrice);
+        const totalDisc = Number(existingRow.Discount) + discNum;
+        const lineTotal = parseFloat((newQty * effectivePrice - totalDisc).toFixed(2));
+        const gstAmount = parseFloat(
+          calculateLineGst({
+            netAmount: lineTotal,
+            gstPrec: gstPerc,
+            gstType: billingConfig.gstType,
+            nonTaxItem: Boolean(item.NonTaxItem),
+          }).toFixed(2)
+        );
 
-      const updateReq = pool.request();
-      updateReq.input('tempId', sql.Int, existingRow.TempID);
-      updateReq.input('qty', sql.Decimal(18, 2), newQty);
-      updateReq.input('disc', sql.Decimal(18, 2), totalDisc);
-      updateReq.input('netDisc', sql.Decimal(18, 2), totalDisc);
-      updateReq.input('amount', sql.Decimal(18, 2), lineTotal);
-      updateReq.input('gst', sql.Decimal(18, 2), gstAmount);
-      updateReq.input('gstPrec', sql.Decimal(18, 2), gstPerc);
-      updateReq.input('promoName', sql.VarChar(100), effectivePromoName);
+        const updateReq = pool.request();
+        updateReq.input('tempId', sql.Int, existingRow.TempID);
+        updateReq.input('qty', sql.Decimal(18, 4), newQty);
+        updateReq.input('disc', sql.Decimal(18, 2), totalDisc);
+        updateReq.input('netDisc', sql.Decimal(18, 2), totalDisc);
+        updateReq.input('amount', sql.Decimal(18, 2), lineTotal);
+        updateReq.input('gst', sql.Decimal(18, 2), gstAmount);
+        updateReq.input('gstPrec', sql.Decimal(18, 2), gstPerc);
+        updateReq.input('promoName', sql.VarChar(100), effectivePromoName.slice(0, 100));
 
-      await updateReq.query(`
-        UPDATE tblTempSales
-        SET Qty = @qty,
-            Discount = @disc,
-            NetDiscount = @netDisc,
-            Amount = @amount,
-            GST = @gst,
-            GstPrec = @gstPrec,
-            PromoName = @promoName
-        WHERE TempID = @tempId
-      `);
+        await updateReq.query(`
+          UPDATE tblTempSales
+          SET Qty = @qty,
+              Discount = @disc,
+              NetDiscount = @netDisc,
+              Amount = @amount,
+              GST = @gst,
+              GstPrec = @gstPrec,
+              PromoName = @promoName
+          WHERE TempID = @tempId
+        `);
+      }
+
+      if (Boolean(item.WebInfo)) {
+        await syncBcrsDepositForParent(pool, {
+          terminalCode: termCode,
+          parentCode: invCode,
+          parentQty: newQty,
+          salesman: effectiveSalesman,
+          billingConfig,
+        });
+      }
     } else {
-      // Insert new line item
-      const lineTotal = parseFloat((qtyNum * retailPrice - discNum).toFixed(2));
-      const gstAmount = parseFloat(((lineTotal * gstPerc) / (100 + gstPerc)).toFixed(2));
+      const grossLine = (effectiveItemType === '1' && scaleCalc.fixedAmount !== null)
+        ? scaleCalc.fixedAmount
+        : (qtyNum * retailPrice);
+      const lineTotal = parseFloat((grossLine - discNum).toFixed(2));
+      const gstAmount = parseFloat(
+        calculateLineGst({
+          netAmount: lineTotal,
+          gstPrec: gstPerc,
+          gstType: billingConfig.gstType,
+          nonTaxItem: Boolean(item.NonTaxItem),
+        }).toFixed(2)
+      );
+      const chargeCol = (effectiveItemType === '1' && scaleCalc.fixedAmount !== null)
+        ? scaleCalc.fixedAmount
+        : retailPrice;
 
       const insertReq = pool.request();
       insertReq.input('term', sql.VarChar(20), termCode);
       insertReq.input('code', sql.VarChar(50), invCode);
-      insertReq.input('desc', sql.VarChar(200), lineDesc);
-      insertReq.input('qty', sql.Decimal(18, 2), qtyNum);
+      insertReq.input('desc', sql.VarChar(200), lineDesc.slice(0, 200));
+      insertReq.input('qty', sql.Decimal(18, 4), qtyNum);
       insertReq.input('dept', sql.VarChar(50), String(item.DepartmentCode || '').trim());
       insertReq.input('brand', sql.VarChar(50), String(item.BrandCode || '').trim());
       insertReq.input('cat', sql.VarChar(50), String(item.CategoryCode || '').trim());
       insertReq.input('avgCost', sql.Decimal(18, 2), Number(item.AverageCost || 0));
-      insertReq.input('price', sql.Decimal(18, 2), retailPrice);
-      insertReq.input('charge', sql.Decimal(18, 4), 0);
+      insertReq.input('price', sql.Decimal(18, 2), parseFloat(retailPrice.toFixed(2)));
+      insertReq.input('charge', sql.Decimal(18, 4), chargeCol);
       insertReq.input('disc', sql.Decimal(18, 2), discNum);
       insertReq.input('netDisc', sql.Decimal(18, 2), discNum);
       insertReq.input('gstPrec', sql.Decimal(18, 2), gstPerc);
       insertReq.input('gst', sql.Decimal(18, 2), gstAmount);
       insertReq.input('amount', sql.Decimal(18, 2), lineTotal);
-      insertReq.input('salesman', sql.VarChar(20), effectiveSalesman);
-      insertReq.input('promoName', sql.VarChar(100), effectivePromoName);
+      insertReq.input('salesman', sql.VarChar(20), effectiveSalesman.slice(0, 20));
+      insertReq.input('promoName', sql.VarChar(100), effectivePromoName.slice(0, 100));
       insertReq.input('memDisc', sql.Decimal(18, 2), 0);
-      insertReq.input('itemType', sql.VarChar(50), 'NORMAL');
+      insertReq.input('itemType', sql.VarChar(50), effectiveItemType);
       insertReq.input('memName', sql.VarChar(100), '');
 
       await insertReq.query(`
@@ -740,54 +904,20 @@ router.post('/direct-sku', async (req, res) => {
           @salesman, @promoName, @memDisc, @itemType, @memName
         )
       `);
+
+      if (Boolean(item.WebInfo)) {
+        await syncBcrsDepositForParent(pool, {
+          terminalCode: termCode,
+          parentCode: invCode,
+          parentQty: qtyNum,
+          salesman: effectiveSalesman,
+          billingConfig,
+        });
+      }
     }
 
-    // Step 5: Fetch fresh cart items for this terminal to return directly
-    const cartReq = pool.request();
-    cartReq.input('term', sql.VarChar(20), termCode);
-    const cartRes = await cartReq.query(`
-      SELECT 
-        ts.TempID,
-        RTRIM(LTRIM(ts.TerminalCode)) AS TerminalCode,
-        RTRIM(LTRIM(ts.InventoryCode)) AS InventoryCode,
-        RTRIM(LTRIM(ISNULL(ts.Description, inv.Description))) AS Description,
-        ISNULL(ts.Qty, 1) AS Qty,
-        ISNULL(ts.Price, ISNULL(inv.SellingPrice, 0)) AS Price,
-        ISNULL(ts.Discount, 0) AS Discount,
-        ISNULL(ts.NetDiscount, 0) AS NetDiscount,
-        ISNULL(ts.Amount, 0) AS Amount,
-        ISNULL(ts.GstPrec, 0) AS GstPrec,
-        ISNULL(ts.GST, 0) AS GST,
-        RTRIM(LTRIM(ISNULL(ts.Salesman, ''))) AS Salesman,
-        RTRIM(LTRIM(ISNULL(inv.UOM, 'PCS'))) AS UOM,
-        ISNULL(ts.Price, ISNULL(inv.SellingPrice, 0)) AS NormalPrice
-      FROM tblTempSales ts
-      LEFT JOIN tblInventory inv ON RTRIM(LTRIM(ts.InventoryCode)) = RTRIM(LTRIM(inv.InventoryCode))
-      WHERE RTRIM(LTRIM(ts.TerminalCode)) = @term
-      ORDER BY ts.TempID ASC
-    `);
-
-    const rawCartItems = cartRes.recordset.map((row) => ({
-      id: String(row.TempID),
-      code: row.InventoryCode,
-      description: row.Description,
-      qty: Number(row.Qty),
-      price: Number(row.Price),
-      normalPrice: Number(row.NormalPrice || row.Price),
-      disc: Number(row.Discount),
-      amount: Number(row.Amount),
-      gst: Number(row.GST),
-      gstPrec: Number(row.GstPrec),
-      salesman: row.Salesman || '',
-      uom: row.UOM || 'PCS',
-    }));
-
-    // Recalculate promotions server-side so direct SKU entry gets exact promo results
-    const { recalculateCartPromotions, batchUpdateTempSalesPromotions } = require('../services/promotionService');
-    const cartItems = await recalculateCartPromotions(pool, rawCartItems, locationCode);
-
-    // Sync recalculated promotions back into tblTempSales in a single batch
-    await batchUpdateTempSalesPromotions(pool, cartItems);
+    // Step 5: Recalculate promotions & sync tblTempSales + tblTempSalesSummary
+    const { cartItems, summary } = await recalculateAndSyncTempCart(pool, termCode, { locationCode: loc });
 
     return res.status(200).json({
       success: true,
@@ -801,9 +931,16 @@ router.post('/direct-sku', async (req, res) => {
         UOM: item.UOM || 'PCS',
         Stock: qoh,
         Salesman: effectiveSalesman,
+        WebInfo: Boolean(item.WebInfo),
+        NonTaxItem: Boolean(item.NonTaxItem),
+        OutputTax: gstPerc,
+        IsScale: scaleRes.isScale,
+        ItemType: effectiveItemType,
       },
       salesman: effectiveSalesman,
       cartItems,
+      summary,
+      billingConfig,
     });
   } catch (err) {
     console.error('❌ [DIRECT SKU ERROR]:', err.message);

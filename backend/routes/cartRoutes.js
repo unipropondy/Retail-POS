@@ -17,6 +17,20 @@ const express = require('express');
 const router = express.Router();
 const { sql, getPool } = require('../config/db');
 const { resolveSalesmanValue } = require('../services/salesmanService');
+const { loadCompanyBillingConfig } = require('../services/paramService');
+const {
+  computePosSummary,
+  resolveItemGstPrec,
+  calculateLineGst,
+} = require('../services/billingCalcService');
+const posItemService = require('../services/posItemService');
+const {
+  fetchRawTempSalesCart,
+  fetchTempSalesSummary,
+  syncBcrsDepositForParent,
+  saveTempSalesSummary,
+  recalculateAndSyncTempCart,
+} = require('../services/tempCartSyncService');
 
 // Helper to normalize terminal code passed from the client session
 const getCleanTerminalCode = (code) => {
@@ -43,53 +57,20 @@ router.get('/temp-sales', async (req, res) => {
       return res.status(400).json({ success: false, message: 'terminalCode query parameter is required' });
     }
 
-    const request = pool.request();
-    request.input('terminalCode', sql.VarChar(20), terminalCode);
-
-    const result = await request.query(`
-      SELECT 
-        ts.TempID,
-        RTRIM(LTRIM(ts.TerminalCode)) AS TerminalCode,
-        RTRIM(LTRIM(ts.InventoryCode)) AS InventoryCode,
-        RTRIM(LTRIM(ISNULL(ts.Description, inv.Description))) AS Description,
-        ISNULL(ts.Qty, 1) AS Qty,
-        ISNULL(ts.Price, ISNULL(inv.SellingPrice, 0)) AS Price,
-        ISNULL(ts.Discount, 0) AS Discount,
-        ISNULL(ts.NetDiscount, 0) AS NetDiscount,
-        ISNULL(ts.Amount, 0) AS Amount,
-        ISNULL(ts.GstPrec, 0) AS GstPrec,
-        ISNULL(ts.GST, 0) AS GST,
-        RTRIM(LTRIM(ISNULL(ts.Salesman, ''))) AS Salesman,
-        RTRIM(LTRIM(ISNULL(inv.UOM, 'PCS'))) AS UOM,
-        RTRIM(LTRIM(ISNULL(ts.DiscountPriceCode, ''))) AS DiscountPriceCode,
-        RTRIM(LTRIM(ISNULL(ts.PromoName, ''))) AS PromoName
-      FROM tblTempSales ts
-      LEFT JOIN tblInventory inv ON RTRIM(LTRIM(ts.InventoryCode)) = RTRIM(LTRIM(inv.InventoryCode))
-      WHERE RTRIM(LTRIM(ts.TerminalCode)) = @terminalCode
-      ORDER BY ts.TempID ASC
-    `);
-
-    // Convert to front-end compatible cart item objects
-    const cartItems = result.recordset.map((row) => ({
-      id: String(row.TempID),
-      code: row.InventoryCode,
-      description: row.Description,
-      qty: Number(row.Qty),
-      price: Number(row.Price),
-      disc: Number(row.Discount),
-      amount: Number(row.Amount),
-      gst: Number(row.GST),
-      salesman: row.Salesman || '',
-      uom: row.UOM || 'PCS',
-      discountPriceCode: row.DiscountPriceCode || '',
-      promoName: row.PromoName || '',
-    }));
+    const billingConfig = await loadCompanyBillingConfig(pool);
+    const cartItems = await fetchRawTempSalesCart(pool, terminalCode, billingConfig);
+    let summary = await fetchTempSalesSummary(pool, terminalCode);
+    if (!summary && cartItems.length > 0) {
+      summary = computePosSummary(cartItems, 0, billingConfig);
+    }
 
     return res.status(200).json({
       success: true,
       terminalCode,
       count: cartItems.length,
       items: cartItems,
+      summary,
+      billingConfig,
     });
   } catch (error) {
     console.error('❌ [CART ERROR] Failed to fetch tblTempSales:', error.message);
@@ -124,6 +105,8 @@ router.post('/temp-sales/add', async (req, res) => {
       salesman,
       description,
       uom,
+      isScale = false,
+      fixedAmount = null,
     } = req.body;
 
     const termCode = getCleanTerminalCode(terminalCode);
@@ -135,10 +118,9 @@ router.post('/temp-sales/add', async (req, res) => {
     }
 
     const invCode = String(inventoryCode).trim();
-    const qtyNum = Number(qty) || 1;
     const discNum = Number(disc) || 0;
-    // In VB.NET POS: cPromoName holds the scanned barcode / inventory code
     const effectivePromoName = String(promoName || invCode).trim();
+    const billingConfig = await loadCompanyBillingConfig(pool);
 
     // 1. Fetch item master info from tblInventory
     const itemReq = pool.request();
@@ -147,15 +129,22 @@ router.post('/temp-sales/add', async (req, res) => {
       SELECT 
         RTRIM(LTRIM(InventoryCode)) AS InventoryCode,
         RTRIM(LTRIM(Description)) AS Description,
+        RTRIM(LTRIM(ISNULL(ShortDescription, ''))) AS ShortDescription,
         ISNULL(SellingPrice, 0) AS SellingPrice,
+        ISNULL(RetailPrice, 0) AS RetailPrice,
+        RTRIM(LTRIM(ISNULL(UOM, 'PCS'))) AS UOM,
         RTRIM(LTRIM(ISNULL(DepartmentCode, ''))) AS Department,
         RTRIM(LTRIM(ISNULL(BrandCode, ''))) AS Brand,
         RTRIM(LTRIM(ISNULL(CategoryCode, ''))) AS Category,
         ISNULL(AverageCost, 0) AS AverageCost,
-        ISNULL(OutputTax, 0) AS TaxPerc,
+        ISNULL(OutputTax, 0) AS OutputTax,
+        ISNULL(NonTaxItem, 0) AS NonTaxItem,
+        ISNULL(WebInfo, 0) AS WebInfo,
+        ISNULL(AllowNegativeStock, 0) AS AllowNegativeStock,
+        ISNULL(IsVoucherItem, 0) AS IsVoucherItem,
         ISNULL(SalesmanRequired, 0) AS SalesmanRequired
       FROM tblInventory
-      WHERE RTRIM(LTRIM(InventoryCode)) = @code
+      WHERE UPPER(RTRIM(LTRIM(InventoryCode))) = UPPER(@code)
     `);
 
     if (itemRes.recordset.length === 0) {
@@ -163,113 +152,161 @@ router.post('/temp-sales/add', async (req, res) => {
     }
 
     const item = itemRes.recordset[0];
-    const unitPrice = overridePrice !== undefined ? Number(overridePrice) : Number(item.SellingPrice);
+    if (String(item.Description || '').toUpperCase() === 'BCRS DEPOSIT') {
+      return res.status(400).json({ success: false, message: 'This Item is for BCRS Deposit. Unable to Scan directly.' });
+    }
 
-    // 2. Check if item with matching sign already exists in tblTempSales for this terminal
-    const checkReq = pool.request();
-    checkReq.input('term', sql.VarChar(20), termCode);
-    checkReq.input('code', sql.VarChar(50), invCode);
-    checkReq.input('isNegative', sql.Bit, qtyNum < 0 ? 1 : 0);
-    const existing = await checkReq.query(`
-      SELECT TOP 1 TempID, Qty, Discount, Price, NetDiscount
-      FROM tblTempSales
-      WHERE RTRIM(LTRIM(TerminalCode)) = @term 
-        AND RTRIM(LTRIM(InventoryCode)) = @code
-        AND ((@isNegative = 1 AND Qty < 0) OR (@isNegative = 0 AND Qty > 0))
-      ORDER BY TempID DESC
+    const effectiveUom = uom || item.UOM || 'PCS';
+    const uomNorm = posItemService.normalizeQuantityByUOM(qty, effectiveUom);
+    if (uomNorm.decimalRejected) {
+      return res.status(400).json({ success: false, message: 'Decimal Quantity Not Allowed For This Item.' });
+    }
+    const qtyNum = uomNorm.qty;
+    const unitPrice = overridePrice !== undefined && overridePrice !== null
+      ? Number(overridePrice)
+      : Number(item.RetailPrice || item.SellingPrice || 0);
+    const displayDesc = (description && String(description).trim())
+      || posItemService.resolveEffectiveDisplayDesc(item, billingConfig);
+    const gstPerc = resolveItemGstPrec(item, billingConfig);
+    const itemTypeFlag = isScale ? '1' : 'NORMAL';
+
+    // Voucher mixing check
+    const isVoucher = Boolean(item.IsVoucherItem);
+    const vReq = pool.request();
+    vReq.input('term', sql.VarChar(20), termCode);
+    const vRes = await vReq.query(`
+      SELECT TOP 1 ISNULL(inv.IsVoucherItem, 0) AS IsVoucherItem
+      FROM tblTempSales ts
+      LEFT JOIN tblInventory inv ON UPPER(RTRIM(LTRIM(ts.InventoryCode))) = UPPER(RTRIM(LTRIM(inv.InventoryCode)))
+      WHERE UPPER(RTRIM(LTRIM(ts.TerminalCode))) = UPPER(@term)
     `);
+    if (vRes.recordset.length > 0 && Boolean(vRes.recordset[0].IsVoucherItem) !== isVoucher) {
+      return res.status(400).json({ success: false, message: 'System does not allow to mix Normal item with Voucher item!' });
+    }
+
+    // Negative stock validation when ALLOWNEGATIVESTOCK = 0 and item AllowNegativeStock = 0
+    if (!billingConfig.allowNegativeStock && !Boolean(item.AllowNegativeStock) && qtyNum > 0) {
+      const qoh = await posItemService.getItemStock(pool, item.InventoryCode, billingConfig.locationCode);
+      const sReq = pool.request();
+      sReq.input('term', sql.VarChar(20), termCode);
+      sReq.input('code', sql.VarChar(50), invCode);
+      const sRes = await sReq.query(`
+        SELECT ISNULL(SUM(Qty), 0) AS InCartQty
+        FROM tblTempSales
+        WHERE UPPER(RTRIM(LTRIM(TerminalCode))) = UPPER(@term)
+          AND UPPER(RTRIM(LTRIM(InventoryCode))) = UPPER(@code)
+      `);
+      const existingQty = Number(sRes.recordset?.[0]?.InCartQty || 0);
+      if (existingQty + qtyNum > qoh) {
+        return res.status(400).json({ success: false, message: `Negative stock not allowed for ${displayDesc}. Available stock: ${qoh}` });
+      }
+    }
+
+    // 2. Check if matching row exists (exact code, desc, price, sign, non-scale)
+    let existing = { recordset: [] };
+    if (itemTypeFlag !== '1') {
+      const checkReq = pool.request();
+      checkReq.input('term', sql.VarChar(20), termCode);
+      checkReq.input('code', sql.VarChar(50), invCode);
+      checkReq.input('desc', sql.VarChar(200), displayDesc);
+      checkReq.input('price', sql.Decimal(18, 2), parseFloat(unitPrice.toFixed(2)));
+      checkReq.input('isNegative', sql.Bit, qtyNum < 0 ? 1 : 0);
+      existing = await checkReq.query(`
+        SELECT TOP 1 TempID, Qty, Discount, Price, Charge, NetDiscount
+        FROM tblTempSales
+        WHERE UPPER(RTRIM(LTRIM(TerminalCode))) = UPPER(@term)
+          AND UPPER(RTRIM(LTRIM(InventoryCode))) = UPPER(@code)
+          AND UPPER(RTRIM(LTRIM(ISNULL(Description, '')))) = UPPER(@desc)
+          AND ABS(ISNULL(Price, 0) - @price) < 0.01
+          AND RTRIM(LTRIM(ISNULL(ItemType, 'NORMAL'))) NOT IN ('1', 'BCRS')
+          AND ((@isNegative = 1 AND Qty < 0) OR (@isNegative = 0 AND Qty > 0))
+        ORDER BY TempID DESC
+      `);
+    }
+
+    let actionType = 'inserted';
+    let targetTempId = null;
+    let finalRowQty = qtyNum;
+    let finalLineTotal = 0;
 
     if (existing.recordset.length > 0) {
-      // Increment quantity
+      actionType = 'incremented';
       const existingRow = existing.recordset[0];
-      const newQty = Number(existingRow.Qty) + qtyNum;
-      const effectivePrice = Number(existingRow.Price) || unitPrice;
-      const totalDisc = Number(existingRow.Discount) + discNum;
-      const lineTotal = parseFloat((newQty * effectivePrice - totalDisc).toFixed(2));
+      targetTempId = existingRow.TempID;
+      finalRowQty = Number(existingRow.Qty) + qtyNum;
 
-      const gstPerc = Number(item.TaxPerc || 0);
-      const gstAmount = parseFloat(((lineTotal * gstPerc) / (100 + gstPerc)).toFixed(2));
+      if (finalRowQty === 0) {
+        const delZero = pool.request();
+        delZero.input('tempId', sql.Int, existingRow.TempID);
+        await delZero.query('DELETE FROM tblTempSales WHERE TempID = @tempId');
+        actionType = 'deleted';
+      } else {
+        const effectivePrice = Number(existingRow.Charge) > 0 ? Number(existingRow.Charge) : (Number(existingRow.Price) || unitPrice);
+        const totalDisc = Number(existingRow.Discount) + discNum;
+        finalLineTotal = parseFloat((finalRowQty * effectivePrice - totalDisc).toFixed(2));
+        const gstAmount = parseFloat(
+          calculateLineGst({
+            netAmount: finalLineTotal,
+            gstPrec: gstPerc,
+            gstType: billingConfig.gstType,
+            nonTaxItem: Boolean(item.NonTaxItem),
+          }).toFixed(2)
+        );
 
-      const updateReq = pool.request();
-      updateReq.input('tempId', sql.Int, existingRow.TempID);
-      updateReq.input('qty', sql.Decimal(18, 2), newQty);
-      updateReq.input('disc', sql.Decimal(18, 2), totalDisc);
-      updateReq.input('netDisc', sql.Decimal(18, 2), totalDisc);
-      updateReq.input('amount', sql.Decimal(18, 2), lineTotal);
-      updateReq.input('gst', sql.Decimal(18, 2), gstAmount);
-      updateReq.input('gstPrec', sql.Decimal(18, 2), gstPerc);
-      updateReq.input('promoName', sql.VarChar(100), effectivePromoName);
-      
-      const updateSalesman = (salesman && String(salesman).trim()) || '';
-      updateReq.input('salesman', sql.VarChar(20), updateSalesman);
+        const updateReq = pool.request();
+        updateReq.input('tempId', sql.Int, existingRow.TempID);
+        updateReq.input('qty', sql.Decimal(18, 4), finalRowQty);
+        updateReq.input('disc', sql.Decimal(18, 2), totalDisc);
+        updateReq.input('netDisc', sql.Decimal(18, 2), totalDisc);
+        updateReq.input('amount', sql.Decimal(18, 2), finalLineTotal);
+        updateReq.input('gst', sql.Decimal(18, 2), gstAmount);
+        updateReq.input('gstPrec', sql.Decimal(18, 2), gstPerc);
+        updateReq.input('promoName', sql.VarChar(100), effectivePromoName.slice(0, 100));
+        const updateSalesman = (salesman && String(salesman).trim()) || '';
+        updateReq.input('salesman', sql.VarChar(20), updateSalesman);
 
-      await updateReq.query(`
-        UPDATE tblTempSales
-        SET Qty = @qty,
-            Discount = @disc,
-            NetDiscount = @netDisc,
-            Amount = @amount,
-            GST = @gst,
-            GstPrec = @gstPrec,
-            PromoName = @promoName,
-            Salesman = CASE WHEN @salesman <> '' THEN @salesman ELSE Salesman END
-        WHERE TempID = @tempId
-      `);
+        await updateReq.query(`
+          UPDATE tblTempSales
+          SET Qty = @qty,
+              Discount = @disc,
+              NetDiscount = @netDisc,
+              Amount = @amount,
+              GST = @gst,
+              GstPrec = @gstPrec,
+              PromoName = @promoName,
+              Salesman = CASE WHEN @salesman <> '' THEN @salesman ELSE Salesman END
+          WHERE TempID = @tempId
+        `);
+      }
 
-      // Recalculate promotions for the entire cart in this terminal
-      const { recalculateCartPromotions } = require('../services/promotionService');
-      const allRowsReq = pool.request();
-      allRowsReq.input('term', sql.VarChar(20), termCode);
-      const allRowsRes = await allRowsReq.query(`
-        SELECT 
-          ts.TempID, RTRIM(LTRIM(ts.TerminalCode)) AS TerminalCode, RTRIM(LTRIM(ts.InventoryCode)) AS InventoryCode,
-          RTRIM(LTRIM(ISNULL(ts.Description, inv.Description))) AS Description, ISNULL(ts.Qty, 1) AS Qty,
-          ISNULL(ts.Price, ISNULL(inv.SellingPrice, 0)) AS Price, ISNULL(ts.Price, ISNULL(inv.SellingPrice, 0)) AS NormalPrice,
-          ISNULL(ts.Discount, 0) AS Discount, ISNULL(ts.NetDiscount, 0) AS NetDiscount, ISNULL(ts.Amount, 0) AS Amount,
-          ISNULL(ts.GstPrec, 0) AS GstPrec, ISNULL(ts.GST, 0) AS GST, RTRIM(LTRIM(ISNULL(ts.Salesman, ''))) AS Salesman,
-          RTRIM(LTRIM(ISNULL(inv.UOM, 'PCS'))) AS UOM
-        FROM tblTempSales ts
-        LEFT JOIN tblInventory inv ON RTRIM(LTRIM(ts.InventoryCode)) = RTRIM(LTRIM(inv.InventoryCode))
-        WHERE RTRIM(LTRIM(ts.TerminalCode)) = @term
-        ORDER BY ts.TempID ASC
-      `);
-
-      const rawItems = allRowsRes.recordset.map((r) => ({
-        id: String(r.TempID), code: r.InventoryCode, description: r.Description, qty: Number(r.Qty),
-        price: Number(r.Price), normalPrice: Number(r.NormalPrice || r.Price), disc: Number(r.Discount),
-        amount: Number(r.Amount), gst: Number(r.GST), gstPrec: Number(r.GstPrec), salesman: r.Salesman || '', uom: r.UOM || 'PCS',
-      }));
-
-      const recalculated = await recalculateCartPromotions(pool, rawItems, 'HQ');
-      const { batchUpdateTempSalesPromotions } = require('../services/promotionService');
-      await batchUpdateTempSalesPromotions(pool, recalculated);
-
-      return res.status(200).json({
-        success: true,
-        action: 'incremented',
-        tempId: existingRow.TempID,
-        qty: newQty,
-        amount: lineTotal,
-        cartItems: recalculated,
-      });
+      if (Boolean(item.WebInfo)) {
+        await syncBcrsDepositForParent(pool, {
+          terminalCode: termCode,
+          parentCode: invCode,
+          parentQty: finalRowQty,
+          salesman: salesman || '',
+          billingConfig,
+        });
+      }
     } else {
-      // Insert new line item
-      const lineTotal = parseFloat((qtyNum * unitPrice - discNum).toFixed(2));
-      const gstPerc = Number(item.TaxPerc || 0);
-      const gstAmount = parseFloat(((lineTotal * gstPerc) / (100 + gstPerc)).toFixed(2));
-
-      const insertReq = pool.request();
-      const lineDesc = (description && String(description).trim()) || item.Description;
+      const grossLine = (itemTypeFlag === '1' && fixedAmount !== null && fixedAmount !== undefined)
+        ? Number(fixedAmount)
+        : (qtyNum * unitPrice);
+      finalLineTotal = parseFloat((grossLine - discNum).toFixed(2));
+      const gstAmount = parseFloat(
+        calculateLineGst({
+          netAmount: finalLineTotal,
+          gstPrec: gstPerc,
+          gstType: billingConfig.gstType,
+          nonTaxItem: Boolean(item.NonTaxItem),
+        }).toFixed(2)
+      );
+      const chargeCol = (itemTypeFlag === '1' && fixedAmount !== null && fixedAmount !== undefined)
+        ? Number(fixedAmount)
+        : unitPrice;
 
       let effectiveSalesman = (salesman && String(salesman).trim()) || '';
       if (!effectiveSalesman) {
-        // Determine Salesman column value based on:
-        // 1. tblMaParamMaster where Value = 1
-        // 2. tblMaUserMaster where IsSalesMan = 1
-        // 3. tblInventory where SalesmanRequired = 1
-        // 4. tblInvDepartment where SalesmanRequired = 1
-        // If SalesmanRequired = 1: User Name
-        // If SalesmanRequired = 0: Location Name
         const salesmanResolution = await resolveSalesmanValue(pool, {
           inventoryCode: invCode,
           departmentCode: item.Department,
@@ -280,25 +317,26 @@ router.post('/temp-sales/add', async (req, res) => {
         effectiveSalesman = salesmanResolution.salesman;
       }
 
+      const insertReq = pool.request();
       insertReq.input('term', sql.VarChar(20), termCode);
       insertReq.input('code', sql.VarChar(50), invCode);
-      insertReq.input('desc', sql.VarChar(200), lineDesc);
-      insertReq.input('qty', sql.Decimal(18, 2), qtyNum);
+      insertReq.input('desc', sql.VarChar(200), displayDesc.slice(0, 200));
+      insertReq.input('qty', sql.Decimal(18, 4), qtyNum);
       insertReq.input('dept', sql.VarChar(50), item.Department);
       insertReq.input('brand', sql.VarChar(50), item.Brand);
       insertReq.input('cat', sql.VarChar(50), item.Category);
       insertReq.input('avgCost', sql.Decimal(18, 2), Number(item.AverageCost || 0));
-      insertReq.input('price', sql.Decimal(18, 2), unitPrice);
-      insertReq.input('charge', sql.Decimal(18, 4), 0);
+      insertReq.input('price', sql.Decimal(18, 2), parseFloat(unitPrice.toFixed(2)));
+      insertReq.input('charge', sql.Decimal(18, 4), chargeCol);
       insertReq.input('disc', sql.Decimal(18, 2), discNum);
       insertReq.input('netDisc', sql.Decimal(18, 2), discNum);
       insertReq.input('gstPrec', sql.Decimal(18, 2), gstPerc);
       insertReq.input('gst', sql.Decimal(18, 2), gstAmount);
-      insertReq.input('amount', sql.Decimal(18, 2), lineTotal);
-      insertReq.input('salesman', sql.VarChar(20), effectiveSalesman);
-      insertReq.input('promoName', sql.VarChar(100), effectivePromoName);
+      insertReq.input('amount', sql.Decimal(18, 2), finalLineTotal);
+      insertReq.input('salesman', sql.VarChar(20), effectiveSalesman.slice(0, 20));
+      insertReq.input('promoName', sql.VarChar(100), effectivePromoName.slice(0, 100));
       insertReq.input('memDisc', sql.Decimal(18, 2), 0);
-      insertReq.input('itemType', sql.VarChar(50), 'NORMAL');
+      insertReq.input('itemType', sql.VarChar(50), itemTypeFlag);
       insertReq.input('memName', sql.VarChar(100), '');
 
       const insertResult = await insertReq.query(`
@@ -314,46 +352,31 @@ router.post('/temp-sales/add', async (req, res) => {
           @salesman, @promoName, @memDisc, @itemType, @memName
         )
       `);
+      targetTempId = insertResult.recordset[0]?.TempID;
 
-      const newTempId = insertResult.recordset[0]?.TempID;
-
-      // Recalculate promotions for the entire cart in this terminal
-      const { recalculateCartPromotions } = require('../services/promotionService');
-      const allRowsReq = pool.request();
-      allRowsReq.input('term', sql.VarChar(20), termCode);
-      const allRowsRes = await allRowsReq.query(`
-        SELECT 
-          ts.TempID, RTRIM(LTRIM(ts.TerminalCode)) AS TerminalCode, RTRIM(LTRIM(ts.InventoryCode)) AS InventoryCode,
-          RTRIM(LTRIM(ISNULL(ts.Description, inv.Description))) AS Description, ISNULL(ts.Qty, 1) AS Qty,
-          ISNULL(ts.Price, ISNULL(inv.SellingPrice, 0)) AS Price, ISNULL(ts.Price, ISNULL(inv.SellingPrice, 0)) AS NormalPrice,
-          ISNULL(ts.Discount, 0) AS Discount, ISNULL(ts.NetDiscount, 0) AS NetDiscount, ISNULL(ts.Amount, 0) AS Amount,
-          ISNULL(ts.GstPrec, 0) AS GstPrec, ISNULL(ts.GST, 0) AS GST, RTRIM(LTRIM(ISNULL(ts.Salesman, ''))) AS Salesman,
-          RTRIM(LTRIM(ISNULL(inv.UOM, 'PCS'))) AS UOM
-        FROM tblTempSales ts
-        LEFT JOIN tblInventory inv ON RTRIM(LTRIM(ts.InventoryCode)) = RTRIM(LTRIM(inv.InventoryCode))
-        WHERE RTRIM(LTRIM(ts.TerminalCode)) = @term
-        ORDER BY ts.TempID ASC
-      `);
-
-      const rawItems = allRowsRes.recordset.map((r) => ({
-        id: String(r.TempID), code: r.InventoryCode, description: r.Description, qty: Number(r.Qty),
-        price: Number(r.Price), normalPrice: Number(r.NormalPrice || r.Price), disc: Number(r.Discount),
-        amount: Number(r.Amount), gst: Number(r.GST), gstPrec: Number(r.GstPrec), salesman: r.Salesman || '', uom: r.UOM || 'PCS',
-      }));
-
-      const recalculated = await recalculateCartPromotions(pool, rawItems, 'HQ');
-      const { batchUpdateTempSalesPromotions } = require('../services/promotionService');
-      await batchUpdateTempSalesPromotions(pool, recalculated);
-
-      return res.status(201).json({
-        success: true,
-        action: 'inserted',
-        tempId: newTempId,
-        qty: qtyNum,
-        amount: lineTotal,
-        cartItems: recalculated,
-      });
+      if (Boolean(item.WebInfo)) {
+        await syncBcrsDepositForParent(pool, {
+          terminalCode: termCode,
+          parentCode: invCode,
+          parentQty: qtyNum,
+          salesman: effectiveSalesman,
+          billingConfig,
+        });
+      }
     }
+
+    const { cartItems, summary } = await recalculateAndSyncTempCart(pool, termCode);
+
+    return res.status(actionType === 'inserted' ? 201 : 200).json({
+      success: true,
+      action: actionType,
+      tempId: targetTempId,
+      qty: finalRowQty,
+      amount: finalLineTotal,
+      cartItems,
+      summary,
+      billingConfig,
+    });
   } catch (error) {
     console.error('❌ [CART ERROR] Failed to add to tblTempSales:', error.message);
     return res.status(500).json({
@@ -377,14 +400,24 @@ router.post('/temp-sales/update-qty', async (req, res) => {
     if (!termCode) return res.status(400).json({ success: false, message: 'terminalCode is required' });
 
     const invCode = String(inventoryCode || '').trim();
+    const billingConfig = await loadCompanyBillingConfig(pool);
 
     const request = pool.request();
     request.input('term', sql.VarChar(20), termCode);
 
     let findQuery = `
-      SELECT TOP 1 TempID, Qty, Price, Discount, Amount, GstPrec
-      FROM tblTempSales
-      WHERE RTRIM(LTRIM(TerminalCode)) = @term
+      SELECT TOP 1
+        ts.TempID, ts.InventoryCode, ts.Description, ts.Qty, ts.Price, ts.Charge,
+        ts.Discount, ts.Amount, ts.GstPrec, ts.Salesman,
+        RTRIM(LTRIM(ISNULL(ts.ItemType, 'NORMAL'))) AS ItemType,
+        RTRIM(LTRIM(ISNULL(inv.UOM, 'PCS'))) AS UOM,
+        ISNULL(inv.NonTaxItem, 0) AS NonTaxItem,
+        ISNULL(inv.OutputTax, 0) AS OutputTax,
+        ISNULL(inv.WebInfo, 0) AS WebInfo,
+        ISNULL(inv.AllowNegativeStock, 0) AS AllowNegativeStock
+      FROM tblTempSales ts
+      LEFT JOIN tblInventory inv ON UPPER(RTRIM(LTRIM(ts.InventoryCode))) = UPPER(RTRIM(LTRIM(inv.InventoryCode)))
+      WHERE UPPER(RTRIM(LTRIM(ts.TerminalCode))) = UPPER(@term)
     `;
 
     const parsedTempId = tempId !== undefined && tempId !== null ? parseInt(String(tempId), 10) : NaN;
@@ -392,10 +425,10 @@ router.post('/temp-sales/update-qty', async (req, res) => {
 
     if (isValidDbTempId) {
       request.input('tempId', sql.Int, parsedTempId);
-      findQuery += ` AND TempID = @tempId`;
+      findQuery += ` AND ts.TempID = @tempId`;
     } else if (invCode) {
       request.input('code', sql.VarChar(50), invCode);
-      findQuery += ` AND RTRIM(LTRIM(InventoryCode)) = @code ORDER BY TempID DESC`;
+      findQuery += ` AND UPPER(RTRIM(LTRIM(ts.InventoryCode))) = UPPER(@code) ORDER BY ts.TempID DESC`;
     } else {
       return res.status(400).json({ success: false, message: 'inventoryCode or tempId is required' });
     }
@@ -407,69 +440,90 @@ router.post('/temp-sales/update-qty', async (req, res) => {
     }
 
     const row = existing.recordset[0];
-    let nextQty = exactQty !== undefined && exactQty !== null
+    if (String(row.ItemType || '').toUpperCase() === 'BCRS' || String(row.Description || '').trim().toUpperCase() === 'BCRS DEPOSIT') {
+      return res.status(400).json({ success: false, message: 'Direct modification of BCRS DEPOSIT is not allowed.' });
+    }
+
+    const rawNextQty = exactQty !== undefined && exactQty !== null
       ? Number(exactQty)
       : Number(row.Qty) + Number(delta || 0);
 
-    if (nextQty === 0) {
-      // Remove item if qty drops to 0
+    if (rawNextQty === 0) {
       const delReq = pool.request();
       delReq.input('tempId', sql.Int, row.TempID);
       await delReq.query(`DELETE FROM tblTempSales WHERE TempID = @tempId`);
-      return res.status(200).json({ success: true, action: 'deleted', deletedTempId: row.TempID });
+      if (Boolean(row.WebInfo)) {
+        await syncBcrsDepositForParent(pool, {
+          terminalCode: termCode,
+          parentCode: row.InventoryCode,
+          parentQty: 0,
+          salesman: row.Salesman || '',
+          billingConfig,
+        });
+      }
+      const { cartItems, summary } = await recalculateAndSyncTempCart(pool, termCode);
+      return res.status(200).json({ success: true, action: 'deleted', deletedTempId: row.TempID, cartItems, summary, billingConfig });
     }
 
-    const itemPrice = Number(row.Price) || 0;
+    const uomNorm = posItemService.normalizeQuantityByUOM(rawNextQty, row.UOM || 'PCS');
+    if (uomNorm.decimalRejected) {
+      return res.status(400).json({ success: false, message: 'Decimal Quantity Not Allowed For This Item.' });
+    }
+    const nextQty = uomNorm.qty;
+
+    // Negative stock check on increase
+    if (!billingConfig.allowNegativeStock && !Boolean(row.AllowNegativeStock) && nextQty > Number(row.Qty)) {
+      const qoh = await posItemService.getItemStock(pool, row.InventoryCode, billingConfig.locationCode);
+      if (nextQty > qoh) {
+        return res.status(400).json({ success: false, message: `Negative stock not allowed for ${row.Description}. Available stock: ${qoh}` });
+      }
+    }
+
+    const isScaleRow = String(row.ItemType || '').toUpperCase() === '1';
+    const itemPrice = (!isScaleRow && Number(row.Charge) > 0) ? Number(row.Charge) : (Number(row.Price) || 0);
     const itemDisc = Number(row.Discount) || 0;
-    const itemGstPrec = Number(row.GstPrec) || 0;
-    const baseAmount = nextQty < 0 
+    const itemGstPrec = resolveItemGstPrec({ NonTaxItem: Boolean(row.NonTaxItem), OutputTax: row.OutputTax || row.GstPrec }, billingConfig);
+    const baseAmount = nextQty < 0
       ? parseFloat((nextQty * itemPrice - itemDisc).toFixed(2))
       : Math.max(0, parseFloat((nextQty * itemPrice - itemDisc).toFixed(2)));
-    const baseGst = itemGstPrec > 0 ? parseFloat(((baseAmount * itemGstPrec) / (100 + itemGstPrec)).toFixed(2)) : 0;
+    const baseGst = parseFloat(
+      calculateLineGst({
+        netAmount: baseAmount,
+        gstPrec: itemGstPrec,
+        gstType: billingConfig.gstType,
+        nonTaxItem: Boolean(row.NonTaxItem),
+      }).toFixed(2)
+    );
 
     const upReq = pool.request();
     upReq.input('tempId', sql.Int, row.TempID);
-    upReq.input('qty', sql.Decimal(18, 2), nextQty);
+    upReq.input('qty', sql.Decimal(18, 4), nextQty);
     upReq.input('amt', sql.Decimal(18, 2), baseAmount);
+    upReq.input('gstPrec', sql.Decimal(18, 2), itemGstPrec);
     upReq.input('gst', sql.Decimal(18, 2), baseGst);
 
     await upReq.query(`
       UPDATE tblTempSales
       SET Qty = @qty,
           Amount = @amt,
+          GstPrec = @gstPrec,
           GST = @gst
       WHERE TempID = @tempId
     `);
 
-    // Recalculate promotions for entire cart after quantity modification
-    const { recalculateCartPromotions } = require('../services/promotionService');
-    const allRowsReq = pool.request();
-    allRowsReq.input('term', sql.VarChar(20), termCode);
-    const allRowsRes = await allRowsReq.query(`
-      SELECT 
-        ts.TempID, RTRIM(LTRIM(ts.TerminalCode)) AS TerminalCode, RTRIM(LTRIM(ts.InventoryCode)) AS InventoryCode,
-        RTRIM(LTRIM(ISNULL(ts.Description, inv.Description))) AS Description, ISNULL(ts.Qty, 1) AS Qty,
-        ISNULL(ts.Price, ISNULL(inv.SellingPrice, 0)) AS Price, ISNULL(ts.Price, ISNULL(inv.SellingPrice, 0)) AS NormalPrice,
-        ISNULL(ts.Discount, 0) AS Discount, ISNULL(ts.NetDiscount, 0) AS NetDiscount, ISNULL(ts.Amount, 0) AS Amount,
-        ISNULL(ts.GstPrec, 0) AS GstPrec, ISNULL(ts.GST, 0) AS GST, RTRIM(LTRIM(ISNULL(ts.Salesman, ''))) AS Salesman,
-        RTRIM(LTRIM(ISNULL(inv.UOM, 'PCS'))) AS UOM
-      FROM tblTempSales ts
-      LEFT JOIN tblInventory inv ON RTRIM(LTRIM(ts.InventoryCode)) = RTRIM(LTRIM(inv.InventoryCode))
-      WHERE RTRIM(LTRIM(ts.TerminalCode)) = @term
-      ORDER BY ts.TempID ASC
-    `);
+    if (Boolean(row.WebInfo)) {
+      await syncBcrsDepositForParent(pool, {
+        terminalCode: termCode,
+        parentCode: row.InventoryCode,
+        parentQty: nextQty,
+        salesman: row.Salesman || '',
+        billingConfig,
+      });
+    }
 
-    const rawItems = allRowsRes.recordset.map((r) => ({
-      id: String(r.TempID), code: r.InventoryCode, description: r.Description, qty: Number(r.Qty),
-      price: Number(r.Price), normalPrice: Number(r.NormalPrice || r.Price), disc: Number(r.Discount),
-      amount: Number(r.Amount), gst: Number(r.GST), gstPrec: Number(r.GstPrec), salesman: r.Salesman || '', uom: r.UOM || 'PCS',
-    }));
+    const { cartItems, summary } = await recalculateAndSyncTempCart(pool, termCode);
 
-    const recalculated = await recalculateCartPromotions(pool, rawItems, 'HQ');
-    const { batchUpdateTempSalesPromotions } = require('../services/promotionService');
-    await batchUpdateTempSalesPromotions(pool, recalculated);
-
-    return res.status(200).json({ success: true, action: 'updated', qty: nextQty, cartItems: recalculated });
+    return res.status(200).json({ success: true, action: 'updated', qty: nextQty, cartItems, summary, billingConfig });
   } catch (error) {
     console.error('❌ [CART ERROR] Failed to update qty in tblTempSales:', error.message);
     return res.status(500).json({ success: false, message: error.message });
@@ -531,8 +585,16 @@ router.post('/temp-sales/update-discount', async (req, res) => {
     }
 
     const newAmount = parseFloat((grossTotal - finalDisc).toFixed(2));
+    const billingConfig = await loadCompanyBillingConfig(pool);
     const gstPerc = Number(row.GstPrec) || 0;
-    const gstAmount = parseFloat(((newAmount * gstPerc) / (100 + gstPerc)).toFixed(2));
+    const gstAmount = parseFloat(
+      calculateLineGst({
+        netAmount: newAmount,
+        gstPrec: gstPerc,
+        gstType: billingConfig.gstType,
+        nonTaxItem: gstPerc === 0,
+      }).toFixed(2)
+    );
 
     const upReq = pool.request();
     upReq.input('tempId', sql.Int, row.TempID);
@@ -549,11 +611,15 @@ router.post('/temp-sales/update-discount', async (req, res) => {
       WHERE TempID = @tempId
     `);
 
+    const { cartItems, summary } = await recalculateAndSyncTempCart(pool, termCode);
+
     return res.status(200).json({
       success: true,
       action: 'updated',
       discount: finalDisc,
       amount: newAmount,
+      cartItems,
+      summary,
     });
   } catch (error) {
     console.error('❌ [CART ERROR] Failed to update discount in tblTempSales:', error.message);
@@ -605,54 +671,27 @@ router.post('/temp-sales/update-price', async (req, res) => {
       targetTempId = findRes.recordset[0].TempID;
     }
 
-    // Update item price & amount in tblTempSales
+    // Update item price, charge, & amount in tblTempSales
     const upReq = pool.request();
     upReq.input('tempId', sql.Int, targetTempId);
     upReq.input('price', sql.Decimal(18, 2), priceNum);
+    upReq.input('charge', sql.Decimal(18, 4), priceNum);
     await upReq.query(`
       UPDATE tblTempSales
       SET Price = @price,
-          Amount = (Qty * @price) - Discount,
-          GST = ROUND((((Qty * @price) - Discount) * GstPrec) / (100 + GstPrec), 2)
+          Charge = @charge,
+          Amount = (Qty * @price) - Discount
       WHERE TempID = @tempId
     `);
 
-    // Recalculate promotions for entire cart
-    const { recalculateCartPromotions } = require('../services/promotionService');
-    const allRowsReq = pool.request();
-    allRowsReq.input('term', sql.VarChar(20), termCode);
-    const allRowsRes = await allRowsReq.query(`
-      SELECT 
-        ts.TempID, RTRIM(LTRIM(ts.TerminalCode)) AS TerminalCode, RTRIM(LTRIM(ts.InventoryCode)) AS InventoryCode,
-        RTRIM(LTRIM(ISNULL(ts.Description, inv.Description))) AS Description, ISNULL(ts.Qty, 1) AS Qty,
-        ISNULL(ts.Price, ISNULL(inv.SellingPrice, 0)) AS Price,
-        ISNULL(ts.Price, ISNULL(inv.SellingPrice, 0)) AS NormalPrice,
-        ISNULL(ts.Discount, 0) AS Discount, ISNULL(ts.NetDiscount, 0) AS NetDiscount, ISNULL(ts.Amount, 0) AS Amount,
-        ISNULL(ts.GstPrec, 0) AS GstPrec, ISNULL(ts.GST, 0) AS GST, RTRIM(LTRIM(ISNULL(ts.Salesman, ''))) AS Salesman,
-        RTRIM(LTRIM(ISNULL(inv.UOM, 'PCS'))) AS UOM
-      FROM tblTempSales ts
-      LEFT JOIN tblInventory inv ON RTRIM(LTRIM(ts.InventoryCode)) = RTRIM(LTRIM(inv.InventoryCode))
-      WHERE RTRIM(LTRIM(ts.TerminalCode)) = @term
-      ORDER BY ts.TempID ASC
-    `);
-
-    const rawItems = allRowsRes.recordset.map((r) => ({
-      id: String(r.TempID), code: r.InventoryCode, description: r.Description, qty: Number(r.Qty),
-      price: Number(r.Price), normalPrice: Number(r.NormalPrice || r.Price), disc: Number(r.Discount),
-      amount: Number(r.Amount), gst: Number(r.GST), gstPrec: Number(r.GstPrec), salesman: r.Salesman || '', uom: r.UOM || 'PCS',
-    }));
-
-    const recalculated = await recalculateCartPromotions(pool, rawItems, 'HQ');
-
-    // Persist recalculated promotions/discounts back to tblTempSales
-    const { batchUpdateTempSalesPromotions } = require('../services/promotionService');
-    await batchUpdateTempSalesPromotions(pool, recalculated);
+    const { cartItems, summary } = await recalculateAndSyncTempCart(pool, termCode);
 
     return res.status(200).json({
       success: true,
       action: 'price_updated',
       newPrice: priceNum,
-      cartItems: recalculated,
+      cartItems,
+      summary,
     });
   } catch (error) {
     console.error('❌ [CART ERROR] Failed to update price in tblTempSales:', error.message);
@@ -780,7 +819,7 @@ router.delete('/temp-sales/item', async (req, res) => {
   const pool = await getPool();
   if (!pool) return res.status(503).json({ success: false, message: 'DB unreachable' });
 
-  const { terminalCode, inventoryCode, cashierId } = req.body;
+  const { terminalCode, inventoryCode, cashierId, tempId } = req.body;
   const termCode = getCleanTerminalCode(terminalCode);
   if (!termCode) return res.status(400).json({ success: false, message: 'terminalCode is required' });
 
@@ -789,7 +828,7 @@ router.delete('/temp-sales/item', async (req, res) => {
 
   const cId = (cashierId || 'UPS').trim();
 
-  // Rule 1: BCRS DEPOSIT validation
+  // Rule 1: BCRS DEPOSIT validation (frmPos1 L6666)
   if (invCode.toUpperCase() === 'BCRS DEPOSIT' || invCode.toUpperCase().includes('BCRS')) {
     return res.status(400).json({
       success: false,
@@ -797,19 +836,28 @@ router.delete('/temp-sales/item', async (req, res) => {
     });
   }
 
+  const billingConfig = await loadCompanyBillingConfig(pool);
+  const parsedTempId = tempId !== undefined && tempId !== null ? parseInt(String(tempId), 10) : NaN;
+  const hasValidTempId = !isNaN(parsedTempId) && parsedTempId > 0 && parsedTempId < 2147483647;
+
   const transaction = new sql.Transaction(pool);
   try {
     await transaction.begin();
 
-    // 1 & 2. In a single round-trip, fetch the item from tblTempSales, company LocationCode, and tblInventory master info
     const initialReq = new sql.Request(transaction);
     initialReq.input('term', sql.VarChar(20), termCode);
     initialReq.input('code', sql.VarChar(50), invCode);
+    if (hasValidTempId) initialReq.input('tempId', sql.Int, parsedTempId);
+
+    const itemWhere = hasValidTempId
+      ? 'TempID = @tempId AND UPPER(RTRIM(LTRIM(TerminalCode))) = UPPER(@term)'
+      : 'UPPER(RTRIM(LTRIM(TerminalCode))) = UPPER(@term) AND UPPER(RTRIM(LTRIM(InventoryCode))) = UPPER(@code)';
+
     const initialRes = await initialReq.query(`
       SELECT TOP 1 *
       FROM tblTempSales
-      WHERE UPPER(RTRIM(LTRIM(TerminalCode))) = UPPER(@term) 
-        AND UPPER(RTRIM(LTRIM(InventoryCode))) = UPPER(@code);
+      WHERE ${itemWhere}
+      ORDER BY TempID DESC;
 
       SELECT TOP 1 
         ISNULL(term.LocationCode, ISNULL(comp.LocationCode, 'HQ')) AS LocationCode
@@ -822,7 +870,8 @@ router.delete('/temp-sales/item', async (req, res) => {
         ISNULL(DepartmentCode, '') AS DeptCode,
         ISNULL(CategoryCode, '') AS CategoryCode,
         ISNULL(BrandCode, '') AS BrandCode,
-        ISNULL(AverageCost, 0) AS AverageCost
+        ISNULL(AverageCost, 0) AS AverageCost,
+        ISNULL(WebInfo, 0) AS WebInfo
       FROM tblInventory
       WHERE UPPER(RTRIM(LTRIM(InventoryCode))) = UPPER(@code);
     `);
@@ -830,6 +879,14 @@ router.delete('/temp-sales/item', async (req, res) => {
     let item = initialRes.recordsets[0]?.[0];
     const locCode = (initialRes.recordsets[1]?.[0]?.LocationCode || 'HQ').trim();
     const invInfo = initialRes.recordsets[2]?.[0];
+
+    if (String(item?.Description || invInfo?.Description || '').trim().toUpperCase() === 'BCRS DEPOSIT') {
+      await transaction.rollback();
+      return res.status(400).json({
+        success: false,
+        message: 'Deletion of BCRS DEPOSIT is not allowed.',
+      });
+    }
 
     let qtyNum = Number(item?.Qty || 1);
     let priceNum = Number(item?.Price || 0);
@@ -852,7 +909,6 @@ router.delete('/temp-sales/item', async (req, res) => {
     const brandCode = (invInfo?.BrandCode || item?.Brand || '').trim();
 
     // 3. Save deleted item history via sp_SalesDetailClear
-    // When deleting a single item, InvoiceNo is recorded as 'DELETE'
     const spReq = new sql.Request(transaction);
     spReq.input('InvoiceNo', sql.Char(15), 'DELETE');
     spReq.input('InventoryCode', sql.Char(20), invCode.slice(0, 20));
@@ -872,81 +928,58 @@ router.delete('/temp-sales/item', async (req, res) => {
     spReq.input('UserID', sql.Char(10), cId.slice(0, 10));
     spReq.input('LocationCode', sql.Char(10), locCode.slice(0, 10));
     spReq.input('MemberDiscount', sql.Decimal(18, 2), Number(item?.MemDiscount || 0));
-    spReq.input('GSTType', sql.Char(10), 'Z');
+    spReq.input('GSTType', sql.Char(10), String(billingConfig.gstType || 'Z').slice(0, 10));
 
     await spReq.execute('sp_SalesDetailClear');
 
-    // 4 & 5. Delete the item from tblTempSales and tblDisplaySales in a single batch query
+    // 4 & 5. Delete the item (plus paired child BCRS DEPOSIT row if parent deleted, frmPos1 L6692-6708)
     const delReq = new sql.Request(transaction);
     delReq.input('term', sql.VarChar(20), termCode);
     delReq.input('code', sql.VarChar(50), invCode);
+    const signSuffix = qtyNum < 0 ? 'NEG' : 'POS';
+    delReq.input('bcrsTag', sql.VarChar(100), `PARENT:${invCode.toUpperCase()}:${signSuffix}`);
+    if (hasValidTempId) delReq.input('tempId', sql.Int, parsedTempId);
+
+    const deleteTempSql = hasValidTempId
+      ? `DELETE FROM tblTempSales WHERE TempID = @tempId AND UPPER(RTRIM(LTRIM(TerminalCode))) = UPPER(@term);`
+      : `DELETE FROM tblTempSales WHERE UPPER(RTRIM(LTRIM(TerminalCode))) = UPPER(@term) AND UPPER(RTRIM(LTRIM(InventoryCode))) = UPPER(@code);`;
+
     await delReq.query(`
+      ${deleteTempSql}
+
       DELETE FROM tblTempSales
-      WHERE UPPER(RTRIM(LTRIM(TerminalCode))) = UPPER(@term) 
-        AND UPPER(RTRIM(LTRIM(InventoryCode))) = UPPER(@code);
+      WHERE UPPER(RTRIM(LTRIM(TerminalCode))) = UPPER(@term)
+        AND RTRIM(LTRIM(ISNULL(MemName, ''))) = @bcrsTag;
 
       DELETE FROM tblDisplaySales
       WHERE UPPER(RTRIM(LTRIM(TerminalCode))) = UPPER(@term) 
         AND UPPER(RTRIM(LTRIM(InventoryCode))) = UPPER(@code);
     `);
 
-    // 6. Recalculate and refresh tblTempSalesSummary for this terminal
-    const sumReq = new sql.Request(transaction);
-    sumReq.input('term', sql.VarChar(20), termCode);
-    const sumRes = await sumReq.query(`
-      SELECT 
-        COUNT(*) AS TotalItems,
-        ISNULL(SUM(Qty), 0) AS TotalQty,
-        ISNULL(SUM(Qty * Price), 0) AS SubTotal,
-        ISNULL(SUM(Discount), 0) AS Discount,
-        ISNULL(SUM(GST), 0) AS Tax,
-        ISNULL(SUM(Amount), 0) AS NetTotal
-      FROM tblTempSales
-      WHERE UPPER(RTRIM(LTRIM(TerminalCode))) = UPPER(@term)
-    `);
-
-    const summary = sumRes.recordset[0] || {
-      TotalItems: 0,
-      TotalQty: 0,
-      SubTotal: 0,
-      Discount: 0,
-      Tax: 0,
-      NetTotal: 0,
-    };
-
-    // Remove existing summary row and insert refreshed calculations
-    const refreshSumReq = new sql.Request(transaction);
-    refreshSumReq.input('term', sql.VarChar(20), termCode);
-    refreshSumReq.input('totalItems', sql.Int, summary.TotalItems);
-    refreshSumReq.input('totalQty', sql.Decimal(18, 2), summary.TotalQty);
-    refreshSumReq.input('subTotal', sql.Decimal(18, 2), summary.SubTotal);
-    refreshSumReq.input('disc', sql.Decimal(18, 2), summary.Discount);
-    refreshSumReq.input('tax', sql.Decimal(18, 2), summary.Tax);
-    refreshSumReq.input('netTotal', sql.Decimal(18, 2), summary.NetTotal);
-
-    await refreshSumReq.query(`
-      DELETE FROM tblTempSalesSummary WHERE UPPER(RTRIM(LTRIM(TerminalCode))) = UPPER(@term);
-      IF (@totalItems > 0)
-      BEGIN
-        INSERT INTO tblTempSalesSummary (
-          TerminalCode, TotalItems, TotalQty, SubTotal, Discount, Tax, RoundOff, Deposit, NetTotal
-        ) VALUES (
-          @term, @totalItems, @totalQty, @subTotal, @disc, @tax, 0, 0, @netTotal
-        );
-      END
-    `);
-
-    // 7. Commit SQL Transaction
     await transaction.commit();
+
+    // 6. Recalculate remaining cart promotions & refresh tblTempSalesSummary
+    const existingSum = await fetchTempSalesSummary(pool, termCode);
+    const nextBillDisc = existingSum ? Number(existingSum.discount || 0) : 0;
+    const { cartItems, summary } = await recalculateAndSyncTempCart(pool, termCode, {
+      billDiscount: nextBillDisc,
+      locationCode: locCode,
+    });
+
+    if (cartItems.length === 0) {
+      await saveTempSalesSummary(pool, termCode, null);
+    }
 
     return res.status(200).json({
       success: true,
       message: `Item [${invCode}] deleted successfully`,
-      remainingItems: summary.TotalItems,
+      remainingItems: cartItems.length,
       summary,
+      cartItems,
+      billingConfig,
     });
   } catch (error) {
-    await transaction.rollback();
+    try { await transaction.rollback(); } catch {}
     console.error('❌ [CART DELETE ERROR]:', error.message);
     return res.status(500).json({ success: false, message: error.message });
   }
@@ -991,17 +1024,18 @@ router.post('/temp-sales/sync-full', async (req, res) => {
     const pool = await getPool();
     if (!pool) return res.status(503).json({ success: false, message: 'Database unreachable' });
 
-    const { terminalCode, items = [] } = req.body;
+    const { terminalCode, items = [], billDiscount = 0 } = req.body;
     const termCode = getCleanTerminalCode(terminalCode);
     if (!termCode) return res.status(400).json({ success: false, message: 'terminalCode is required' });
 
+    const billingConfig = await loadCompanyBillingConfig(pool);
     const transaction = new sql.Transaction(pool);
     await transaction.begin();
 
     try {
       const delReq = new sql.Request(transaction);
       delReq.input('term', sql.VarChar(20), termCode);
-      await delReq.query('DELETE FROM tblTempSales WHERE RTRIM(LTRIM(TerminalCode)) = @term');
+      await delReq.query('DELETE FROM tblTempSales WHERE UPPER(RTRIM(LTRIM(TerminalCode))) = UPPER(@term)');
 
       if (items.length > 0) {
         const insReq = new sql.Request(transaction);
@@ -1011,9 +1045,9 @@ router.post('/temp-sales/sync-full', async (req, res) => {
         items.forEach((it, idx) => {
           insReq.input('code_' + idx, sql.VarChar(50), String(it.code || '').trim());
           insReq.input('desc_' + idx, sql.VarChar(200), String(it.description || '').slice(0, 200));
-          insReq.input('qty_' + idx, sql.Decimal(18, 2), Number(it.qty) || 1);
+          insReq.input('qty_' + idx, sql.Decimal(18, 4), Number(it.qty) || 1);
           insReq.input('price_' + idx, sql.Decimal(18, 2), Number(it.price) || 0);
-          insReq.input('charge_' + idx, sql.Decimal(18, 4), Number(it.price) || 0);
+          insReq.input('charge_' + idx, sql.Decimal(18, 4), Number(it.charge || it.normalPrice || it.price) || 0);
           insReq.input('disc_' + idx, sql.Decimal(18, 2), Number(it.disc) || 0);
           insReq.input('netDisc_' + idx, sql.Decimal(18, 2), Number(it.disc) || 0);
           insReq.input('gstPrec_' + idx, sql.Decimal(18, 2), Number(it.gstPrec || 0));
@@ -1022,15 +1056,20 @@ router.post('/temp-sales/sync-full', async (req, res) => {
           insReq.input('dpCode_' + idx, sql.VarChar(50), String(it.discountPriceCode || '').trim());
           insReq.input('salesman_' + idx, sql.VarChar(20), String(it.salesman || '').trim());
           insReq.input('promoName_' + idx, sql.VarChar(100), String(it.promoName || it.code || '').trim().slice(0, 100));
+          insReq.input('itemType_' + idx, sql.VarChar(50), String(it.itemType || (it.isScale ? '1' : '0')).trim().slice(0, 50));
+          insReq.input('memName_' + idx, sql.VarChar(100), String(it.memName || '').trim().slice(0, 100));
 
-          valLines.push(`(@term, @code_${idx}, @desc_${idx}, @qty_${idx}, '', '', '', 0, @price_${idx}, @charge_${idx}, @disc_${idx}, @netDisc_${idx}, @gstPrec_${idx}, @gst_${idx}, @amt_${idx}, @dpCode_${idx}, @salesman_${idx}, @promoName_${idx}, 0, '0', '')`);
+          valLines.push(`(@term, @code_${idx}, @desc_${idx}, @qty_${idx}, '', '', '', 0, @price_${idx}, @charge_${idx}, @disc_${idx}, @netDisc_${idx}, @gstPrec_${idx}, @gst_${idx}, @amt_${idx}, @dpCode_${idx}, @salesman_${idx}, @promoName_${idx}, 0, @itemType_${idx}, @memName_${idx})`);
         });
 
         await insReq.query('INSERT INTO tblTempSales (TerminalCode, InventoryCode, Description, Qty, Department, Brand, Category, AverageCost, Price, Charge, Discount, NetDiscount, GstPrec, GST, Amount, DiscountPriceCode, Salesman, PromoName, MemDiscount, ItemType, MemName) VALUES ' + valLines.join(',\n'));
       }
 
+      const summary = computePosSummary(items, billDiscount, billingConfig);
+      await saveTempSalesSummary(transaction, termCode, summary);
+
       await transaction.commit();
-      return res.status(200).json({ success: true, count: items.length });
+      return res.status(200).json({ success: true, count: items.length, summary });
     } catch (txErr) {
       await transaction.rollback();
       throw txErr;
@@ -1082,6 +1121,11 @@ router.post('/checkout', async (req, res) => {
     if (!termCode) return res.status(400).json({ success: false, message: 'terminalCode is required' });
     if (!items || items.length === 0) return res.status(400).json({ success: false, message: 'No items in cart to checkout' });
 
+    const billingConfig = await loadCompanyBillingConfig(pool);
+    const effectiveGstType = (gstType && ['I', 'E', 'Z'].includes(String(gstType).trim().toUpperCase()))
+      ? String(gstType).trim().toUpperCase()
+      : billingConfig.gstType;
+
     const transaction = new sql.Transaction(pool);
     await transaction.begin();
 
@@ -1099,34 +1143,22 @@ router.post('/checkout', async (req, res) => {
 
       console.log(`🧾 [CHECKOUT] Generated Official InvoiceNo: ${officialInvoiceNo} for Terminal: ${termCode}`);
 
-      // Calculate totals if not passed directly
-      let computedTotalValue = 0;
-      let computedDetailDiscount = 0;
-      let computedGst = 0;
+      // Compute fallback summary strictly matching frmPos1 if frontend didn't supply totals
+      const computedSummary = computePosSummary(items, billDiscount || 0, {
+        ...billingConfig,
+        gstType: effectiveGstType,
+      });
 
-      for (const it of items) {
-        const qtyNum = Number(it.qty) || 1;
-        const priceNum = Number(it.price) || 0;
-        const discNum = Number(it.disc) || 0;
-        const lineTotal = parseFloat((qtyNum * priceNum).toFixed(2));
-        computedTotalValue += lineTotal;
-        computedDetailDiscount += discNum;
-        const netAmt = qtyNum < 0 ? (lineTotal - discNum) : Math.max(0, lineTotal - discNum);
-        const gstPrec = Number(it.gstPrec) || 0;
-        if (gstPrec > 0) {
-          computedGst += parseFloat(((netAmt * gstPrec) / (100 + gstPrec)).toFixed(2));
-        }
-      }
-
-      const finalTotalValue = totalValue ? Number(totalValue) : parseFloat(computedTotalValue.toFixed(2));
-      const finalDetailDiscount = detailDiscount ? Number(detailDiscount) : parseFloat(computedDetailDiscount.toFixed(2));
+      const finalTotalValue = totalValue !== undefined && totalValue !== null ? Number(totalValue) : computedSummary.totalValue;
+      const finalDetailDiscount = detailDiscount !== undefined && detailDiscount !== null ? Number(detailDiscount) : computedSummary.detailDiscount;
       const finalBillDiscount = Number(billDiscount) || 0;
       const finalBillDiscPerc = Number(billDiscPerc) || 0;
       const finalNetDiscount = parseFloat((finalDetailDiscount + finalBillDiscount).toFixed(2));
-      const finalGst = tax ? Number(tax) : parseFloat(computedGst.toFixed(2));
-      const finalNetTotal = netTotal ? Number(netTotal) : parseFloat((finalTotalValue - finalNetDiscount + Number(roundOff || 0)).toFixed(2));
+      const finalGst = tax !== undefined && tax !== null ? Number(tax) : computedSummary.tax;
+      const finalRoundOff = roundOff !== undefined && roundOff !== null ? Number(roundOff) : computedSummary.roundOff;
+      const finalNetTotal = netTotal !== undefined && netTotal !== null ? Number(netTotal) : computedSummary.netTotal;
       const finalTender = Number(tenderAmount) || finalNetTotal;
-      const finalBalance = Number(balance) || Math.max(0, parseFloat((finalTender - finalNetTotal).toFixed(2)));
+      const finalBalance = balance !== undefined && balance !== null ? Number(balance) : Math.max(0, parseFloat((finalTender - finalNetTotal).toFixed(2)));
 
       // 2. Save Header via sp_POS_SalesHeader
       const hdrReq = new sql.Request(transaction);
@@ -1155,8 +1187,8 @@ router.post('/checkout', async (req, res) => {
       hdrReq.input('Address3', sql.VarChar(50), '');
       hdrReq.input('Phone', sql.VarChar(15), '');
       hdrReq.input('Fax', sql.VarChar(15), '');
-      hdrReq.input('GstType', sql.Char(1), String(gstType || 'Z').slice(0, 1));
-      hdrReq.input('RoundOff', sql.Decimal(18, 2), Number(roundOff) || 0);
+      hdrReq.input('GstType', sql.Char(1), String(effectiveGstType || 'Z').slice(0, 1));
+      hdrReq.input('RoundOff', sql.Decimal(18, 2), finalRoundOff);
       hdrReq.input('Remarks', sql.NVarChar(400), String(remarks || ''));
       hdrReq.input('UserID', sql.Char(10), String(cashierId || 'UPS').slice(0, 10));
 
@@ -1172,15 +1204,25 @@ router.post('/checkout', async (req, res) => {
         const netAmount = qtyNum < 0 
           ? parseFloat((totalVal - discNum).toFixed(2))
           : Math.max(0, parseFloat((totalVal - discNum).toFixed(2)));
-        const gstPrec = Number(it.gstPrec) || 0;
-        const gst = gstPrec > 0 ? parseFloat(((netAmount * gstPrec) / (100 + gstPrec)).toFixed(2)) : 0;
-        const actualSales = parseFloat((netAmount - gst).toFixed(2));
 
         // Fetch attributes from tblInventory
         const itemReq = new sql.Request(transaction);
         itemReq.input('code', sql.VarChar(50), invCode);
-        const itemRes = await itemReq.query('SELECT DepartmentCode, CategoryCode, BrandCode, AverageCost, OutputTax FROM tblInventory WHERE UPPER(RTRIM(LTRIM(InventoryCode))) = UPPER(@code)');
+        const itemRes = await itemReq.query('SELECT DepartmentCode, CategoryCode, BrandCode, AverageCost, OutputTax, ISNULL(NonTaxItem, 0) AS NonTaxItem FROM tblInventory WHERE UPPER(RTRIM(LTRIM(InventoryCode))) = UPPER(@code)');
         const attr = itemRes.recordset[0] || {};
+        const nonTaxItem = Boolean(it.nonTaxItem ?? attr.NonTaxItem);
+        const gstPrec = resolveItemGstPrec({ NonTaxItem: nonTaxItem, OutputTax: attr.OutputTax || it.gstPrec }, billingConfig);
+        const gst = parseFloat(
+          calculateLineGst({
+            netAmount,
+            gstPrec,
+            gstType: effectiveGstType,
+            nonTaxItem,
+          }).toFixed(4)
+        );
+        const actualSales = effectiveGstType === 'I'
+          ? parseFloat((netAmount - gst).toFixed(2))
+          : netAmount;
 
         const prmFlag = (it.promoCode || it.discountPriceCode || it.promoDisc > 0 || it.pairDisc > 0) ? 'Y' : 'N';
         const promoName = String(it.promoName || invCode).slice(0, 100);
@@ -1204,7 +1246,7 @@ router.post('/checkout', async (req, res) => {
         spReq.input('UserID', sql.Char(10), String(cashierId || 'UPS').trim().slice(0, 10));
         spReq.input('LocationCode', sql.Char(10), String(locationCode || 'HQ').trim().slice(0, 10));
         spReq.input('MemberDiscount', sql.Decimal(18, 2), 0);
-        spReq.input('GSTType', sql.Char(10), String(gstType || 'I').trim().slice(0, 10));
+        spReq.input('GSTType', sql.Char(10), String(effectiveGstType || 'Z').trim().slice(0, 10));
         spReq.input('PRMFlag', sql.Char(1), prmFlag);
         spReq.input('EventDesc', sql.VarChar(100), promoName);
         spReq.input('FreeItem', sql.Char(10), '');
@@ -1408,10 +1450,13 @@ router.post('/checkout', async (req, res) => {
         }
       }
 
-      // 5. Clean temporary sales table for this terminal
+      // 5. Clean temporary sales & summary tables for this terminal (frmPos1 L3087-3088)
       const clearTemp = new sql.Request(transaction);
       clearTemp.input('term', sql.VarChar(20), termCode);
-      await clearTemp.query('DELETE FROM tblTempSales WHERE RTRIM(LTRIM(TerminalCode)) = @term');
+      await clearTemp.query(`
+        DELETE FROM tblTempSales WHERE UPPER(RTRIM(LTRIM(TerminalCode))) = UPPER(@term);
+        DELETE FROM tblTempSalesSummary WHERE UPPER(RTRIM(LTRIM(TerminalCode))) = UPPER(@term);
+      `);
 
       await transaction.commit();
       return res.status(200).json({

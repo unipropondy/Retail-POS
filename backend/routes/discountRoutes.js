@@ -103,16 +103,17 @@ router.get('/config', async (req, res) => {
       return res.status(503).json({ success: false, message: 'Database unreachable.' });
     }
 
-    // Company config
+    // Company config (POS TaxType = 'I'/'E'/'Z', Credit SalesTaxType, MaxDiscountAllowed)
     const compRes = await pool.request().query(`
       SELECT TOP 1 
         ISNULL(MaxDiscountAllowed, 100) AS MaxDiscountAllowed,
-        ISNULL(SalesTaxType, 'I') AS GSTType,
+        RTRIM(LTRIM(ISNULL(TaxType, 'Z'))) AS GSTType,
+        RTRIM(LTRIM(ISNULL(SalesTaxType, 'I'))) AS SalesTaxType,
         ISNULL(TaxPerc, 9) AS GSTPercentage
       FROM tblMaCompany 
       WHERE CompanyCode = '1'
     `);
-    const compConfig = compRes.recordset?.[0] || { MaxDiscountAllowed: 100, GSTType: 'I', GSTPercentage: 9 };
+    const compConfig = compRes.recordset?.[0] || { MaxDiscountAllowed: 100, GSTType: 'Z', SalesTaxType: 'I', GSTPercentage: 9 };
 
     // Discount reasons (SELECT * from tblMaDiscountReason where isActive = 1)
     const reasonsRes = await pool.request().query(`
