@@ -39,6 +39,12 @@ export default function App() {
   const [currentTerminal, setCurrentTerminal] =
     useState<TerminalProfile | null>(null);
 
+  // Smooth banner/toast notification on login screen after logout actions
+  const [logoutNotice, setLogoutNotice] = useState<{
+    message: string;
+    type: "success" | "info";
+  } | null>(null);
+
   // Loading state while restoring session from AsyncStorage on cold boot or refresh
   const [isRestoring, setIsRestoring] = useState(true);
 
@@ -123,9 +129,17 @@ export default function App() {
   // Cashier Logout Handler (F10 Exit)
   // Author: JAVITH, BAVANI 28-10-2026: Deletes session from AsyncStorage to enforce security
   // ---------------------------------------------------------------------------
-  const handleLogout = async () => {
+  const handleLogout = async (notice?: { message: string; type?: "success" | "info" }) => {
     setCurrentUser(null);
     setCurrentTerminal(null);
+    if (notice) {
+      setLogoutNotice({
+        message: notice.message,
+        type: notice.type || "success",
+      });
+    } else {
+      setLogoutNotice(null);
+    }
     try {
       // Remove stored session key so next page refresh prompts for login credentials
       await AsyncStorage.removeItem(SESSION_STORAGE_KEY);
@@ -147,7 +161,11 @@ export default function App() {
     <ConfigProvider>
       <View style={styles.container}>
         {!currentUser ? (
-          <LoginScreen onLoginSuccess={handleLoginSuccess} />
+          <LoginScreen
+            onLoginSuccess={handleLoginSuccess}
+            logoutNotice={logoutNotice}
+            onDismissNotice={() => setLogoutNotice(null)}
+          />
         ) : (
           <PosBillingScreen
             onLogout={handleLogout}

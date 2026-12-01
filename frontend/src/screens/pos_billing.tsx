@@ -146,7 +146,7 @@ interface CartItem {
 }
 
 interface PosBillingProps {
-  onLogout?: () => void;
+  onLogout?: (notice?: { message: string; type?: "success" | "info" }) => void;
   cashierName?: string;
   terminalCode?: string;
   locationCode?: string;
@@ -1295,7 +1295,7 @@ export default function PosBillingScreen({
         body: JSON.stringify({
           terminalCode: activeTerm,
           inventoryCode: item.InventoryCode,
-          qty: qtyToAdd,
+          qty: effectiveQtyToAdd,
           disc: discToAdd,
           overridePrice: finalPrice,
           description: finalDesc,
@@ -1323,7 +1323,7 @@ export default function PosBillingScreen({
     setIsExchangeMode(false);
     setIsRefundMode(false);
     setPendingZeroPriceItem(null);
-    setFastQty("1");
+    setFastQty(isScaleItem ? String(effectiveQtyToAdd) : "1");
     setFastPrice("0.00");
     setFastDisc("0.00");
     setFastDiscPerc("0");
@@ -2048,7 +2048,12 @@ export default function PosBillingScreen({
         if (pendingLogoutRef.current || pendingLogoutAfterAction) {
           pendingLogoutRef.current = false;
           setPendingLogoutAfterAction(false);
-          if (onLogout) onLogout();
+          if (onLogout) {
+            onLogout({
+              message: "Cart items cleared and cashier signed out successfully.",
+              type: "success",
+            });
+          }
           return;
         }
         if (onCleared) {
@@ -2228,7 +2233,12 @@ export default function PosBillingScreen({
         if (pendingLogoutRef.current || pendingLogoutAfterAction) {
           pendingLogoutRef.current = false;
           setPendingLogoutAfterAction(false);
-          if (onLogout) onLogout();
+          if (onLogout) {
+            onLogout({
+              message: `Bill saved under Hold #${data.holdNo} and cashier signed out successfully.`,
+              type: "success",
+            });
+          }
           return;
         }
         const msg = `Bill successfully held under Hold No #${data.holdNo}`;
@@ -4904,7 +4914,7 @@ export default function PosBillingScreen({
                 style={[
                   styles.thCell,
                   {
-                    width: 55,
+                    width: 75,
                     textAlign: "center",
                     color: currentTheme.tableHeaderColor,
                     fontFamily: activeFontFamily,
@@ -5096,14 +5106,16 @@ export default function PosBillingScreen({
                           styles.tdCell,
                           styles.tdQty,
                           {
-                            width: 55,
+                            width: 75,
                             textAlign: "center",
                             fontSize: getNum("GridFontSize", 17) - 3,
                           },
                           isSelected && styles.tdSelectedText,
                         ]}
                       >
-                        {item.qty}
+                        {(item.uom || "").trim().toUpperCase() === "KG"
+                          ? `${item.qty} KG`
+                          : item.qty}
                       </Text>
 
                       <Text

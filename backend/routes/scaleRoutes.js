@@ -25,20 +25,30 @@ router.get('/ports', async (req, res) => {
 // Reads live weight from the physical scale connected to the counter
 router.get('/read', async (req, res) => {
   try {
-    // 1. Resolve COM port: Priority 1: query param -> Priority 2: WeighingScale key -> Priority 3: COMPort key -> Priority 4: COM1
-    let scaleSetting = configService.get('WeighingScale');
+    // 1. Resolve COM port: Priority 1: query param -> Priority 2: COMPort key -> Priority 3: WeighingScale key -> Priority 4: COM8 / COM1
     let resolvedPort = req.query.port;
 
-    if (!resolvedPort && scaleSetting !== undefined && scaleSetting !== null) {
-      const scaleStr = String(scaleSetting).trim();
-      if (scaleStr !== '0' && scaleStr !== '') {
-        // If WeighingScale is a number like 1, 2, 3 -> 'COM1', 'COM2', 'COM3', or if already 'COM1'
-        resolvedPort = scaleStr.toUpperCase().startsWith('COM') ? scaleStr.toUpperCase() : `COM${scaleStr}`;
+    if (!resolvedPort) {
+      const comPortSetting = configService.get('COMPort');
+      if (comPortSetting && String(comPortSetting).trim()) {
+        const comStr = String(comPortSetting).trim();
+        resolvedPort = comStr.toUpperCase().startsWith('COM') ? comStr.toUpperCase() : `COM${comStr}`;
       }
     }
 
     if (!resolvedPort) {
-      resolvedPort = (configService.get('COMPort') || 'COM1').trim();
+      const scaleSetting = configService.get('WeighingScale');
+      if (scaleSetting !== undefined && scaleSetting !== null) {
+        const scaleStr = String(scaleSetting).trim();
+        // If WeighingScale is '1' and meant as enabled boolean, don't force COM1 if other exists
+        if (scaleStr !== '0' && scaleStr !== '1' && scaleStr !== '') {
+          resolvedPort = scaleStr.toUpperCase().startsWith('COM') ? scaleStr.toUpperCase() : `COM${scaleStr}`;
+        }
+      }
+    }
+
+    if (!resolvedPort) {
+      resolvedPort = 'COM8';
     }
 
     const comPort = resolvedPort.trim();
