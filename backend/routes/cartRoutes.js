@@ -1160,6 +1160,8 @@ router.post('/checkout', async (req, res) => {
       salesType = 'CASH',
       gstType = 'Z',
       payments = [],
+      voucherDiscounts = [],
+      memberVouchers = [],
       remarks = '',
     } = req.body;
 
@@ -1727,6 +1729,103 @@ router.post('/checkout', async (req, res) => {
         }
       }
 
+      // JAVITH 02-12-2026,SuMu, Bavani 02-12-2026,SuMu: Kept existing 4c member savings/points flow;
+      // added 4b Voucher Discount (Sp_VoucherDiscountDetailSave -> tblVoucherDiscountDetailCur) and
+      // Member Point Voucher Redemption (Sp_VoucherDetailSave -> tblVoucherDetailCur & Sp_VoucherPayment -> tblMemberRewardPointUsage)
+      // per frmPos1.vb L2657-2706 before Sp_MemberRedemptionPoint executes.
+      const activeVoucherDiscounts = Array.isArray(voucherDiscounts)
+        ? voucherDiscounts.filter((v) => Number(v?.denomination ?? v?.qty ?? 0) > 0 && String(v?.voucherCode || '').trim())
+        : [];
+      const activeMemberVouchers = Array.isArray(memberVouchers)
+        ? memberVouchers.filter((v) => Number(v?.denomination ?? v?.qty ?? 0) > 0 && String(v?.voucherCode || '').trim())
+        : [];
+
+      let resolvedMemberPointsBefore = Number(memberPoints) || 0;
+      if (activeMemberVouchers.length > 0) {
+        if (!cleanMemberCode) {
+          const memReqErr = new Error('Member must be selected to redeem member point vouchers.');
+          memReqErr.statusCode = 400;
+          memReqErr.code = 'MEMBER_REQUIRED';
+          throw memReqErr;
+        }
+        const totalRequestedPts = activeMemberVouchers.reduce(
+          (sum, v) => sum + (Number(v.usagePoints) || (Number(v.rpUsage || 0) * Number(v.denomination ?? v.qty ?? 0))),
+          0
+        );
+        const memPtsReq = new sql.Request(transaction);
+        memPtsReq.input('mCode', sql.VarChar(20), cleanMemberCode.slice(0, 20));
+        const memPtsRes = await memPtsReq.query(`
+          SELECT TOP 1 (ISNULL(TotalRewardPoint, 0) - ISNULL(TotalUsagePoint, 0)) AS AvailablePoints
+          FROM tblMember
+          WHERE RTRIM(LTRIM(MemberCode)) = @mCode
+        `);
+        if (!memPtsRes.recordset || memPtsRes.recordset.length === 0) {
+          const memMissingErr = new Error(`Member '${cleanMemberCode}' was not found in tblMember.`);
+          memMissingErr.statusCode = 400;
+          memMissingErr.code = 'MEMBER_NOT_FOUND';
+          throw memMissingErr;
+        }
+        resolvedMemberPointsBefore = Number(memPtsRes.recordset[0].AvailablePoints || 0);
+        if (totalRequestedPts > resolvedMemberPointsBefore) {
+          const ptsErr = new Error(
+            `Insufficient Member Points: Requested (${totalRequestedPts}) exceeds available balance (${resolvedMemberPointsBefore}).`
+          );
+          ptsErr.statusCode = 400;
+          ptsErr.code = 'INSUFFICIENT_MEMBER_POINTS';
+          throw ptsErr;
+        }
+      }
+
+      // 4b-1. Regular Discount Vouchers -> Sp_VoucherDiscountDetailSave (tblVoucherDiscountDetailCur)
+      for (const v of activeVoucherDiscounts) {
+        const vCode = String(v.voucherCode || '').trim().slice(0, 20);
+        const vAmt = Number(v.voucherAmount ?? v.vAmount ?? 0) || 0;
+        const vDenom = Number(v.denomination ?? v.qty ?? 0) || 0;
+        const vTotal = Number(v.voucherTotal ?? (vAmt * vDenom)) || 0;
+        const vdReq = new sql.Request(transaction);
+        vdReq.input('InvoiceNo', sql.Char(20), officialInvoiceNo.slice(0, 20));
+        vdReq.input('InvoiceDate', sql.DateTime, new Date());
+        vdReq.input('VoucherCode', sql.VarChar(20), vCode);
+        vdReq.input('VoucherValue', sql.Decimal(18, 2), vAmt);
+        vdReq.input('Denomination', sql.Decimal(18, 2), vDenom);
+        vdReq.input('VoucherTotal', sql.Decimal(18, 2), vTotal);
+        vdReq.input('UserID', sql.Char(10), activeCashierId.slice(0, 10));
+        await vdReq.execute('Sp_VoucherDiscountDetailSave');
+      }
+
+      // 4b-2. Member Point Redemption Vouchers -> Sp_VoucherDetailSave (tblVoucherDetailCur) & Sp_VoucherPayment
+      for (const mv of activeMemberVouchers) {
+        const mvCode = String(mv.voucherCode || '').trim().slice(0, 20);
+        const mvAmt = Number(mv.voucherAmount ?? mv.vAmount ?? 0) || 0;
+        const mvDenom = Number(mv.denomination ?? mv.qty ?? 0) || 0;
+        const mvTotal = Number(mv.voucherTotal ?? (mvAmt * mvDenom)) || 0;
+        const mvPts = Number(mv.usagePoints ?? ((Number(mv.rpUsage) || 0) * mvDenom)) || 0;
+
+        const mvdReq = new sql.Request(transaction);
+        mvdReq.input('InvoiceNo', sql.Char(20), officialInvoiceNo.slice(0, 20));
+        mvdReq.input('InvoiceDate', sql.DateTime, new Date());
+        mvdReq.input('VoucherCode', sql.VarChar(20), mvCode);
+        mvdReq.input('VoucherValue', sql.Decimal(18, 2), mvAmt);
+        mvdReq.input('Denomination', sql.Decimal(18, 2), mvDenom);
+        mvdReq.input('VoucherTotal', sql.Decimal(18, 2), mvTotal);
+        mvdReq.input('VoucherPoints', sql.Decimal(18, 2), mvPts);
+        mvdReq.input('UserID', sql.Char(10), activeCashierId.slice(0, 10));
+        await mvdReq.execute('Sp_VoucherDetailSave');
+
+        if (mvAmt > 0) {
+          const vpReq = new sql.Request(transaction);
+          vpReq.input('LocationCode', sql.Char(10), resolvedLocationCode.slice(0, 10));
+          vpReq.input('MemberCode', sql.Char(20), cleanMemberCode.slice(0, 20));
+          vpReq.input('InvoiceNo', sql.Char(20), officialInvoiceNo.slice(0, 20));
+          vpReq.input('InvoiceDate', sql.DateTime, new Date());
+          vpReq.input('VoucherAmount', sql.Money, mvAmt);
+          vpReq.input('VoucherNo', sql.Char(10), mvCode.slice(0, 10));
+          vpReq.input('UsagePoint', sql.Decimal(18, 2), mvPts);
+          vpReq.input('UserID', sql.Char(10), activeCashierId.slice(0, 10));
+          await vpReq.execute('Sp_VoucherPayment');
+        }
+      }
+
       // 4c. Member Savings & Points Save (frmPos1.vb fncSaveMemberSavings parity - non-ERP SPs)
       if (cleanMemberCode) {
         try {
@@ -1752,16 +1851,23 @@ router.post('/checkout', async (req, res) => {
             await msReq.execute('sp_MemberSavingsSave');
           }
 
-          if (isMemberRedemption) {
+          if (isMemberRedemption || activeMemberVouchers.length > 0) {
+            // Sp_MemberRedemptionPoint joins tblVoucherDetailCur.VoucherAmount = tblMemberVoucherMaster.VAmount;
+            // guard that @UsagePoint resolves > 0 so tblMember.TotalUsagePoint is never set to NULL.
             const vchCntRes = await new sql.Request(transaction)
               .input('invNo', sql.VarChar(20), officialInvoiceNo.slice(0, 20))
-              .query('SELECT COUNT(*) AS cnt FROM tblVoucherDetailCur WHERE RTRIM(LTRIM(InvoiceNo)) = RTRIM(LTRIM(@invNo))');
-            if (Number(vchCntRes.recordset?.[0]?.cnt || 0) > 0) {
+              .query(`
+                SELECT ISNULL(SUM(ISNULL(A.Denomination, 0) * B.RPUsage), 0) AS CalcUsagePoints
+                FROM tblVoucherDetailCur A
+                INNER JOIN tblMemberVoucherMaster B ON A.VoucherAmount = B.VAmount
+                WHERE RTRIM(LTRIM(A.InvoiceNo)) = RTRIM(LTRIM(@invNo))
+              `);
+            if (Number(vchCntRes.recordset?.[0]?.CalcUsagePoints || 0) > 0) {
               const mrReq = new sql.Request(transaction);
               mrReq.input('MemberCode', sql.Char(20), cleanMemberCode.slice(0, 20));
               mrReq.input('InvoiceNo', sql.Char(20), officialInvoiceNo.slice(0, 20));
               mrReq.input('InvoiceDate', sql.DateTime, new Date());
-              mrReq.input('PointBefore', sql.Decimal(18, 2), Number(memberPoints) || 0);
+              mrReq.input('PointBefore', sql.Decimal(18, 2), resolvedMemberPointsBefore);
               mrReq.input('VoucherAmount', sql.Money, 0);
               mrReq.input('UserID', sql.Char(10), activeCashierId.slice(0, 10));
               await mrReq.execute('Sp_MemberRedemptionPoint');

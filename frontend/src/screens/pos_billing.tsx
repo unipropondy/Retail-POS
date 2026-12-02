@@ -56,6 +56,7 @@ import DenominationModal from "../components/DenominationModal";
 import {
   PosPaymentModal,
   SplitPaymentLine,
+  VoucherRedemptionPayload,
 } from "../components/PosPaymentModal";
 import { DayEndModal, DayEndReportData } from "../components/DayEndModal";
 import CustomerReceiptsModal from "../components/CustomerReceiptsModal";
@@ -3611,12 +3612,20 @@ export default function PosBillingScreen({
     totalTendered: number,
     changeDue: number,
     shouldPrintReceipt: boolean,
+    voucherPayload?: VoucherRedemptionPayload,
   ) => {
     try {
       const activeTerm = (terminalCode || "").trim();
       const activeUser = (cashierName || "").trim();
       const activeLoc = (locationCode || "").trim();
-      const finalNet = grandTotal;
+      // JAVITH 02-12-2026,SuMu, Bavani 02-12-2026,SuMu: Kept existing split checkout math;
+      // added voucher discount & member point voucher payloads for tblVoucherDetailCur / tblVoucherDiscountDetailCur.
+      const voucherDiscApplied = Number(voucherPayload?.appliedAsDiscount || 0);
+      const finalNet = Math.max(0, parseFloat((grandTotal - voucherDiscApplied).toFixed(2)));
+      const effectiveBillDiscount = parseFloat(((billDiscountAmount || 0) + voucherDiscApplied).toFixed(2));
+      const effectiveDiscountRemarks = [billDiscountRemarks, voucherPayload?.discountRemarks]
+        .filter(Boolean)
+        .join(" | ");
       const finalTender = totalTendered > 0 ? totalTendered : finalNet;
       const primaryPayMode =
         payments && payments.length > 0 && payments[0].payMode
@@ -3642,9 +3651,9 @@ export default function PosBillingScreen({
             (acc, c) => acc + (Number(c.disc) || 0),
             0,
           ),
-          billDiscount: billDiscountAmount || 0,
+          billDiscount: effectiveBillDiscount,
           billDiscPerc: billDiscountPerc || 0,
-          discountRemarks: billDiscountRemarks || "",
+          discountRemarks: effectiveDiscountRemarks,
           tax: taxAmount || 0,
           roundOff: roundOff || 0,
           balance: changeDue,
@@ -3656,6 +3665,9 @@ export default function PosBillingScreen({
             (acc, c) => acc + (Number((c as any).memDisc || (c as any).memberDiscount) || 0),
             0,
           ),
+          voucherDiscounts: voucherPayload?.voucherDiscounts || [],
+          memberVouchers: voucherPayload?.memberVouchers || [],
+          isMemberRedemption: Boolean((voucherPayload?.memberVouchers?.length || 0) > 0),
           salesType: primaryPayMode,
           gstType: billingConfig.gstType || "Z",
         }),
@@ -6537,6 +6549,10 @@ export default function PosBillingScreen({
             ? Number(currentCustomer.availableCredit ?? currentCustomer.CreditLimit ?? 0)
             : undefined
         }
+        backendUrl={API_URL}
+        memberCode={activeMember?.memberCode || ""}
+        memberName={activeMember?.memberName || ""}
+        memberPoints={Number(activeMember?.availableRewardPoints || 0)}
         onRequestCustomerSelect={() => setShowCustomerSelectModal(true)}
         onCompleteSale={handleCompleteSaleWithSplit}
       />

@@ -32,24 +32,55 @@ export interface SplitPaymentLine {
   slipNo?: string;
 }
 
+// JAVITH 02-12-2026,SuMu, Bavani 02-12-2026,SuMu: Voucher redemption structures (frmPayingMode.vb / frmVoucher.vb parity)
+export interface VoucherDiscountSelection {
+  voucherCode: string;
+  voucherAmount: number;
+  denomination: number;
+  voucherTotal: number;
+}
+
+export interface MemberVoucherSelection {
+  voucherCode: string;
+  voucherAmount: number;
+  rpUsage: number;
+  denomination: number;
+  voucherTotal: number;
+  usagePoints: number;
+}
+
+export interface VoucherRedemptionPayload {
+  voucherDiscounts: VoucherDiscountSelection[];
+  memberVouchers: MemberVoucherSelection[];
+  appliedAsDiscount: number;
+  discountRemarks: string;
+}
+
 interface InternalPayLine extends SplitPaymentLine {
   userEdited?: boolean;
+  isVoucher?: boolean;
+  isMember?: boolean;
 }
 
 interface PosPaymentModalProps {
   visible: boolean;
   onClose: () => void;
   grandTotal: number;
-  availablePayModes: Array<{ PayMode: string; Description?: string }>;
+  availablePayModes: Array<{ PayMode: string; Description?: string; isVoucher?: boolean; isMember?: boolean }>;
   defaultPayMode?: string;
   customerCode?: string;
   availableCredit?: number;
+  backendUrl?: string;
+  memberCode?: string;
+  memberName?: string;
+  memberPoints?: number;
   onRequestCustomerSelect?: () => void;
   onCompleteSale: (
     payments: SplitPaymentLine[],
     totalTendered: number,
     changeDue: number,
-    shouldPrintReceipt: boolean
+    shouldPrintReceipt: boolean,
+    voucherPayload?: VoucherRedemptionPayload
   ) => Promise<void>;
 }
 
@@ -61,6 +92,10 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
   defaultPayMode = 'CASH',
   customerCode = 'CASH',
   availableCredit,
+  backendUrl = '',
+  memberCode = '',
+  memberName = '',
+  memberPoints = 0,
   onRequestCustomerSelect,
   onCompleteSale,
 }) => {
@@ -73,11 +108,25 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
   const replaceOnNextKeyRef = useRef<boolean>(true);
   const slipInputRefs = useRef<Record<number, any>>({});
 
+  // JAVITH 02-12-2026,SuMu, Bavani 02-12-2026,SuMu: Voucher & Member Point Redemption state
+  const [showVoucherPanel, setShowVoucherPanel] = useState<boolean>(false);
+  const [voucherTab, setVoucherTab] = useState<'regular' | 'member'>('regular');
+  const [voucherLoading, setVoucherLoading] = useState<boolean>(false);
+  const [voucherError, setVoucherError] = useState<string | null>(null);
+  const [regularVoucherRows, setRegularVoucherRows] = useState<VoucherDiscountSelection[]>([]);
+  const [memberVoucherRows, setMemberVoucherRows] = useState<MemberVoucherSelection[]>([]);
+  const [appliedVoucherDiscounts, setAppliedVoucherDiscounts] = useState<VoucherDiscountSelection[]>([]);
+  const [appliedMemberVouchers, setAppliedMemberVouchers] = useState<MemberVoucherSelection[]>([]);
+
   // Initialize paymodes strictly from live database state (tblInvPaymode)
   useEffect(() => {
     if (visible) {
       setValidationError(null);
       setActiveField('amount');
+      setShowVoucherPanel(false);
+      setVoucherError(null);
+      setAppliedVoucherDiscounts([]);
+      setAppliedMemberVouchers([]);
       const modes = availablePayModes || [];
       const defaultIdxFound = modes.findIndex(
         pm => (pm.PayMode || '').trim().toUpperCase() === (defaultPayMode || '').trim().toUpperCase()
@@ -89,6 +138,8 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
         amount: idx === activeIdx ? grandTotal : 0,
         slipNo: '',
         userEdited: false,
+        isVoucher: Boolean(pm.isVoucher),
+        isMember: Boolean(pm.isMember),
       }));
 
       setPayLines(initialLines);
@@ -99,20 +150,224 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
     }
   }, [visible, grandTotal, availablePayModes, defaultPayMode]);
 
+  // Derived Voucher Discount Calculations (deducted from payable total only when no isVoucher/isMember paymode row holds it)
+  const hasRegularVoucherPaymode = payLines.some(p => p.isVoucher);
+  const hasMemberVoucherPaymode = payLines.some(p => p.isMember);
+  const appliedRegVoucherTotal = appliedVoucherDiscounts.reduce((acc, v) => acc + (Number(v.voucherTotal) || 0), 0);
+  const appliedMemVoucherTotal = appliedMemberVouchers.reduce((acc, v) => acc + (Number(v.voucherTotal) || 0), 0);
+  const nonPaymodeVoucherDiscount = parseFloat(
+    (
+      (!hasRegularVoucherPaymode ? appliedRegVoucherTotal : 0) +
+      (!hasMemberVoucherPaymode ? appliedMemVoucherTotal : 0)
+    ).toFixed(2)
+  );
+  const payableTotal = Math.max(0, parseFloat((grandTotal - nonPaymodeVoucherDiscount).toFixed(2)));
+
   // Derived Calculations
   const currentSelectedMode = payLines[selectedPayModeIdx]?.payMode?.toUpperCase() || 'CASH';
   const isCashSelected = currentSelectedMode === 'CASH';
 
   const totalPaid = payLines.reduce((acc, curr) => acc + (Number(curr.amount) || 0), 0);
-  const balanceRemaining = parseFloat((grandTotal - totalPaid).toFixed(2));
-  const changeDue = totalPaid > grandTotal ? parseFloat((totalPaid - grandTotal).toFixed(2)) : 0;
+  const balanceRemaining = parseFloat((payableTotal - totalPaid).toFixed(2));
+  const changeDue = totalPaid > payableTotal ? parseFloat((totalPaid - payableTotal).toFixed(2)) : 0;
 
   // Max allowed for current line: For non-cash (NETS, PayNow, CDC, Credit), amount cannot exceed remaining balance
   const otherLinesTotal = payLines.reduce((acc, curr, idx) => {
     if (idx === selectedPayModeIdx) return acc;
     return acc + (Number(curr.amount) || 0);
   }, 0);
-  const maxAllowedForSelected = isCashSelected ? 999999 : Math.max(0, parseFloat((grandTotal - otherLinesTotal).toFixed(2)));
+  const maxAllowedForSelected = isCashSelected ? 999999 : Math.max(0, parseFloat((payableTotal - otherLinesTotal).toFixed(2)));
+
+  // Fetch voucher catalogs & open voucher drawer (frmPayingMode.vb / frmVoucher.vb parity)
+  const openVoucherRedemptionModal = async (preferredTab: 'regular' | 'member' = 'regular') => {
+    setValidationError(null);
+    setVoucherError(null);
+    const activeTab = preferredTab;
+    setVoucherTab(activeTab);
+    setShowVoucherPanel(true);
+
+    if (!backendUrl) {
+      setVoucherError('Backend URL is not configured.');
+      return;
+    }
+
+    try {
+      setVoucherLoading(true);
+      const cleanMem = String(memberCode || '').trim();
+      const [regRes, memRes] = await Promise.all([
+        fetch(`${backendUrl}/api/paymode/vouchers`),
+        cleanMem && cleanMem.toUpperCase() !== 'CASH'
+          ? fetch(`${backendUrl}/api/paymode/member-vouchers?points=${encodeURIComponent(Number(memberPoints) || 0)}`)
+          : Promise.resolve(null),
+      ]);
+
+      const regData = await regRes.json();
+      if (regRes.ok && regData.success) {
+        const mappedReg: VoucherDiscountSelection[] = (regData.vouchers || []).map((v: any) => {
+          const vCode = String(v.VoucherCode || '').trim();
+          const vAmt = Number(v.VAmount || 0);
+          const existing = appliedVoucherDiscounts.find(a => a.voucherCode === vCode);
+          const qty = existing ? existing.denomination : 0;
+          return {
+            voucherCode: vCode,
+            voucherAmount: vAmt,
+            denomination: qty,
+            voucherTotal: parseFloat((vAmt * qty).toFixed(2)),
+          };
+        });
+        setRegularVoucherRows(mappedReg);
+      }
+
+      if (memRes) {
+        const memData = await memRes.json();
+        if (memRes.ok && memData.success) {
+          const mappedMem: MemberVoucherSelection[] = (memData.memberVouchers || []).map((mv: any) => {
+            const mvCode = String(mv.VoucherCode || '').trim();
+            const mvAmt = Number(mv.VAmount || 0);
+            const rp = Number(mv.RPUsage || 0);
+            const existing = appliedMemberVouchers.find(a => a.voucherCode === mvCode);
+            const qty = existing ? existing.denomination : 0;
+            return {
+              voucherCode: mvCode,
+              voucherAmount: mvAmt,
+              rpUsage: rp,
+              denomination: qty,
+              voucherTotal: parseFloat((mvAmt * qty).toFixed(2)),
+              usagePoints: parseFloat((rp * qty).toFixed(2)),
+            };
+          });
+          setMemberVoucherRows(mappedMem);
+        }
+      } else {
+        setMemberVoucherRows([]);
+      }
+    } catch (err: any) {
+      setVoucherError(err.message || 'Failed to load vouchers.');
+    } finally {
+      setVoucherLoading(false);
+    }
+  };
+
+  const updateVoucherRowQty = (tab: 'regular' | 'member', index: number, delta: number) => {
+    setVoucherError(null);
+    if (tab === 'regular') {
+      setRegularVoucherRows(prev => {
+        const updated = prev.map((row, i) => {
+          if (i !== index) return row;
+          const nextQty = Math.max(0, row.denomination + delta);
+          return {
+            ...row,
+            denomination: nextQty,
+            voucherTotal: parseFloat((row.voucherAmount * nextQty).toFixed(2)),
+          };
+        });
+        const newRegTotal = updated.reduce((s, r) => s + r.voucherTotal, 0);
+        const curMemTotal = memberVoucherRows.reduce((s, r) => s + r.voucherTotal, 0);
+        if (newRegTotal + curMemTotal > grandTotal) {
+          setVoucherError(`Total voucher amount ($${(newRegTotal + curMemTotal).toFixed(2)}) cannot exceed Bill Total ($${grandTotal.toFixed(2)}).`);
+          return prev;
+        }
+        return updated;
+      });
+    } else {
+      setMemberVoucherRows(prev => {
+        const updated = prev.map((row, i) => {
+          if (i !== index) return row;
+          const nextQty = Math.max(0, row.denomination + delta);
+          return {
+            ...row,
+            denomination: nextQty,
+            voucherTotal: parseFloat((row.voucherAmount * nextQty).toFixed(2)),
+            usagePoints: parseFloat((row.rpUsage * nextQty).toFixed(2)),
+          };
+        });
+        const totalPts = updated.reduce((s, r) => s + r.usagePoints, 0);
+        if (totalPts > Number(memberPoints || 0)) {
+          setVoucherError(`Redemption points (${totalPts}) exceed available member points (${Number(memberPoints || 0)}).`);
+          return prev;
+        }
+        const curRegTotal = regularVoucherRows.reduce((s, r) => s + r.voucherTotal, 0);
+        const newMemTotal = updated.reduce((s, r) => s + r.voucherTotal, 0);
+        if (curRegTotal + newMemTotal > grandTotal) {
+          setVoucherError(`Total voucher amount ($${(curRegTotal + newMemTotal).toFixed(2)}) cannot exceed Bill Total ($${grandTotal.toFixed(2)}).`);
+          return prev;
+        }
+        return updated;
+      });
+    }
+  };
+
+  const handleApplyVouchers = () => {
+    const chosenReg = regularVoucherRows.filter(r => r.denomination > 0);
+    const chosenMem = memberVoucherRows.filter(r => r.denomination > 0);
+    const regTot = parseFloat(chosenReg.reduce((s, r) => s + r.voucherTotal, 0).toFixed(2));
+    const memTot = parseFloat(chosenMem.reduce((s, r) => s + r.voucherTotal, 0).toFixed(2));
+    const memPtsTot = parseFloat(chosenMem.reduce((s, r) => s + r.usagePoints, 0).toFixed(2));
+
+    if (memPtsTot > Number(memberPoints || 0)) {
+      setVoucherError(`Redemption points (${memPtsTot}) exceed available member points (${Number(memberPoints || 0)}).`);
+      return;
+    }
+    if (regTot + memTot > grandTotal) {
+      setVoucherError(`Total voucher amount ($${(regTot + memTot).toFixed(2)}) cannot exceed Bill Total ($${grandTotal.toFixed(2)}).`);
+      return;
+    }
+
+    setAppliedVoucherDiscounts(chosenReg);
+    setAppliedMemberVouchers(chosenMem);
+
+    const nextNonPaymodeDisc = parseFloat(
+      ((!hasRegularVoucherPaymode ? regTot : 0) + (!hasMemberVoucherPaymode ? memTot : 0)).toFixed(2)
+    );
+    const nextPayable = Math.max(0, parseFloat((grandTotal - nextNonPaymodeDisc).toFixed(2)));
+    const remainingCashOrSelected = Math.max(
+      0,
+      parseFloat((nextPayable - (hasRegularVoucherPaymode ? regTot : 0) - (hasMemberVoucherPaymode ? memTot : 0)).toFixed(2))
+    );
+
+    setPayLines(prev => {
+      const cashIdx = prev.findIndex(p => p.payMode.toUpperCase() === 'CASH');
+      const fallbackIdx = cashIdx >= 0 ? cashIdx : selectedPayModeIdx;
+      return prev.map((line, i) => {
+        if (line.isVoucher) {
+          return { ...line, amount: regTot, userEdited: regTot > 0 };
+        }
+        if (line.isMember) {
+          return { ...line, amount: memTot, userEdited: memTot > 0 };
+        }
+        if (i === fallbackIdx && !line.userEdited) {
+          return { ...line, amount: remainingCashOrSelected, userEdited: false };
+        }
+        return line;
+      });
+    });
+
+    setActiveInputString(remainingCashOrSelected.toFixed(2));
+    replaceOnNextKeyRef.current = true;
+    setShowVoucherPanel(false);
+  };
+
+  const handleClearVouchers = () => {
+    setVoucherError(null);
+    setRegularVoucherRows(prev => prev.map(r => ({ ...r, denomination: 0, voucherTotal: 0 })));
+    setMemberVoucherRows(prev => prev.map(r => ({ ...r, denomination: 0, voucherTotal: 0, usagePoints: 0 })));
+    setAppliedVoucherDiscounts([]);
+    setAppliedMemberVouchers([]);
+    setPayLines(prev =>
+      prev.map((line, i) => {
+        if (line.isVoucher || line.isMember) {
+          return { ...line, amount: 0, userEdited: false };
+        }
+        if (i === selectedPayModeIdx && !line.userEdited) {
+          return { ...line, amount: grandTotal, userEdited: false };
+        }
+        return line;
+      })
+    );
+    setActiveInputString(grandTotal.toFixed(2));
+    replaceOnNextKeyRef.current = true;
+    setShowVoucherPanel(false);
+  };
 
   // When cashier taps on a paymode row or its Slip / Ref input (exact VB.NET frmPayment.vb CValueExists behavior)
   // - Any other row that was only auto-filled (userEdited === false) resets to 0.00
@@ -137,13 +392,24 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
       }
     }
 
+    // JAVITH 02-12-2026,SuMu, Bavani 02-12-2026,SuMu: Open Voucher / Member Point picker on isVoucher/isMember paymode tap
+    if (payLines[idx]?.isVoucher && targetField === 'amount') {
+      openVoucherRedemptionModal('regular');
+    } else if (payLines[idx]?.isMember && targetField === 'amount') {
+      if (!memberCode || memberCode.toUpperCase() === 'CASH') {
+        setValidationError('Please attach a Member first to redeem Member Point Vouchers.');
+      } else {
+        openVoucherRedemptionModal('member');
+      }
+    }
+
     const editedOtherTotal = payLines.reduce((acc, curr, i) => {
       if (i !== idx && curr.userEdited) {
         return acc + (Number(curr.amount) || 0);
       }
       return acc;
     }, 0);
-    const remaining = Math.max(0, parseFloat((grandTotal - editedOtherTotal).toFixed(2)));
+    const remaining = Math.max(0, parseFloat((payableTotal - editedOtherTotal).toFixed(2)));
     const keepTargetEdited = Boolean(payLines[idx]?.userEdited);
     const targetAmount = keepTargetEdited ? Number(payLines[idx]?.amount || 0) : remaining;
 
@@ -302,7 +568,7 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
   const handleSave = async (shouldPrint: boolean) => {
     if (isSubmitting) return;
 
-    if (totalPaid < grandTotal) {
+    if (totalPaid < payableTotal) {
       setValidationError(`Payment Incomplete: $${balanceRemaining.toFixed(2)} remaining to complete bill.`);
       return;
     }
@@ -312,8 +578,8 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
       .filter(p => p.payMode.toUpperCase() !== 'CASH')
       .reduce((acc, curr) => acc + (Number(curr.amount) || 0), 0);
 
-    if (nonCashPaid > grandTotal) {
-      setValidationError(`Invalid Tender: Non-cash tender ($${nonCashPaid.toFixed(2)}) cannot exceed Net Total ($${grandTotal.toFixed(2)}). Change can only be given for Cash.`);
+    if (nonCashPaid > payableTotal) {
+      setValidationError(`Invalid Tender: Non-cash tender ($${nonCashPaid.toFixed(2)}) cannot exceed Net Total ($${payableTotal.toFixed(2)}). Change can only be given for Cash.`);
       return;
     }
 
@@ -344,7 +610,19 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
       const activePayments: SplitPaymentLine[] = payLines
         .filter(p => Number(p.amount) > 0)
         .map(({ payMode, amount, slipNo }) => ({ payMode, amount, slipNo }));
-      await onCompleteSale(activePayments, totalPaid, changeDue, shouldPrint);
+      const hasVouchers = appliedVoucherDiscounts.length > 0 || appliedMemberVouchers.length > 0;
+      const voucherPayload: VoucherRedemptionPayload | undefined = hasVouchers
+        ? {
+            voucherDiscounts: appliedVoucherDiscounts,
+            memberVouchers: appliedMemberVouchers,
+            appliedAsDiscount: nonPaymodeVoucherDiscount,
+            discountRemarks:
+              appliedMemberVouchers.length > 0
+                ? 'Member Point Redemption'
+                : 'Voucher Redemption',
+          }
+        : undefined;
+      await onCompleteSale(activePayments, totalPaid, changeDue, shouldPrint, voucherPayload);
     } catch (err: any) {
       console.error('POS Payment completion error:', err);
       setValidationError(err.message || 'Failed to complete sale. Please try again.');
@@ -353,8 +631,8 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
     }
   };
 
-  const modalKeyActionsRef = useRef({ handleSave, handleKeypadPress, onClose });
-  modalKeyActionsRef.current = { handleSave, handleKeypadPress, onClose };
+  const modalKeyActionsRef = useRef({ handleSave, handleKeypadPress, onClose, showVoucherPanel, setShowVoucherPanel, handleApplyVouchers });
+  modalKeyActionsRef.current = { handleSave, handleKeypadPress, onClose, showVoucherPanel, setShowVoucherPanel, handleApplyVouchers };
 
   // Keyboard shortcut listener for F4, F5, Esc, and numeric keys on Web
   useEffect(() => {
@@ -367,7 +645,18 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
+        if (modalKeyActionsRef.current.showVoucherPanel) {
+          modalKeyActionsRef.current.setShowVoucherPanel(false);
+          return;
+        }
         modalKeyActionsRef.current.onClose();
+      } else if (modalKeyActionsRef.current.showVoucherPanel) {
+        if (e.key === 'Enter' || e.key === 'F4') {
+          e.preventDefault();
+          e.stopPropagation();
+          modalKeyActionsRef.current.handleApplyVouchers();
+        }
+        return;
       } else if (e.key === 'F4' || e.key === 'Enter') {
         e.preventDefault();
         e.stopPropagation();
@@ -422,6 +711,23 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
               <View style={styles.billTotalBadge}>
                 <Text style={styles.billTotalBadgeText}>BILL TOTAL: ${grandTotal.toFixed(2)}</Text>
               </View>
+              {/* JAVITH 02-12-2026,SuMu, Bavani 02-12-2026,SuMu: Direct Voucher & Member Redemption launcher */}
+              <TouchableOpacity
+                style={styles.voucherHeaderBtn}
+                onPress={() =>
+                  openVoucherRedemptionModal(
+                    memberCode && memberCode.toUpperCase() !== 'CASH' ? 'member' : 'regular'
+                  )
+                }
+                activeOpacity={0.8}
+              >
+                <MaterialCommunityIcons name="ticket-percent-outline" size={16} color="#7A0C2E" />
+                <Text style={styles.voucherHeaderBtnText}>
+                  {appliedRegVoucherTotal + appliedMemVoucherTotal > 0
+                    ? `Vouchers (-$${(appliedRegVoucherTotal + appliedMemVoucherTotal).toFixed(2)})`
+                    : 'Vouchers / Points'}
+                </Text>
+              </TouchableOpacity>
             </View>
             <TouchableOpacity onPress={onClose} style={styles.closeBtn} activeOpacity={0.7}>
               <MaterialCommunityIcons name="close" size={22} color="#FFFFFF" />
@@ -552,8 +858,10 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
               <View style={styles.statusBoxesRow}>
                 {/* 1. Total */}
                 <View style={[styles.statusBox, styles.statusBoxTotal]}>
-                  <Text style={styles.statusBoxLabelTotal}>TOTAL</Text>
-                  <Text style={styles.statusBoxValueTotal}>${grandTotal.toFixed(2)}</Text>
+                  <Text style={styles.statusBoxLabelTotal}>
+                    {nonPaymodeVoucherDiscount > 0 ? 'NET PAYABLE' : 'TOTAL'}
+                  </Text>
+                  <Text style={styles.statusBoxValueTotal}>${payableTotal.toFixed(2)}</Text>
                 </View>
 
                 {/* 2. Paid */}
@@ -743,6 +1051,153 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
               </View>
             </View>
           </View>
+
+          {/* JAVITH 02-12-2026,SuMu, Bavani 02-12-2026,SuMu: Voucher & Member Point Redemption Panel (frmPayingMode.vb / frmVoucher.vb parity) */}
+          {showVoucherPanel ? (
+            <View style={styles.voucherOverlay}>
+              <View style={styles.voucherCard}>
+                <View style={styles.voucherHeader}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    <MaterialCommunityIcons name="ticket-confirmation-outline" size={20} color="#FFFFFF" />
+                    <Text style={styles.voucherTitle}>Voucher & Point Redemption</Text>
+                  </View>
+                  <TouchableOpacity onPress={() => setShowVoucherPanel(false)} style={{ padding: 4 }}>
+                    <MaterialCommunityIcons name="close" size={20} color="#FFFFFF" />
+                  </TouchableOpacity>
+                </View>
+
+                <View style={styles.voucherTabsRow}>
+                  <TouchableOpacity
+                    style={[styles.voucherTabBtn, voucherTab === 'regular' && styles.voucherTabBtnActive]}
+                    onPress={() => {
+                      setVoucherError(null);
+                      setVoucherTab('regular');
+                    }}
+                  >
+                    <Text style={[styles.voucherTabText, voucherTab === 'regular' && styles.voucherTabTextActive]}>
+                      Discount Vouchers ({regularVoucherRows.length})
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.voucherTabBtn, voucherTab === 'member' && styles.voucherTabBtnActive]}
+                    onPress={() => {
+                      setVoucherError(null);
+                      setVoucherTab('member');
+                    }}
+                  >
+                    <Text style={[styles.voucherTabText, voucherTab === 'member' && styles.voucherTabTextActive]}>
+                      Member Point Vouchers ({memberVoucherRows.length})
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+
+                {voucherTab === 'member' ? (
+                  <View style={styles.memberPointsBanner}>
+                    <Text style={styles.memberPointsBannerText}>
+                      {memberCode && memberCode.toUpperCase() !== 'CASH'
+                        ? `Member: ${memberName || memberCode} (${memberCode})  |  Available Pts: ${Number(memberPoints || 0).toFixed(0)}  |  Using: ${memberVoucherRows.reduce((s, r) => s + r.usagePoints, 0).toFixed(0)} pts`
+                        : 'Attach a Member on the billing screen to redeem Member Point Vouchers.'}
+                    </Text>
+                  </View>
+                ) : null}
+
+                {voucherError ? (
+                  <View style={styles.voucherErrBox}>
+                    <MaterialCommunityIcons name="alert-circle" size={16} color="#DC2626" />
+                    <Text style={styles.voucherErrText}>{voucherError}</Text>
+                  </View>
+                ) : null}
+
+                {voucherLoading ? (
+                  <View style={styles.voucherCenterBox}>
+                    <ActivityIndicator size="large" color="#7A0C2E" />
+                    <Text style={styles.voucherEmptyText}>Loading voucher list...</Text>
+                  </View>
+                ) : voucherTab === 'regular' ? (
+                  regularVoucherRows.length === 0 ? (
+                    <View style={styles.voucherCenterBox}>
+                      <MaterialCommunityIcons name="ticket-outline" size={34} color="#94A3B8" />
+                      <Text style={styles.voucherEmptyText}>No discount vouchers configured in tblMaVoucherDiscountMaster.</Text>
+                    </View>
+                  ) : (
+                    <ScrollView style={styles.voucherListScroll}>
+                      {regularVoucherRows.map((row, idx) => (
+                        <View key={`${row.voucherCode}_${idx}`} style={styles.voucherRow}>
+                          <View style={{ flex: 1.5 }}>
+                            <Text style={styles.voucherCodeText}>{row.voucherCode}</Text>
+                            <Text style={styles.voucherSubText}>Value: ${row.voucherAmount.toFixed(2)}</Text>
+                          </View>
+                          <View style={styles.qtyStepper}>
+                            <TouchableOpacity style={styles.qtyStepBtn} onPress={() => updateVoucherRowQty('regular', idx, -1)}>
+                              <Text style={styles.qtyStepText}>-</Text>
+                            </TouchableOpacity>
+                            <Text style={styles.qtyStepVal}>{row.denomination}</Text>
+                            <TouchableOpacity style={styles.qtyStepBtn} onPress={() => updateVoucherRowQty('regular', idx, 1)}>
+                              <Text style={styles.qtyStepText}>+</Text>
+                            </TouchableOpacity>
+                          </View>
+                          <Text style={styles.voucherLineTot}>${row.voucherTotal.toFixed(2)}</Text>
+                        </View>
+                      ))}
+                    </ScrollView>
+                  )
+                ) : memberVoucherRows.length === 0 ? (
+                  <View style={styles.voucherCenterBox}>
+                    <MaterialCommunityIcons name="star-circle-outline" size={34} color="#94A3B8" />
+                    <Text style={styles.voucherEmptyText}>
+                      {memberCode && memberCode.toUpperCase() !== 'CASH'
+                        ? 'No eligible member vouchers available for current points.'
+                        : 'Select a Member before opening Member Point Vouchers.'}
+                    </Text>
+                  </View>
+                ) : (
+                  <ScrollView style={styles.voucherListScroll}>
+                    {memberVoucherRows.map((row, idx) => (
+                      <View key={`${row.voucherCode}_${idx}`} style={styles.voucherRow}>
+                        <View style={{ flex: 1.5 }}>
+                          <Text style={styles.voucherCodeText}>{row.voucherCode}</Text>
+                          <Text style={styles.voucherSubText}>
+                            ${row.voucherAmount.toFixed(2)}  •  {row.rpUsage} pts/voucher
+                          </Text>
+                        </View>
+                        <View style={styles.qtyStepper}>
+                          <TouchableOpacity style={styles.qtyStepBtn} onPress={() => updateVoucherRowQty('member', idx, -1)}>
+                            <Text style={styles.qtyStepText}>-</Text>
+                          </TouchableOpacity>
+                          <Text style={styles.qtyStepVal}>{row.denomination}</Text>
+                          <TouchableOpacity style={styles.qtyStepBtn} onPress={() => updateVoucherRowQty('member', idx, 1)}>
+                            <Text style={styles.qtyStepText}>+</Text>
+                          </TouchableOpacity>
+                        </View>
+                        <View style={{ width: 92, alignItems: 'flex-end' }}>
+                          <Text style={styles.voucherLineTot}>${row.voucherTotal.toFixed(2)}</Text>
+                          <Text style={styles.voucherSubText}>{row.usagePoints} pts</Text>
+                        </View>
+                      </View>
+                    ))}
+                  </ScrollView>
+                )}
+
+                <View style={styles.voucherFooter}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.voucherSummaryText}>
+                      Total Voucher: $
+                      {(
+                        regularVoucherRows.reduce((s, r) => s + r.voucherTotal, 0) +
+                        memberVoucherRows.reduce((s, r) => s + r.voucherTotal, 0)
+                      ).toFixed(2)}
+                    </Text>
+                  </View>
+                  <TouchableOpacity style={styles.voucherClearBtn} onPress={handleClearVouchers}>
+                    <Text style={styles.voucherClearBtnText}>Clear</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity style={styles.voucherApplyBtn} onPress={handleApplyVouchers}>
+                    <Text style={styles.voucherApplyBtnText}>Apply Vouchers</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            </View>
+          ) : null}
         </View>
       </View>
     </Modal>
@@ -1161,5 +1616,208 @@ const styles = StyleSheet.create({
   },
   btnDisabled: {
     opacity: 0.6,
+  },
+  voucherHeaderBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#FEF3C7',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 6,
+  },
+  voucherHeaderBtnText: {
+    color: '#7A0C2E',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  voucherOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: 'rgba(15, 23, 42, 0.55)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 20,
+    zIndex: 50,
+  },
+  voucherCard: {
+    width: '100%',
+    maxWidth: 640,
+    maxHeight: '90%',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 10,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+  },
+  voucherHeader: {
+    backgroundColor: '#7A0C2E',
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  voucherTitle: {
+    color: '#FFFFFF',
+    fontSize: 14.5,
+    fontWeight: '800',
+  },
+  voucherTabsRow: {
+    flexDirection: 'row',
+    backgroundColor: '#F1F5F9',
+    borderBottomWidth: 1,
+    borderBottomColor: '#E2E8F0',
+  },
+  voucherTabBtn: {
+    flex: 1,
+    paddingVertical: 10,
+    alignItems: 'center',
+  },
+  voucherTabBtnActive: {
+    backgroundColor: '#FFFFFF',
+    borderBottomWidth: 2.5,
+    borderBottomColor: '#7A0C2E',
+  },
+  voucherTabText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: '#64748B',
+  },
+  voucherTabTextActive: {
+    color: '#7A0C2E',
+    fontWeight: '800',
+  },
+  memberPointsBanner: {
+    backgroundColor: '#FEF9C3',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: '#FDE047',
+  },
+  memberPointsBannerText: {
+    color: '#854D0E',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  voucherErrBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#FEE2E2',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+  },
+  voucherErrText: {
+    color: '#B91C1C',
+    fontSize: 12,
+    fontWeight: '700',
+    flex: 1,
+  },
+  voucherCenterBox: {
+    paddingVertical: 36,
+    paddingHorizontal: 20,
+    alignItems: 'center',
+    gap: 8,
+  },
+  voucherEmptyText: {
+    color: '#64748B',
+    fontSize: 12.5,
+    fontWeight: '600',
+    textAlign: 'center',
+  },
+  voucherListScroll: {
+    maxHeight: 280,
+  },
+  voucherRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
+    gap: 10,
+  },
+  voucherCodeText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#0F172A',
+  },
+  voucherSubText: {
+    fontSize: 11.5,
+    color: '#64748B',
+    fontWeight: '600',
+  },
+  qtyStepper: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  qtyStepBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 6,
+    backgroundColor: '#E2E8F0',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  qtyStepText: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: '#0F172A',
+  },
+  qtyStepVal: {
+    minWidth: 24,
+    textAlign: 'center',
+    fontSize: 13.5,
+    fontWeight: '800',
+    color: '#0F172A',
+  },
+  voucherLineTot: {
+    width: 78,
+    textAlign: 'right',
+    fontSize: 13.5,
+    fontWeight: '800',
+    color: '#15803D',
+  },
+  voucherFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderTopWidth: 1,
+    borderTopColor: '#E2E8F0',
+    backgroundColor: '#F8FAFC',
+    gap: 8,
+  },
+  voucherSummaryText: {
+    fontSize: 13.5,
+    fontWeight: '800',
+    color: '#0F172A',
+  },
+  voucherClearBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 6,
+    backgroundColor: '#E2E8F0',
+  },
+  voucherClearBtnText: {
+    color: '#334155',
+    fontSize: 12.5,
+    fontWeight: '700',
+  },
+  voucherApplyBtn: {
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: 6,
+    backgroundColor: '#15803D',
+  },
+  voucherApplyBtnText: {
+    color: '#FFFFFF',
+    fontSize: 12.5,
+    fontWeight: '800',
   },
 });
