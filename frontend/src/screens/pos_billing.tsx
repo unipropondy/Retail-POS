@@ -6205,7 +6205,7 @@ export default function PosBillingScreen({
                             ) : (
                               <MaterialCommunityIcons
                                 name={iconName}
-                                size={22}
+                                size={18}
                                 color="#64748b"
                               />
                             )}
@@ -8948,7 +8948,7 @@ const styles = StyleSheet.create({
   catalogItemsWrapper: {
     flex: 1,
     justifyContent: "space-between",
-    padding: 6,
+    padding: 5,
     overflow: "hidden",
   },
   touchTilesScroll: {
@@ -8958,19 +8958,19 @@ const styles = StyleSheet.create({
   touchTilesContainer: {
     flexDirection: "row",
     flexWrap: "wrap",
-    gap: 6,
+    gap: 5,
     paddingBottom: 4,
   },
   touchTile: {
-    width: "31.4%", // Exactly 3 columns (3x3 layout)
-    height: 110, // Comfortable higher card for full 2-line item descriptions & larger image
+    width: "31.8%", // Compact 3-column layout
+    height: 82, // Compact card while keeping image, 2-line description & price clear
     backgroundColor: "#ffffff",
-    borderRadius: 8,
+    borderRadius: 6,
     borderWidth: 1,
     borderColor: "#cbd5e1",
     justifyContent: "space-between",
     alignItems: "center",
-    padding: 5,
+    padding: 4,
     shadowColor: "#000",
     shadowOffset: { width: 0, height: 1 },
     shadowOpacity: 0.04,
@@ -8979,33 +8979,33 @@ const styles = StyleSheet.create({
   },
   touchTilePlaceholder: {
     width: "100%",
-    height: 54,
-    borderRadius: 6,
+    height: 36,
+    borderRadius: 5,
     backgroundColor: "#f8fafc",
     justifyContent: "center",
     alignItems: "center",
     overflow: "hidden",
   },
   touchTileTitle: {
-    fontSize: 10.5,
+    fontSize: 9.5,
     fontWeight: "800",
     color: "#0f172a",
     textAlign: "center",
     fontFamily: FONT_FAMILY,
     width: "100%",
     marginTop: 2,
-    lineHeight: 14,
-    minHeight: 28, // Guarantees 2-line vertical space for clean alignment
+    lineHeight: 11.5,
+    minHeight: 23, // Guarantees 2-line vertical space for readability
   },
   touchTileBottomRow: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
     width: "100%",
-    paddingBottom: 2,
+    paddingBottom: 1,
   },
   touchTilePrice: {
-    fontSize: 12,
+    fontSize: 10.5,
     fontWeight: "800",
     color: "#155d36",
     fontFamily: FONT_MONO,
