@@ -529,6 +529,8 @@ export default function PosBillingScreen({
 
   const [showReceiptModal, setShowReceiptModal] = useState(false);
   const [showPosPaymentModal, setShowPosPaymentModal] = useState(false);
+  const showPosPaymentModalRef = useRef<boolean>(false);
+  showPosPaymentModalRef.current = showPosPaymentModal;
   const [receiptSummary, setReceiptSummary] = useState<{
     total: number;
     tender: number;
@@ -4194,8 +4196,8 @@ export default function PosBillingScreen({
     const SCANNER_TIMING_THRESHOLD_MS = 45; // Hardware barcode scanners output chars in < 35-40ms
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      // If a custom alert/confirmation dialog is currently displayed, do not intercept keys here
-      if (customAlertRef.current?.visible) {
+      // If a custom alert or payment modal is currently displayed, do not intercept keys here
+      if (customAlertRef.current?.visible || showPosPaymentModalRef.current) {
         return;
       }
 

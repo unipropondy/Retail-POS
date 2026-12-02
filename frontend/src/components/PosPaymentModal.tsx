@@ -12,7 +12,7 @@
 //              - Dual Actions: Save & Print (F4) vs Save Without Print (F5)
 // ==============================================================================
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Modal,
   View,
@@ -29,6 +29,10 @@ export interface SplitPaymentLine {
   payMode: string;
   amount: number;
   slipNo?: string;
+}
+
+interface InternalPayLine extends SplitPaymentLine {
+  userEdited?: boolean;
 }
 
 interface PosPaymentModalProps {
@@ -57,37 +61,34 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
   onRequestCustomerSelect,
   onCompleteSale,
 }) => {
-  const [payLines, setPayLines] = useState<SplitPaymentLine[]>([]);
+  const [payLines, setPayLines] = useState<InternalPayLine[]>([]);
   const [selectedPayModeIdx, setSelectedPayModeIdx] = useState<number>(0);
   const [activeInputString, setActiveInputString] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [validationError, setValidationError] = useState<string | null>(null);
+  const replaceOnNextKeyRef = useRef<boolean>(true);
 
   // Initialize paymodes strictly from live database state (tblInvPaymode)
   useEffect(() => {
     if (visible) {
       setValidationError(null);
       const modes = availablePayModes || [];
-      const initialLines: SplitPaymentLine[] = modes.map((pm, idx) => {
-        const modeName = (pm.PayMode || '').trim();
-        const isDefault = defaultPayMode
-          ? modeName.toUpperCase() === defaultPayMode.toUpperCase()
-          : idx === 0;
-        return {
-          payMode: modeName,
-          amount: isDefault ? grandTotal : 0,
-          slipNo: '',
-        };
-      });
-
-      const defaultIdx = initialLines.findIndex(
-        l => l.payMode.toUpperCase() === (defaultPayMode || 'CASH').toUpperCase()
+      const defaultIdxFound = modes.findIndex(
+        pm => (pm.PayMode || '').trim().toUpperCase() === (defaultPayMode || '').trim().toUpperCase()
       );
-      const activeIdx = defaultIdx >= 0 ? defaultIdx : 0;
+      const activeIdx = defaultIdxFound >= 0 ? defaultIdxFound : 0;
+
+      const initialLines: InternalPayLine[] = modes.map((pm, idx) => ({
+        payMode: (pm.PayMode || '').trim(),
+        amount: idx === activeIdx ? grandTotal : 0,
+        slipNo: '',
+        userEdited: false,
+      }));
 
       setPayLines(initialLines);
       setSelectedPayModeIdx(activeIdx);
       setActiveInputString(String(grandTotal.toFixed(2)));
+      replaceOnNextKeyRef.current = true;
       setIsSubmitting(false);
     }
   }, [visible, grandTotal, availablePayModes, defaultPayMode]);
@@ -107,12 +108,14 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
   }, 0);
   const maxAllowedForSelected = isCashSelected ? 999999 : Math.max(0, parseFloat((grandTotal - otherLinesTotal).toFixed(2)));
 
-  // When cashier taps on a paymode row
+  // When cashier taps on a paymode row (exact VB.NET frmPayment.vb CValueExists behavior)
+  // - Any other row that was only auto-filled (userEdited === false) resets to 0.00
+  // - Any row the cashier explicitly typed/picked (userEdited === true) keeps its amount (split pay)
+  // - The tapped row auto-fills the remaining balance if not yet manually edited
   const handleSelectPaymodeRow = (idx: number) => {
     setValidationError(null);
     setSelectedPayModeIdx(idx);
     const targetMode = payLines[idx]?.payMode?.toUpperCase() || '';
-    const isTargetCash = targetMode === 'CASH';
 
     // Credit Sale check: If CREDIT mode is selected and customer is CASH or unselected, prompt customer selection
     if (targetMode === 'CREDIT' && (!customerCode || customerCode.toUpperCase() === 'CASH')) {
@@ -121,47 +124,80 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
       }
     }
 
-    // If target is NOT cash and current line amount is 0, auto-fill remaining balance (exact VB.NET behavior)
-    if (!isTargetCash && (!payLines[idx]?.amount || payLines[idx]?.amount === 0)) {
-      const others = payLines.reduce((acc, curr, i) => (i === idx ? acc : acc + (Number(curr.amount) || 0)), 0);
-      const remaining = Math.max(0, parseFloat((grandTotal - others).toFixed(2)));
-      setActiveInputString(String(remaining.toFixed(2)));
-      setPayLines(prev => {
-        const updated = [...prev];
-        if (updated[idx]) {
-          updated[idx] = { ...updated[idx], amount: remaining };
+    const editedOtherTotal = payLines.reduce((acc, curr, i) => {
+      if (i !== idx && curr.userEdited) {
+        return acc + (Number(curr.amount) || 0);
+      }
+      return acc;
+    }, 0);
+    const remaining = Math.max(0, parseFloat((grandTotal - editedOtherTotal).toFixed(2)));
+    const keepTargetEdited = Boolean(payLines[idx]?.userEdited);
+    const targetAmount = keepTargetEdited ? Number(payLines[idx]?.amount || 0) : remaining;
+
+    setPayLines(prev =>
+      prev.map((line, i) => {
+        if (i === idx) {
+          return {
+            ...line,
+            amount: targetAmount,
+            userEdited: keepTargetEdited,
+          };
         }
-        return updated;
-      });
-    } else {
-      setActiveInputString(String(payLines[idx]?.amount || '0'));
-    }
+        return line.userEdited
+          ? line
+          : {
+              ...line,
+              amount: 0,
+              userEdited: false,
+            };
+      })
+    );
+
+    setActiveInputString(targetAmount.toFixed(2));
+    replaceOnNextKeyRef.current = true;
   };
 
   // Handle Numeric Keypad
   const handleKeypadPress = (val: string) => {
     setValidationError(null);
+    const isFreshReplace = replaceOnNextKeyRef.current;
     let nextStr = activeInputString;
 
     if (val === 'CLR') {
       nextStr = '0';
+      replaceOnNextKeyRef.current = false;
     } else if (val === 'DEL') {
+      replaceOnNextKeyRef.current = false;
       nextStr = nextStr.length > 1 ? nextStr.slice(0, -1) : '0';
     } else if (val === '.') {
-      if (!nextStr.includes('.')) {
+      replaceOnNextKeyRef.current = false;
+      if (isFreshReplace) {
+        nextStr = '0.';
+      } else if (!nextStr.includes('.')) {
         nextStr = nextStr === '' || nextStr === '0' ? '0.' : nextStr + '.';
       }
     } else if (val === '00') {
-      if (nextStr !== '0' && nextStr !== '') {
-        nextStr += '00';
+      replaceOnNextKeyRef.current = false;
+      if (isFreshReplace || nextStr === '0' || nextStr === '') {
+        nextStr = '0';
+      } else {
+        const parts = nextStr.split('.');
+        if (parts.length === 2) {
+          if (parts[1].length >= 2) return;
+          nextStr += parts[1].length === 1 ? '0' : '00';
+        } else {
+          nextStr += '00';
+        }
       }
     } else if (val === '+' || val === '-') {
+      replaceOnNextKeyRef.current = false;
       const delta = val === '+' ? 1 : -1;
       const curNum = parseFloat(nextStr) || 0;
       nextStr = Math.max(0, curNum + delta).toFixed(2);
     } else {
       // 0 - 9
-      if (nextStr === '0' || nextStr === '') {
+      replaceOnNextKeyRef.current = false;
+      if (isFreshReplace || nextStr === '0' || nextStr === '') {
         nextStr = val;
       } else {
         const parts = nextStr.split('.');
@@ -188,6 +224,7 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
         updated[selectedPayModeIdx] = {
           ...updated[selectedPayModeIdx],
           amount: numericVal,
+          userEdited: numericVal > 0,
         };
       }
       return updated;
@@ -197,7 +234,8 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
   // Quick Cash Presets ($2, $5, $10, $50, $100) - Only allowed for CASH
   const handleQuickCash = (presetVal: number) => {
     if (!isCashSelected) return;
-
+    setValidationError(null);
+    replaceOnNextKeyRef.current = true;
     setActiveInputString(String(presetVal.toFixed(2)));
     setPayLines(prev => {
       const updated = [...prev];
@@ -205,6 +243,7 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
         updated[selectedPayModeIdx] = {
           ...updated[selectedPayModeIdx],
           amount: presetVal,
+          userEdited: presetVal > 0,
         };
       }
       return updated;
@@ -244,7 +283,9 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
 
     try {
       setIsSubmitting(true);
-      const activePayments = payLines.filter(p => Number(p.amount) > 0);
+      const activePayments: SplitPaymentLine[] = payLines
+        .filter(p => Number(p.amount) > 0)
+        .map(({ payMode, amount, slipNo }) => ({ payMode, amount, slipNo }));
       await onCompleteSale(activePayments, totalPaid, changeDue, shouldPrint);
     } catch (err: any) {
       console.error('POS Payment completion error:', err);
@@ -254,20 +295,46 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
     }
   };
 
-  // Keyboard shortcut listener for F4, F5, Esc
+  const modalKeyActionsRef = useRef({ handleSave, handleKeypadPress, onClose });
+  modalKeyActionsRef.current = { handleSave, handleKeypadPress, onClose };
+
+  // Keyboard shortcut listener for F4, F5, Esc, and numeric keys on Web
   useEffect(() => {
     if (!visible) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        onClose();
+        e.stopPropagation();
+        modalKeyActionsRef.current.onClose();
       } else if (e.key === 'F4') {
         e.preventDefault();
-        handleSave(true);
+        e.stopPropagation();
+        modalKeyActionsRef.current.handleSave(true);
       } else if (e.key === 'F5') {
         e.preventDefault();
-        handleSave(false);
+        e.stopPropagation();
+        modalKeyActionsRef.current.handleSave(false);
+      } else if (/^[0-9]$/.test(e.key)) {
+        e.preventDefault();
+        e.stopPropagation();
+        modalKeyActionsRef.current.handleKeypadPress(e.key);
+      } else if (e.key === '.') {
+        e.preventDefault();
+        e.stopPropagation();
+        modalKeyActionsRef.current.handleKeypadPress('.');
+      } else if (e.key === 'Backspace') {
+        e.preventDefault();
+        e.stopPropagation();
+        modalKeyActionsRef.current.handleKeypadPress('DEL');
+      } else if (e.key === 'Delete') {
+        e.preventDefault();
+        e.stopPropagation();
+        modalKeyActionsRef.current.handleKeypadPress('CLR');
+      } else if (e.key === '+' || e.key === '-') {
+        e.preventDefault();
+        e.stopPropagation();
+        modalKeyActionsRef.current.handleKeypadPress(e.key);
       }
     };
 
@@ -275,7 +342,7 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
       window.addEventListener('keydown', handleKeyDown);
       return () => window.removeEventListener('keydown', handleKeyDown);
     }
-  }, [visible, totalPaid, grandTotal, payLines, isSubmitting]);
+  }, [visible]);
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
