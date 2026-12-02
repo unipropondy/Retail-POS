@@ -5748,44 +5748,20 @@ export default function PosBillingScreen({
                 <Text style={styles.posBtnTitle}>View Bill</Text>
               </TouchableOpacity>
 
-              {/* F8 Member Button (VB.NET btn_Member: Shows active member name, or "Member", toggles details / search) */}
+              {/* JAVITH 02-12-2026,SuMu: Kept F8 Member keyboard shortcut & Member details panel;
+                  restored Search button in Row 3 (styles.btnSearch) to open SearchModal. */}
               <TouchableOpacity
-                style={[
-                  styles.posBtn,
-                  styles.btnSearch,
-                  activeMember && {
-                    backgroundColor: "#035f65", // Exact VB.NET Color.FromArgb(3, 95, 101)
-                    borderColor: "#38bdf8",
-                    borderWidth: 1.5,
-                  },
-                ]}
-                onPress={() => {
-                  if (activeMember) {
-                    setShowMemberDetailsPanel((prev) => !prev);
-                  } else {
-                    setShowFindMemberModal(true);
-                  }
-                }}
+                style={[styles.posBtn, styles.btnSearch]}
+                onPress={() => setShowSearchModal(true)}
                 activeOpacity={0.8}
               >
-                <View style={styles.posKeyBadge}>
-                  <Text style={styles.posKeyBadgeText}>F8</Text>
-                </View>
                 <MaterialCommunityIcons
-                  name={activeMember ? "account-check" : "account-search"}
+                  name="magnify"
                   size={16}
                   color="#ffffff"
                   style={styles.posBtnIcon}
                 />
-                <Text
-                  style={[
-                    styles.posBtnTitle,
-                    activeMember && { fontWeight: "900", color: "#f0fdfa" },
-                  ]}
-                  numberOfLines={1}
-                >
-                  {activeMember ? activeMember.memberName : "Member"}
-                </Text>
+                <Text style={styles.posBtnTitle}>Search</Text>
               </TouchableOpacity>
 
               <TouchableOpacity
