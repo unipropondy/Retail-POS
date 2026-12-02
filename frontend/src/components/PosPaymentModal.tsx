@@ -270,19 +270,26 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
     });
   };
 
-  // Quick Cash Presets ($2, $5, $10, $50, $100) - Only allowed for CASH
+  // Quick Amount Presets ($2, $5, $10, $50, $100)
+  // - CASH: allows any denomination (change due allowed)
+  // - Non-Cash: enabled up to maxAllowedForSelected for fast split-pay entry
   const handleQuickCash = (presetVal: number) => {
-    if (!isCashSelected) return;
+    const effectiveVal = !isCashSelected
+      ? Math.min(presetVal, maxAllowedForSelected)
+      : presetVal;
+    if (!isCashSelected && presetVal > maxAllowedForSelected) return;
+
     setValidationError(null);
+    setActiveField('amount');
     replaceOnNextKeyRef.current = true;
-    setActiveInputString(String(presetVal.toFixed(2)));
+    setActiveInputString(String(effectiveVal.toFixed(2)));
     setPayLines(prev => {
       const updated = [...prev];
       if (updated[selectedPayModeIdx]) {
         updated[selectedPayModeIdx] = {
           ...updated[selectedPayModeIdx],
-          amount: presetVal,
-          userEdited: presetVal > 0,
+          amount: effectiveVal,
+          userEdited: effectiveVal > 0,
         };
       }
       return updated;
@@ -349,9 +356,12 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
         e.preventDefault();
         e.stopPropagation();
         modalKeyActionsRef.current.onClose();
-      } else if (e.key === 'F4') {
+      } else if (e.key === 'F4' || e.key === 'Enter') {
         e.preventDefault();
         e.stopPropagation();
+        if (isTypingInInput && typeof (document.activeElement as HTMLElement)?.blur === 'function') {
+          (document.activeElement as HTMLElement).blur();
+        }
         modalKeyActionsRef.current.handleSave(true);
       } else if (e.key === 'F5') {
         e.preventDefault();
@@ -555,7 +565,7 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
                   <Text
                     style={balanceRemaining > 0 ? styles.statusBoxValueBalance : styles.statusBoxValueChange}
                   >
-                    ${balanceRemaining > 0 ? balanceRemaining.toFixed(2) : changeDue.toFixed(2)}
+                    {balanceRemaining > 0 ? `-$${balanceRemaining.toFixed(2)}` : `$${changeDue.toFixed(2)}`}
                   </Text>
                 </View>
               </View>
@@ -576,39 +586,42 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
                   />
                   <Text style={[styles.modeIndicatorText, !isCashSelected && { color: "#7A0C2E" }]}>
                     {isCashSelected
-                      ? "Tendering in CASH: Change due allowed, quick cash presets enabled."
+                      ? "Tendering in CASH: Change due allowed, quick presets & Enter(F4) enabled."
                       : activeField === 'slip'
                       ? `Entering Slip / Ref No for ${currentSelectedMode} (use keypad or keyboard, max 10 chars). Tap amount to edit $.`
-                      : `Tendering in ${currentSelectedMode}: Exact amount capped to $${maxAllowedForSelected.toFixed(2)} (No change due on electronic cards).`}
+                      : `Tendering in ${currentSelectedMode}: Max $${maxAllowedForSelected.toFixed(2)} (Quick presets available up to cap, press Enter/F4 to save).`}
                   </Text>
                 </View>
               )}
 
               {/* Controls Row: Quick Cash Presets and Modern POS Keypad */}
               <View style={styles.controlsRow}>
-                {/* Left Stack: Quick Cash Denomination Buttons */}
+                {/* Left Stack: Quick Amount Denomination Buttons */}
                 <View style={styles.presetsStack}>
-                  {[2.0, 5.0, 10.0, 50.0, 100.0].map((preset) => (
-                    <TouchableOpacity
-                      key={preset}
-                      style={[
-                        styles.presetCashBtn,
-                        !isCashSelected && styles.presetCashBtnDisabled,
-                      ]}
-                      onPress={() => handleQuickCash(preset)}
-                      disabled={!isCashSelected}
-                      activeOpacity={0.7}
-                    >
-                      <Text
+                  {[2.0, 5.0, 10.0, 50.0, 100.0].map((preset) => {
+                    const isPresetDisabled = !isCashSelected && preset > maxAllowedForSelected;
+                    return (
+                      <TouchableOpacity
+                        key={preset}
                         style={[
-                          styles.presetCashText,
-                          !isCashSelected && styles.presetCashTextDisabled,
+                          styles.presetCashBtn,
+                          isPresetDisabled && styles.presetCashBtnDisabled,
                         ]}
+                        onPress={() => handleQuickCash(preset)}
+                        disabled={isPresetDisabled}
+                        activeOpacity={0.7}
                       >
-                        ${preset.toFixed(2)}
-                      </Text>
-                    </TouchableOpacity>
-                  ))}
+                        <Text
+                          style={[
+                            styles.presetCashText,
+                            isPresetDisabled && styles.presetCashTextDisabled,
+                          ]}
+                        >
+                          ${preset.toFixed(2)}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
                 </View>
 
                 {/* Right Stack: Modern POS Theme 4x4 Keypad */}
