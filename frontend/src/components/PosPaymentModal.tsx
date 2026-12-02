@@ -43,6 +43,7 @@ interface PosPaymentModalProps {
   availablePayModes: Array<{ PayMode: string; Description?: string }>;
   defaultPayMode?: string;
   customerCode?: string;
+  availableCredit?: number;
   onRequestCustomerSelect?: () => void;
   onCompleteSale: (
     payments: SplitPaymentLine[],
@@ -59,6 +60,7 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
   availablePayModes,
   defaultPayMode = 'CASH',
   customerCode = 'CASH',
+  availableCredit,
   onRequestCustomerSelect,
   onCompleteSale,
 }) => {
@@ -316,13 +318,23 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
     }
 
     // Credit Sale check: If CREDIT mode has an amount > 0, customer cannot be CASH
-    const hasCredit = payLines.some(p => p.payMode.toUpperCase() === 'CREDIT' && Number(p.amount) > 0);
-    if (hasCredit && (!customerCode || customerCode.toUpperCase() === 'CASH')) {
-      setValidationError('Customer should be selected for Credit sale! Please attach a customer.');
-      if (onRequestCustomerSelect) {
-        onRequestCustomerSelect();
+    const creditTender = payLines
+      .filter(p => p.payMode.toUpperCase() === 'CREDIT' && Number(p.amount) > 0)
+      .reduce((acc, p) => acc + (Number(p.amount) || 0), 0);
+    if (creditTender > 0) {
+      if (!customerCode || customerCode.toUpperCase() === 'CASH') {
+        setValidationError('Customer should be selected for Credit sale! Please attach a customer.');
+        if (onRequestCustomerSelect) {
+          onRequestCustomerSelect();
+        }
+        return;
       }
-      return;
+      if (availableCredit !== undefined && creditTender > Number(availableCredit)) {
+        setValidationError(
+          `Credit Limit Exceeded: Available credit ($${Number(availableCredit).toFixed(2)}) is less than Credit tender ($${creditTender.toFixed(2)}).`
+        );
+        return;
+      }
     }
 
     setValidationError(null);

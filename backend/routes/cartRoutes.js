@@ -38,6 +38,26 @@ const getCleanTerminalCode = (code) => {
   return code.trim();
 };
 
+// JAVITH 02-12-2026,SuMu: Kept session location preference when supplied; replaced hardcoded 'HQ'
+// fallback with dynamic branch resolution from tblMaTerminal -> tblMaCompany (multi-shop safe).
+async function resolveCheckoutLocationCode(poolOrTx, requestedLocationCode, terminalCode) {
+  const explicitLoc = String(requestedLocationCode || '').trim();
+  if (explicitLoc) return explicitLoc;
+
+  const cleanTerm = getCleanTerminalCode(terminalCode);
+  const locReq = new sql.Request(poolOrTx);
+  locReq.input('term', sql.VarChar(20), cleanTerm);
+  const locRes = await locReq.query(`
+    SELECT TOP 1
+      NULLIF(RTRIM(LTRIM(term.LocationCode)), '') AS TerminalLocationCode,
+      NULLIF(RTRIM(LTRIM(comp.LocationCode)), '') AS CompanyLocationCode
+    FROM tblMaCompany comp
+    LEFT JOIN tblMaTerminal term ON UPPER(RTRIM(LTRIM(term.TerminalCode))) = UPPER(@term)
+  `);
+  const row = locRes.recordset?.[0];
+  return String(row?.TerminalLocationCode || row?.CompanyLocationCode || '').trim();
+}
+
 // ------------------------------------------------------------------------------
 // GET /api/cart/temp-sales
 // Fetches active cart for a specific terminal from tblTempSales
@@ -826,7 +846,9 @@ router.delete('/temp-sales/item', async (req, res) => {
   const invCode = String(inventoryCode || '').trim();
   if (!invCode) return res.status(400).json({ success: false, message: 'inventoryCode is required' });
 
-  const cId = (cashierId || 'UPS').trim();
+  // JAVITH 02-12-2026,SuMu: Kept cashierId audit parameter; removed silent 'UPS' fallback so missing cashier fails validation.
+  const cId = String(cashierId || '').trim();
+  if (!cId) return res.status(400).json({ success: false, code: 'CASHIER_REQUIRED', message: 'cashierId is required' });
 
   // Rule 1: BCRS DEPOSIT validation (frmPos1 L6666)
   if (invCode.toUpperCase() === 'BCRS DEPOSIT' || invCode.toUpperCase().includes('BCRS')) {
@@ -859,8 +881,12 @@ router.delete('/temp-sales/item', async (req, res) => {
       WHERE ${itemWhere}
       ORDER BY TempID DESC;
 
+      // JAVITH 02-12-2026,SuMu: Kept tblMaTerminal -> tblMaCompany priority; removed hardcoded 'HQ' fallback.
       SELECT TOP 1 
-        ISNULL(term.LocationCode, ISNULL(comp.LocationCode, 'HQ')) AS LocationCode
+        COALESCE(
+          NULLIF(RTRIM(LTRIM(term.LocationCode)), ''),
+          NULLIF(RTRIM(LTRIM(comp.LocationCode)), '')
+        ) AS LocationCode
       FROM tblMaCompany comp
       LEFT JOIN tblMaTerminal term ON UPPER(RTRIM(LTRIM(term.TerminalCode))) = UPPER(@term);
 
@@ -877,7 +903,15 @@ router.delete('/temp-sales/item', async (req, res) => {
     `);
 
     let item = initialRes.recordsets[0]?.[0];
-    const locCode = (initialRes.recordsets[1]?.[0]?.LocationCode || 'HQ').trim();
+    const locCode = String(initialRes.recordsets[1]?.[0]?.LocationCode || '').trim();
+    if (!locCode) {
+      await transaction.rollback();
+      return res.status(400).json({
+        success: false,
+        code: 'LOCATION_REQUIRED',
+        message: 'locationCode could not be resolved from tblMaTerminal or tblMaCompany.',
+      });
+    }
     const invInfo = initialRes.recordsets[2]?.[0];
 
     if (String(item?.Description || invInfo?.Description || '').trim().toUpperCase() === 'BCRS DEPOSIT') {
@@ -1072,6 +1106,9 @@ router.post('/temp-sales/sync-full', async (req, res) => {
       return res.status(200).json({ success: true, count: items.length, summary });
     } catch (txErr) {
       await transaction.rollback();
+      if (txErr.statusCode === 400) {
+        return res.status(400).json({ success: false, code: txErr.code || 'VALIDATION_ERROR', message: txErr.message });
+      }
       throw txErr;
     }
   } catch (err) {
@@ -1084,8 +1121,8 @@ router.post('/temp-sales/sync-full', async (req, res) => {
 // ------------------------------------------------------------------------------
 // POST /api/cart/checkout
 // Finalizes sale, generates consecutive invoice number via sp_POS_GetNextPosInvoiceNo,
-// saves header into tblPOSSalesHeaderCur via sp_POS_SalesHeader,
-// persists line items into tblPOSSalesDetailCur via sp_SalesDetail,
+// saves header via sp_POS_SalesHeaderSave (or sp_POS_SalesHeader for credit customer),
+// persists line items into tblPOSSalesDetailCur via Sp_POS_SalesDetail,
 // writes payment mode into tblPOSPaymodeDetailCur via sp_POS_PayModeDetail,
 // and purges temporary cart items from tblTempSales.
 // ------------------------------------------------------------------------------
@@ -1094,10 +1131,12 @@ router.post('/checkout', async (req, res) => {
     const pool = await getPool();
     if (!pool) return res.status(503).json({ success: false, message: 'Database unreachable' });
 
+    // JAVITH 02-12-2026,SuMu: Kept all checkout request fields; removed silent 'UPS' and 'HQ' defaults so
+    // multi-shop sessions resolve dynamically from tblMaTerminal / tblMaCompany and require active cashierId.
     const {
       terminalCode,
-      cashierId = 'UPS',
-      locationCode = 'HQ',
+      cashierId = '',
+      locationCode = '',
       items = [],
       payMode = 'CASH',
       tenderAmount = 0,
@@ -1106,11 +1145,18 @@ router.post('/checkout', async (req, res) => {
       detailDiscount = 0,
       billDiscount = 0,
       billDiscPerc = 0,
+      discountRemarks = '',
       tax = 0,
       roundOff = 0,
       balance = 0,
       customerCode = 'CASH',
       customerName = 'CASH',
+      memberCode = '',
+      memberDiscount = 0,
+      memberPoints = 0,
+      prevMemberSavings = 0,
+      isMemberRedemption = false,
+      rewardPointsEarned = null,
       salesType = 'CASH',
       gstType = 'Z',
       payments = [],
@@ -1119,7 +1165,18 @@ router.post('/checkout', async (req, res) => {
 
     const termCode = getCleanTerminalCode(terminalCode);
     if (!termCode) return res.status(400).json({ success: false, message: 'terminalCode is required' });
+    const activeCashierId = String(cashierId || '').trim();
+    if (!activeCashierId) return res.status(400).json({ success: false, code: 'CASHIER_REQUIRED', message: 'cashierId is required' });
     if (!items || items.length === 0) return res.status(400).json({ success: false, message: 'No items in cart to checkout' });
+
+    const resolvedLocationCode = await resolveCheckoutLocationCode(pool, locationCode, termCode);
+    if (!resolvedLocationCode) {
+      return res.status(400).json({
+        success: false,
+        code: 'LOCATION_REQUIRED',
+        message: 'locationCode could not be resolved from session, tblMaTerminal, or tblMaCompany.',
+      });
+    }
 
     const billingConfig = await loadCompanyBillingConfig(pool);
     const effectiveGstType = (gstType && ['I', 'E', 'Z'].includes(String(gstType).trim().toUpperCase()))
@@ -1160,55 +1217,166 @@ router.post('/checkout', async (req, res) => {
       const finalTender = Number(tenderAmount) || finalNetTotal;
       const finalBalance = balance !== undefined && balance !== null ? Number(balance) : Math.max(0, parseFloat((finalTender - finalNetTotal).toFixed(2)));
 
-      // 2. Save Header via sp_POS_SalesHeader
-      const hdrReq = new sql.Request(transaction);
-      hdrReq.input('InvoiceNo', sql.VarChar(20), officialInvoiceNo);
-      hdrReq.input('InvoiceDate', sql.SmallDateTime, new Date());
-      hdrReq.input('TotalValue', sql.Decimal(18, 2), finalTotalValue);
-      hdrReq.input('DetailDiscount', sql.Decimal(18, 2), finalDetailDiscount);
-      hdrReq.input('NetDiscountAmount', sql.Decimal(18, 2), finalBillDiscount);
-      hdrReq.input('NetDiscountPerc', sql.Decimal(18, 2), finalBillDiscPerc);
-      hdrReq.input('MemberDiscount', sql.Decimal(18, 2), 0);
-      hdrReq.input('TotalDiscount', sql.Decimal(18, 2), finalNetDiscount);
-      hdrReq.input('DiscountType', sql.VarChar(20), '');
-      hdrReq.input('Gst', sql.Decimal(18, 2), finalGst);
-      hdrReq.input('NetTotal', sql.Decimal(18, 2), finalNetTotal);
-      hdrReq.input('CashierID', sql.VarChar(10), String(cashierId || 'UPS').slice(0, 10));
-      hdrReq.input('LocationCode', sql.VarChar(10), String(locationCode || 'HQ').slice(0, 10));
-      hdrReq.input('TerminalCode', sql.VarChar(10), String(termCode).slice(0, 10));
-      hdrReq.input('TotalLines', sql.Int, items.length);
-      hdrReq.input('TenderAmount', sql.Decimal(18, 2), finalTender);
-      hdrReq.input('Balance', sql.Decimal(18, 2), finalBalance);
-      hdrReq.input('SalesType', sql.VarChar(10), String(salesType || payMode || 'CASH').slice(0, 10));
-      hdrReq.input('CustomerCode', sql.VarChar(10), String(customerCode || 'CASH').slice(0, 10));
-      hdrReq.input('CustomerName', sql.VarChar(50), String(customerName || 'CASH').slice(0, 50));
-      hdrReq.input('Address1', sql.VarChar(50), '');
-      hdrReq.input('Address2', sql.VarChar(50), '');
-      hdrReq.input('Address3', sql.VarChar(50), '');
-      hdrReq.input('Phone', sql.VarChar(15), '');
-      hdrReq.input('Fax', sql.VarChar(15), '');
-      hdrReq.input('GstType', sql.Char(1), String(effectiveGstType || 'Z').slice(0, 1));
-      hdrReq.input('RoundOff', sql.Decimal(18, 2), finalRoundOff);
-      hdrReq.input('Remarks', sql.NVarChar(400), String(remarks || ''));
-      hdrReq.input('UserID', sql.Char(10), String(cashierId || 'UPS').slice(0, 10));
+      const payList = (payments && Array.isArray(payments) && payments.length > 0)
+        ? payments.filter(p => Number(p.amount) > 0)
+        : [{ payMode: payMode || 'CASH', amount: finalNetTotal, slipNo: '' }];
 
-      await hdrReq.execute('sp_POS_SalesHeader');
+      if (payList.length === 0) {
+        payList.push({ payMode: payMode || 'CASH', amount: finalNetTotal, slipNo: '' });
+      }
 
-      // 3. Save Line Items via sp_SalesDetail
+      const hasCreditPaymode = payList.some(
+        (p) => String(p.payMode || '').trim().toUpperCase() === 'CREDIT'
+      );
+      const isCreditCustomerSale =
+        hasCreditPaymode ||
+        Boolean(customerCode && String(customerCode).trim().toUpperCase() !== 'CASH' && hasCreditPaymode);
+
+      const cleanCustomerCode = String(customerCode || 'CASH').trim() || 'CASH';
+      const cleanCustomerName = String(customerName || cleanCustomerCode).trim() || 'CASH';
+      const cleanMemberCode =
+        memberCode && String(memberCode).trim().toUpperCase() !== 'CASH'
+          ? String(memberCode).trim()
+          : !isCreditCustomerSale && cleanCustomerCode.toUpperCase() !== 'CASH'
+            ? cleanCustomerCode
+            : '';
+
+      const totalMemberDiscount = Number(memberDiscount) || items.reduce(
+        (acc, it) => acc + (Number(it.memberDiscount) || Number(it.memDisc) || 0),
+        0
+      );
+
+      // Resolve reward points for member sale using non-ERP tables (tblMember / tblMemberType)
+      let calculatedRewardPoint = Number(rewardPointsEarned);
+      if (!Number.isFinite(calculatedRewardPoint)) {
+        calculatedRewardPoint = 0;
+        if (cleanMemberCode) {
+          try {
+            const rpReq = new sql.Request(transaction);
+            rpReq.input('mCode', sql.VarChar(20), cleanMemberCode.slice(0, 20));
+            const rpRes = await rpReq.query(`
+              SELECT TOP 1 ISNULL(mt.RPPerDollar, 0) AS RPPerDollar
+              FROM tblMember m
+              LEFT JOIN tblMemberType mt ON m.MemberType = mt.MemberTypeCode
+              WHERE RTRIM(LTRIM(m.MemberCode)) = @mCode
+            `);
+            const rpPerDollar = Number(rpRes.recordset?.[0]?.RPPerDollar || 0);
+            if (rpPerDollar > 0) {
+              calculatedRewardPoint = Math.floor(finalNetTotal * rpPerDollar);
+            }
+          } catch (rpErr) {
+            console.warn('⚠️ [REWARD POINT CALC WARN]:', rpErr.message);
+          }
+        }
+      }
+
+      const resolvedSalesType = cleanMemberCode
+        ? 'MEMBERCARD'
+        : String(salesType || payList[0]?.payMode || payMode || 'CASH').trim().slice(0, 10);
+
+      // 2. Save Header: sp_POS_SalesHeaderSave (for NEW POS sales), or sp_POS_SalesHeader (for Credit Customer sales matching frmPos1)
+      if (!isCreditCustomerSale) {
+        // sp_POS_SalesHeaderSave adds @Gst to @NetTotal when @GstType <> 'I'
+        const netTotalForSaveSp = effectiveGstType !== 'I'
+          ? parseFloat((finalNetTotal - finalGst).toFixed(2))
+          : finalNetTotal;
+
+        const hdrReq = new sql.Request(transaction);
+        hdrReq.input('InvoiceNo', sql.Char(15), officialInvoiceNo.slice(0, 15));
+        hdrReq.input('sDate', sql.DateTime, new Date());
+        hdrReq.input('TotalValue', sql.Decimal(18, 2), finalTotalValue);
+        hdrReq.input('Gst', sql.Decimal(18, 4), finalGst);
+        hdrReq.input('DetailDiscount', sql.Decimal(18, 2), finalDetailDiscount);
+        hdrReq.input('NetDiscount', sql.Decimal(18, 2), finalBillDiscount);
+        hdrReq.input('NetDiscountPerc', sql.Decimal(18, 2), finalBillDiscPerc);
+        hdrReq.input('NetTotal', sql.Decimal(18, 2), netTotalForSaveSp);
+        hdrReq.input('CashierId', sql.Char(10), activeCashierId.slice(0, 10));
+        hdrReq.input('LocationCode', sql.Char(10), resolvedLocationCode.slice(0, 10));
+        hdrReq.input('TerminalCode', sql.Char(10), String(termCode).slice(0, 10));
+        hdrReq.input('TotalLines', sql.Decimal(18, 0), items.length);
+        hdrReq.input('TenderAmount', sql.Decimal(18, 2), finalTender);
+        hdrReq.input('Balance', sql.Decimal(18, 2), finalBalance);
+        hdrReq.input('SalesType', sql.Char(10), resolvedSalesType);
+        hdrReq.input('CustomerCode', sql.Char(20), cleanCustomerCode.slice(0, 20));
+        hdrReq.input('CustomerName', sql.Char(50), cleanCustomerName.slice(0, 50));
+        hdrReq.input('Address1', sql.Char(50), '');
+        hdrReq.input('Address2', sql.Char(50), '');
+        hdrReq.input('Address3', sql.Char(50), '');
+        hdrReq.input('Phone', sql.Char(15), '');
+        hdrReq.input('Fax', sql.Char(15), '');
+        hdrReq.input('MemberDiscount', sql.Decimal(18, 2), totalMemberDiscount);
+        hdrReq.input('MemberCode', sql.Char(20), cleanMemberCode.slice(0, 20));
+        hdrReq.input('RewardPoint', sql.Decimal(18, 0), Math.max(0, Math.round(calculatedRewardPoint)));
+        hdrReq.input('GstType', sql.Char(10), String(effectiveGstType || 'Z').slice(0, 10));
+        hdrReq.input('PackageType', sql.Char(3), '');
+        hdrReq.input('RoundOff', sql.Decimal(18, 2), finalRoundOff);
+        hdrReq.input('UserID', sql.Char(10), activeCashierId.slice(0, 10));
+        hdrReq.input('ShippingNo', sql.VarChar(10), '');
+        hdrReq.input('ShippingTo', sql.VarChar(50), '');
+        hdrReq.input('ShippingAddr1', sql.VarChar(50), '');
+        hdrReq.input('ShippingAddr2', sql.VarChar(50), '');
+        hdrReq.input('ShippingPhone', sql.VarChar(12), '');
+        hdrReq.input('ShippingFax', sql.VarChar(12), '');
+        hdrReq.input('Remarks', sql.NVarChar(200), String(remarks || '').slice(0, 200));
+        hdrReq.input('OfficialRemarks', sql.NVarChar(200), '');
+        hdrReq.input('DiscountRemarks', sql.NVarChar(200), String(discountRemarks || '').slice(0, 200));
+        hdrReq.input('Delivered', sql.Bit, 0);
+        hdrReq.input('DeliverymanId', sql.VarChar(20), '');
+        hdrReq.input('DeliverDate', sql.SmallDateTime, new Date());
+
+        await hdrReq.execute('sp_POS_SalesHeaderSave');
+      } else {
+        const hdrReq = new sql.Request(transaction);
+        hdrReq.input('InvoiceNo', sql.VarChar(20), officialInvoiceNo.slice(0, 20));
+        hdrReq.input('InvoiceDate', sql.SmallDateTime, new Date());
+        hdrReq.input('TotalValue', sql.Decimal(18, 2), finalTotalValue);
+        hdrReq.input('DetailDiscount', sql.Decimal(18, 2), finalDetailDiscount);
+        hdrReq.input('NetDiscountAmount', sql.Decimal(18, 2), finalBillDiscount);
+        hdrReq.input('NetDiscountPerc', sql.Decimal(18, 2), finalBillDiscPerc);
+        hdrReq.input('MemberDiscount', sql.Decimal(18, 2), totalMemberDiscount);
+        hdrReq.input('TotalDiscount', sql.Decimal(18, 2), finalNetDiscount);
+        hdrReq.input('DiscountType', sql.VarChar(20), '');
+        hdrReq.input('Gst', sql.Decimal(18, 4), finalGst);
+        hdrReq.input('NetTotal', sql.Decimal(18, 2), finalNetTotal);
+        hdrReq.input('CashierID', sql.VarChar(10), activeCashierId.slice(0, 10));
+        hdrReq.input('LocationCode', sql.VarChar(10), resolvedLocationCode.slice(0, 10));
+        hdrReq.input('TerminalCode', sql.VarChar(10), String(termCode).slice(0, 10));
+        hdrReq.input('TotalLines', sql.Int, items.length);
+        hdrReq.input('TenderAmount', sql.Decimal(18, 2), finalTender);
+        hdrReq.input('Balance', sql.Decimal(18, 2), finalBalance);
+        hdrReq.input('SalesType', sql.VarChar(10), resolvedSalesType);
+        hdrReq.input('CustomerCode', sql.VarChar(10), cleanCustomerCode.slice(0, 10));
+        hdrReq.input('CustomerName', sql.VarChar(50), cleanCustomerName.slice(0, 50));
+        hdrReq.input('Address1', sql.VarChar(50), '');
+        hdrReq.input('Address2', sql.VarChar(50), '');
+        hdrReq.input('Address3', sql.VarChar(50), '');
+        hdrReq.input('Phone', sql.VarChar(15), '');
+        hdrReq.input('Fax', sql.VarChar(15), '');
+        hdrReq.input('GstType', sql.Char(1), String(effectiveGstType || 'Z').slice(0, 1));
+        hdrReq.input('RoundOff', sql.Decimal(18, 2), finalRoundOff);
+        hdrReq.input('Remarks', sql.NVarChar(400), String(remarks || '').slice(0, 400));
+        hdrReq.input('UserID', sql.Char(10), activeCashierId.slice(0, 10));
+
+        await hdrReq.execute('sp_POS_SalesHeader');
+      }
+
+      // 3. Save Line Items via Sp_POS_SalesDetail (writes directly to tblPOSSalesDetailCur)
       for (const it of items) {
         const invCode = String(it.code || '').trim();
         const qtyNum = Number(it.qty) || 1;
         const priceNum = Number(it.price) || 0;
         const totalVal = parseFloat((qtyNum * priceNum).toFixed(2));
         const discNum = Number(it.disc) || 0;
-        const netAmount = qtyNum < 0 
+        const memberDiscNum = Number(it.memberDiscount) || Number(it.memDisc) || 0;
+        const netAmount = qtyNum < 0
           ? parseFloat((totalVal - discNum).toFixed(2))
           : Math.max(0, parseFloat((totalVal - discNum).toFixed(2)));
+        const subTotalLine = parseFloat((totalVal - discNum).toFixed(2));
 
         // Fetch attributes from tblInventory
         const itemReq = new sql.Request(transaction);
         itemReq.input('code', sql.VarChar(50), invCode);
-        const itemRes = await itemReq.query('SELECT DepartmentCode, CategoryCode, BrandCode, AverageCost, OutputTax, ISNULL(NonTaxItem, 0) AS NonTaxItem FROM tblInventory WHERE UPPER(RTRIM(LTRIM(InventoryCode))) = UPPER(@code)');
+        const itemRes = await itemReq.query('SELECT DepartmentCode, CategoryCode, BrandCode, AverageCost, UnitCost, RetailPrice, OutputTax, ISNULL(NonTaxItem, 0) AS NonTaxItem FROM tblInventory WHERE UPPER(RTRIM(LTRIM(InventoryCode))) = UPPER(@code)');
         const attr = itemRes.recordset[0] || {};
         const nonTaxItem = Boolean(it.nonTaxItem ?? attr.NonTaxItem);
         const gstPrec = resolveItemGstPrec({ NonTaxItem: nonTaxItem, OutputTax: attr.OutputTax || it.gstPrec }, billingConfig);
@@ -1225,65 +1393,87 @@ router.post('/checkout', async (req, res) => {
           : netAmount;
 
         const prmFlag = (it.promoCode || it.discountPriceCode || it.promoDisc > 0 || it.pairDisc > 0) ? 'Y' : 'N';
-        const promoName = String(it.promoName || invCode).slice(0, 100);
+        const promoCode = String(it.promoCode || it.discountPriceCode || (prmFlag === 'Y' ? 'PRM' : '')).slice(0, 10);
+        const promoName = String(it.promoName || '').slice(0, 50);
+        const salesmanCode = String(it.salesman || '').trim().slice(0, 10);
+        const barcodeVal = String(it.barcode || invCode).trim().slice(0, 50);
 
         const spReq = new sql.Request(transaction);
-        spReq.input('InvoiceNo', sql.Char(15), officialInvoiceNo.slice(0, 15));
-        spReq.input('InventoryCode', sql.Char(20), invCode.slice(0, 20));
+        spReq.input('LocationCode', sql.VarChar(10), resolvedLocationCode.slice(0, 10));
+        spReq.input('InvoiceNo', sql.VarChar(20), officialInvoiceNo.slice(0, 20));
+        spReq.input('InventoryCode', sql.VarChar(20), invCode.slice(0, 20));
         spReq.input('Description', sql.NVarChar(200), String(it.description || '').slice(0, 200));
-        spReq.input('Qty', sql.Decimal(18, 2), qtyNum);
+        spReq.input('Qty', sql.Decimal(18, 3), qtyNum);
         spReq.input('Price', sql.Decimal(18, 2), priceNum);
         spReq.input('TotalValue', sql.Decimal(18, 2), totalVal);
         spReq.input('Discount', sql.Decimal(18, 2), discNum);
-        spReq.input('NetDiscount', sql.Decimal(18, 2), discNum);
+        spReq.input('NetDiscount', sql.Decimal(18, 2), 0);
+        spReq.input('MemberDiscount', sql.Decimal(18, 2), memberDiscNum);
+        spReq.input('SubTotal', sql.Decimal(18, 2), subTotalLine);
+        spReq.input('Gst', sql.Decimal(18, 4), gst);
         spReq.input('NetAmount', sql.Decimal(18, 2), netAmount);
         spReq.input('ActualSales', sql.Decimal(18, 2), actualSales);
-        spReq.input('Gst', sql.Decimal(18, 4), gst);
-        spReq.input('SalesmanId', sql.Char(10), String(it.salesman || '').trim().slice(0, 10));
-        spReq.input('DeptCode', sql.Char(10), String(attr.DepartmentCode || '').trim().slice(0, 10));
-        spReq.input('CategoryCode', sql.Char(20), String(attr.CategoryCode || '').trim().slice(0, 10));
-        spReq.input('BrandCode', sql.Char(20), String(attr.BrandCode || '').trim().slice(0, 20));
-        spReq.input('UserID', sql.Char(10), String(cashierId || 'UPS').trim().slice(0, 10));
-        spReq.input('LocationCode', sql.Char(10), String(locationCode || 'HQ').trim().slice(0, 10));
-        spReq.input('MemberDiscount', sql.Decimal(18, 2), 0);
-        spReq.input('GSTType', sql.Char(10), String(effectiveGstType || 'Z').trim().slice(0, 10));
-        spReq.input('PRMFlag', sql.Char(1), prmFlag);
-        spReq.input('EventDesc', sql.VarChar(100), promoName);
-        spReq.input('FreeItem', sql.Char(10), '');
-        spReq.input('MRP', sql.Money, 0);
+        spReq.input('SalesManId', sql.VarChar(10), salesmanCode);
+        spReq.input('DeptCode', sql.VarChar(10), String(attr.DepartmentCode || '').trim().slice(0, 10));
+        spReq.input('CategoryCode', sql.VarChar(10), String(attr.CategoryCode || '').trim().slice(0, 10));
+        spReq.input('BrandCode', sql.VarChar(10), String(attr.BrandCode || '').trim().slice(0, 10));
+        spReq.input('AverageCost', sql.Decimal(18, 4), Number(attr.AverageCost) || 0);
+        spReq.input('UnitCost', sql.Decimal(18, 2), Number(attr.UnitCost) || 0);
+        spReq.input('RetailPrice', sql.Decimal(18, 2), Number(attr.RetailPrice) || priceNum);
         spReq.input('TaxPerc', sql.Decimal(18, 2), gstPrec);
-        spReq.input('ExpiryDate', sql.Char(8), '');
-        spReq.input('BatchNo', sql.NVarChar(50), '');
-        spReq.input('BinNo', sql.Char(10), '');
-        spReq.input('CardType', sql.Char(10), '');
-        spReq.input('CardCommPerc', sql.Decimal(18, 2), 0);
-        spReq.input('Remarks', sql.VarChar(120), '');
-        spReq.input('SerialNo', sql.VarChar(50), '');
-        spReq.input('MXRemarks', sql.VarChar(120), '');
+        spReq.input('Remarks', sql.VarChar(100), '');
+        spReq.input('PromoCode', sql.VarChar(10), promoCode);
+        spReq.input('PromoName', sql.VarChar(50), promoName);
+        spReq.input('SalesManCode', sql.VarChar(10), salesmanCode);
+        spReq.input('UserID', sql.Char(10), activeCashierId.slice(0, 10));
+        spReq.input('Barcode', sql.VarChar(50), barcodeVal);
 
-        await spReq.execute('sp_SalesDetail');
+        await spReq.execute('Sp_POS_SalesDetail');
+      }
 
-        // Also update PromotionCode and PromotionName explicitly on tblPOSSalesDetail
-        const upReq = new sql.Request(transaction);
-        upReq.input('invNo', sql.VarChar(20), officialInvoiceNo);
-        upReq.input('code', sql.VarChar(20), invCode);
-        upReq.input('pCode', sql.VarChar(10), String(it.promoCode || '').slice(0, 10));
-        upReq.input('pName', sql.VarChar(50), promoName.slice(0, 50));
-        await upReq.query('UPDATE tblPOSSalesDetail SET PromotionCode = @pCode, PromotionName = @pName WHERE RTRIM(LTRIM(InvoiceNo)) = @invNo AND RTRIM(LTRIM(InventoryCode)) = @code');
+      // 3b. Negative Stock Gate (frmPos1.vb fncChkNegativeStock parity)
+      let allowNegativeStock = false;
+      try {
+        const negFlagRes = await new sql.Request(transaction).query(
+          "SELECT TOP 1 RTRIM(LTRIM(ISNULL(Value, ''))) AS Value FROM tblMaParamMaster WHERE UPPER(RTRIM(LTRIM(ParamCode))) = 'ALLOWNEGATIVESTOCK'"
+        );
+        const flagVal = String(negFlagRes.recordset?.[0]?.Value || '').toUpperCase();
+        allowNegativeStock = ['1', 'TRUE', 'Y', 'YES'].includes(flagVal);
+      } catch (flagErr) {
+        console.warn('⚠️ [ALLOWNEGATIVESTOCK CHECK WARN]:', flagErr.message);
+      }
+
+      if (!allowNegativeStock) {
+        const negReq = new sql.Request(transaction);
+        negReq.input('loc', sql.VarChar(10), resolvedLocationCode.slice(0, 10));
+        negReq.input('invNo', sql.VarChar(20), officialInvoiceNo.slice(0, 20));
+        const negRes = await negReq.query(`
+          SELECT A.InventoryCode, A.Description, B.QtyOnHand
+          FROM tblPOSSalesDetailCur A
+          JOIN tblInventoryStock B ON A.InventoryCode = B.InventoryCode
+          JOIN tblInventory C ON A.InventoryCode = C.InventoryCode
+          WHERE B.LocationCode = @loc
+            AND C.InventoryType = 1
+            AND B.QtyOnHand < 0
+            AND RTRIM(LTRIM(A.InvoiceNo)) = RTRIM(LTRIM(@invNo))
+            AND ISNULL(C.AllowNegativeStock, 0) = 0
+          GROUP BY A.InvoiceNo, A.InventoryCode, A.Description, B.QtyOnHand, B.LocationCode
+          HAVING SUM(A.Qty) > 0
+        `);
+        if (negRes.recordset && negRes.recordset.length > 0) {
+          const itemLines = negRes.recordset.map(
+            (r) => `${String(r.InventoryCode || '').trim()} - ${String(r.Description || '').trim()} : ${r.QtyOnHand}`
+          );
+          const negErr = new Error(`Negative Stock: Below items are NOT allowed for sale:\n${itemLines.join('\n')}`);
+          negErr.statusCode = 400;
+          negErr.code = 'NEGATIVE_STOCK';
+          throw negErr;
+        }
       }
 
       // 4. Save Payment Mode Detail via sp_POS_PayModeDetail (supports split payments or single mode)
-      // Exact parity with frmPos1.vb (Lines 2543-2546):
-      // If sPayMode = "CASH", nPayAmount = nPayAmount - Val(lblReturn.Text) (net cash received recorded in DB)
-      const payList = (payments && Array.isArray(payments) && payments.length > 0)
-        ? payments.filter(p => Number(p.amount) > 0)
-        : [{ payMode: payMode || 'CASH', amount: finalNetTotal, slipNo: '' }];
-
-      if (payList.length === 0) {
-        payList.push({ payMode: payMode || 'CASH', amount: finalNetTotal, slipNo: '' });
-      }
-
-      // Fetch active commission rates from tblInvPaymode
+      // Exact parity with frmPos1.vb (Lines 2522-2525):
+      // Always deduct change due (lblReturn) from CASH row so DB records net cash received.
       let paymodeCommissions = {};
       try {
         const commReq = new sql.Request(transaction);
@@ -1297,81 +1487,97 @@ router.post('/checkout', async (req, res) => {
         console.warn('⚠️ [COMMISSION FETCH WARN]:', commErr.message);
       }
 
-      let hasCreditPaymode = false;
-      let remainingChangeToDeduct = finalBalance; // change due
+      let remainingChangeToDeduct = Math.max(0, Number(finalBalance) || 0);
 
       for (const p of payList) {
         const pMode = String(p.payMode || 'CASH').trim().toUpperCase();
-        if (pMode === 'CREDIT') {
-          hasCreditPaymode = true;
-        }
-
-        // Amount entered for this payment mode
         const pAmt = Number(p.amount) || 0;
         let recordedAmount = pAmt;
 
-        // In VB.NET: If cashier entered the full tendered cash in the CASH row (e.g. $10 on a $4 bill),
-        // nPayAmount is reduced by change due so net sale cash is recorded.
-        // But if cashier entered the allocated split portion (e.g. $4), pAmt is already the net amount.
-        if (pMode === 'CASH' && remainingChangeToDeduct > 0 && pAmt > finalNetTotal) {
-          recordedAmount = Math.max(0, pAmt - remainingChangeToDeduct);
-          remainingChangeToDeduct = 0;
+        if (pMode === 'CASH' && remainingChangeToDeduct > 0) {
+          const deduct = Math.min(pAmt, remainingChangeToDeduct);
+          recordedAmount = parseFloat((pAmt - deduct).toFixed(2));
+          remainingChangeToDeduct = parseFloat((remainingChangeToDeduct - deduct).toFixed(2));
         }
 
-        // Commission calculation (if configured on paymode)
         const commRate = paymodeCommissions[pMode] || 0;
         const commAmount = commRate > 0 ? parseFloat(((recordedAmount * commRate) / 100).toFixed(2)) : (Number(p.commission) || 0);
 
         const payReq = new sql.Request(transaction);
         payReq.input('InvoiceNo', sql.VarChar(10), officialInvoiceNo.slice(0, 10));
         payReq.input('sDate', sql.DateTime, new Date());
-        payReq.input('PayMode', sql.VarChar(20), pMode.slice(0, 10));
+        payReq.input('PayMode', sql.VarChar(20), pMode.slice(0, 20));
         payReq.input('Amount', sql.Money, recordedAmount);
         payReq.input('Commision', sql.Money, commAmount);
         payReq.input('SlipNo', sql.VarChar(10), String(p.slipNo || '').trim().slice(0, 10));
-        payReq.input('UserID', sql.VarChar(10), String(cashierId || 'UPS').trim().slice(0, 10));
+        payReq.input('UserID', sql.VarChar(10), activeCashierId.slice(0, 10));
 
         await payReq.execute('sp_POS_PayModeDetail');
       }
 
-      // If sale has CREDIT tender, post to Accounts Receivable ledger (exact parity with frmPos1.vb:2631-2649 & clsSales.vb)
+      // If sale has CREDIT tender, validate Credit Limit and post to Accounts Receivable ledger
+      // (exact parity with frmPos1.vb:2547-2649 & clsSales.vb)
       if (hasCreditPaymode) {
-        try {
-          const creditPaymentLine = payList.find(p => String(p.payMode).trim().toUpperCase() === 'CREDIT');
-          const creditAmount = creditPaymentLine ? Number(creditPaymentLine.amount) || 0 : finalNetTotal;
-          const targetCustCode = String(customerCode || 'CASH').trim();
+        const targetCustCode = String(customerCode || 'CASH').trim();
+        if (!targetCustCode || targetCustCode.toUpperCase() === 'CASH') {
+          const custReqErr = new Error('Customer must be selected for Credit sale.');
+          custReqErr.statusCode = 400;
+          custReqErr.code = 'CUSTOMER_REQUIRED';
+          throw custReqErr;
+        }
 
-          // Fetch customer or member details if available
-          let custName = String(customerName || 'CASH').trim();
-          let custAddr1 = '';
-          let custAddr2 = '';
-          let custPhone = '';
-          try {
-            const custInfoReq = new sql.Request(transaction);
-            custInfoReq.input('cCode', sql.VarChar(50), targetCustCode);
-            const custInfoRes = await custInfoReq.query('SELECT TOP 1 CustomerName, Address1, Address2, Phone FROM tblInvCustomer WHERE RTRIM(LTRIM(CustomerCode)) = @cCode');
-            if (custInfoRes.recordset && custInfoRes.recordset.length > 0) {
-              const cRow = custInfoRes.recordset[0];
-              if (cRow.CustomerName) custName = String(cRow.CustomerName).trim();
-              if (cRow.Address1) custAddr1 = String(cRow.Address1).trim();
-              if (cRow.Address2) custAddr2 = String(cRow.Address2).trim();
-              if (cRow.Phone) custPhone = String(cRow.Phone).trim();
-            } else {
-              // Check tblMember if not in tblInvCustomer
-              const memInfoReq = new sql.Request(transaction);
-              memInfoReq.input('mCode', sql.VarChar(50), targetCustCode);
-              const memInfoRes = await memInfoReq.query("SELECT TOP 1 MemberName, Address1, Address2, COALESCE(NULLIF(Mobile, ''), NULLIF(ResPhone, ''), NULLIF(OffPhone, ''), '') AS Phone FROM tblMember WHERE RTRIM(LTRIM(MemberCode)) = @mCode");
-              if (memInfoRes.recordset && memInfoRes.recordset.length > 0) {
-                const mRow = memInfoRes.recordset[0];
-                if (mRow.MemberName) custName = String(mRow.MemberName).trim();
-                if (mRow.Address1) custAddr1 = String(mRow.Address1).trim();
-                if (mRow.Address2) custAddr2 = String(mRow.Address2).trim();
-                if (mRow.Phone) custPhone = String(mRow.Phone).trim();
-              }
-            }
-          } catch (cErr) {
-            console.warn('⚠️ [CUSTOMER/MEMBER INFO FETCH WARN]:', cErr.message);
-          }
+        const creditAmount = parseFloat(
+          payList
+            .filter((p) => String(p.payMode || '').trim().toUpperCase() === 'CREDIT')
+            .reduce((sum, p) => sum + (Number(p.amount) || 0), 0)
+            .toFixed(2)
+        );
+
+        // Fetch customer details & enforce server-side Credit Limit (CreditLimit - Outstanding A/R >= creditAmount)
+        let custName = String(customerName || 'CASH').trim();
+        let custAddr1 = '';
+        let custAddr2 = '';
+        let custPhone = '';
+
+        const custInfoReq = new sql.Request(transaction);
+        custInfoReq.input('cCode', sql.VarChar(50), targetCustCode);
+        const custInfoRes = await custInfoReq.query(`
+          SELECT TOP 1
+            CustomerName, Address1, Address2, Phone, ISNULL(CreditLimit, 0) AS CreditLimit,
+            (SELECT ISNULL(SUM(ISNULL(BalanceAmt, 0)), 0)
+             FROM tblAccountsReceivable
+             WHERE RTRIM(LTRIM(CustomerCode)) = @cCode) AS Outstanding
+          FROM tblInvCustomer
+          WHERE RTRIM(LTRIM(CustomerCode)) = @cCode
+        `);
+
+        if (!custInfoRes.recordset || custInfoRes.recordset.length === 0) {
+          const notFoundErr = new Error(`Credit customer '${targetCustCode}' was not found in customer master (tblInvCustomer).`);
+          notFoundErr.statusCode = 400;
+          notFoundErr.code = 'CUSTOMER_NOT_FOUND';
+          throw notFoundErr;
+        }
+
+        const cRow = custInfoRes.recordset[0];
+        if (cRow.CustomerName) custName = String(cRow.CustomerName).trim();
+        if (cRow.Address1) custAddr1 = String(cRow.Address1).trim();
+        if (cRow.Address2) custAddr2 = String(cRow.Address2).trim();
+        if (cRow.Phone) custPhone = String(cRow.Phone).trim();
+
+        const creditLimit = Number(cRow.CreditLimit || 0);
+        const outstanding = Number(cRow.Outstanding || 0);
+        const availableCredit = parseFloat((creditLimit - outstanding).toFixed(2));
+        if (creditAmount > availableCredit) {
+          const limitErr = new Error(
+            `Credit Limit Exceeded: Available credit ($${availableCredit.toFixed(2)}) is less than Credit tender ($${creditAmount.toFixed(2)}).`
+          );
+          limitErr.statusCode = 400;
+          limitErr.code = 'CREDIT_LIMIT_EXCEEDED';
+          throw limitErr;
+        }
+
+        try {
+          const sqlDateStr = new Date().toISOString().slice(0, 10);
 
           // 1. Create/Ensure Header in tblSalesInvoiceHeader via sp_creditSalesinvoiceHeader
           const creditHdrReq = new sql.Request(transaction);
@@ -1389,13 +1595,21 @@ router.post('/checkout', async (req, res) => {
           creditHdrReq.input('DetailDiscount', sql.Decimal(18, 3), finalDetailDiscount);
           creditHdrReq.input('NetDiscount', sql.Decimal(18, 3), finalBillDiscount);
           creditHdrReq.input('TerminalCode', sql.VarChar(20), termCode.slice(0, 20));
-          creditHdrReq.input('UserID', sql.Char(10), String(cashierId || 'UPS').slice(0, 10));
+          creditHdrReq.input('UserID', sql.Char(10), activeCashierId.slice(0, 10));
           await creditHdrReq.execute('sp_creditSalesinvoiceHeader');
 
           // 2. Insert line items into tblSalesInvoiceDetail via sp_creditSalesinvoicedetail
+          const seenInvCodes = new Set();
+          let canRunPostInvoiceSp = true;
           for (const it of items) {
             const invCode = String(it.code || '').trim();
+            const upperCode = invCode.toUpperCase();
             const qtyNum = Number(it.qty) || 1;
+            if (seenInvCodes.has(upperCode) || qtyNum === 0) {
+              canRunPostInvoiceSp = false;
+            }
+            seenInvCodes.add(upperCode);
+
             const priceNum = Number(it.price) || 0;
             const totalVal = parseFloat((qtyNum * priceNum).toFixed(2));
             const discNum = Number(it.disc) || 0;
@@ -1418,24 +1632,87 @@ router.post('/checkout', async (req, res) => {
             crDtlReq.input('Gst', sql.Decimal(18, 4), gstVal);
             crDtlReq.input('TaxPerc', sql.Decimal(18, 4), gstPrec);
             crDtlReq.input('DeptCode', sql.Char(10), 'GENERAL');
-            crDtlReq.input('UserID', sql.Char(10), String(cashierId || 'UPS').slice(0, 10));
+            crDtlReq.input('UserID', sql.Char(10), activeCashierId.slice(0, 10));
             crDtlReq.input('PosRemarks', sql.NVarChar(20), '');
             await crDtlReq.execute('sp_creditSalesinvoicedetail');
           }
 
-          // 3. Mark sales invoice as posted (exact parity with fncUpdateIspoted: UPDATE tblSalesInvoiceHeader SET isPosted=1)
+          // 3. Post Sales Invoice via sp_PostSalesInvoice (fncAccountsPosting parity: sets isPosted=1, logs SI-OUT & packages)
+          if (canRunPostInvoiceSp) {
+            const postInvReq = new sql.Request(transaction);
+            postInvReq.input('SalesInvoiceNo', sql.VarChar(20), officialInvoiceNo.slice(0, 20));
+            postInvReq.input('createuser', sql.VarChar(20), activeCashierId.slice(0, 20));
+            await postInvReq.execute('sp_PostSalesInvoice');
+          }
           const markPostedReq = new sql.Request(transaction);
           markPostedReq.input('invNo', sql.VarChar(20), officialInvoiceNo);
-          markPostedReq.input('uId', sql.VarChar(20), String(cashierId || 'UPS'));
-          await markPostedReq.query('UPDATE tblSalesInvoiceHeader SET isPosted = 1, PostedBy = @uId, PostedDate = GETDATE() WHERE RTRIM(LTRIM(SalesInvoiceNo)) = RTRIM(LTRIM(@invNo))');
+          markPostedReq.input('uId', sql.VarChar(20), activeCashierId.slice(0, 20));
+          await markPostedReq.query('UPDATE tblSalesInvoiceHeader SET isPosted = 1, PostedBy = ISNULL(PostedBy, @uId), PostedDate = ISNULL(PostedDate, GETDATE()) WHERE RTRIM(LTRIM(SalesInvoiceNo)) = RTRIM(LTRIM(@invNo)) AND ISNULL(isPosted, 0) <> 1');
 
           // 4. Insert into tblAccountsReceivable via sp_insert_AccountsReceivable (fncAccountsReceivable parity)
           const arInsertReq = new sql.Request(transaction);
           arInsertReq.input('salesInvoiceNo', sql.VarChar(20), officialInvoiceNo);
-          arInsertReq.input('createUser', sql.VarChar(20), String(cashierId || 'UPS'));
+          arInsertReq.input('createUser', sql.VarChar(20), activeCashierId.slice(0, 20));
           await arInsertReq.execute('sp_insert_AccountsReceivable');
 
-          // 5. Update BalanceAmt and PaidAmt if split payment (fncUpdateBalAmt parity: BalanceAmt = creditAmount, PaidAmt = finalNetTotal - creditAmount)
+          // 5. If split payment includes non-CREDIT paymode(s), record Customer Receipt header/detail (frmPos1.vb:2552-2607)
+          const nonCreditLines = payList.filter(
+            (p) => String(p.payMode || '').trim().toUpperCase() !== 'CREDIT' && (Number(p.amount) || 0) > 0
+          );
+          if (nonCreditLines.length > 0) {
+            let runningPaid = 0;
+            let splitChangeLeft = Math.max(0, Number(finalBalance) || 0);
+            let receiptHeaderCreated = false;
+
+            for (const ncLine of nonCreditLines) {
+              const ncMode = String(ncLine.payMode || 'CASH').trim().toUpperCase();
+              let ncAmt = Number(ncLine.amount) || 0;
+              if (ncMode === 'CASH' && splitChangeLeft > 0) {
+                const deduct = Math.min(ncAmt, splitChangeLeft);
+                ncAmt = parseFloat((ncAmt - deduct).toFixed(2));
+                splitChangeLeft = parseFloat((splitChangeLeft - deduct).toFixed(2));
+              }
+              if (ncAmt <= 0) continue;
+
+              runningPaid = parseFloat((runningPaid + ncAmt).toFixed(2));
+              const runningBal = Math.max(0, parseFloat((finalNetTotal - runningPaid).toFixed(2)));
+
+              if (!receiptHeaderCreated) {
+                const rcptHdrReq = new sql.Request(transaction);
+                rcptHdrReq.input('receiptNo', sql.VarChar(20), officialInvoiceNo.slice(0, 20));
+                rcptHdrReq.input('receiptDate', sql.VarChar(20), sqlDateStr);
+                rcptHdrReq.input('voucherRef', sql.VarChar(20), officialInvoiceNo.slice(0, 20));
+                rcptHdrReq.input('customerCode', sql.VarChar(20), targetCustCode.slice(0, 20));
+                rcptHdrReq.input('customerName', sql.VarChar(50), custName.slice(0, 50));
+                rcptHdrReq.input('receiptType', sql.VarChar(20), ncMode.slice(0, 20));
+                rcptHdrReq.input('chequeNo', sql.VarChar(20), String(ncLine.slipNo || ncMode).trim().slice(0, 20));
+                rcptHdrReq.input('chequeDate', sql.VarChar(20), sqlDateStr);
+                rcptHdrReq.input('chequeAmt', sql.Decimal(18, 4), finalNetTotal);
+                rcptHdrReq.input('bankCode', sql.VarChar(20), 'BANK');
+                rcptHdrReq.input('bankName', sql.VarChar(50), 'BANK');
+                rcptHdrReq.input('chequeStatus', sql.VarChar(20), 'CLEARED');
+                rcptHdrReq.input('remarks', sql.VarChar(100), termCode.slice(0, 100));
+                rcptHdrReq.input('createUser', sql.VarChar(20), activeCashierId.slice(0, 20));
+                await rcptHdrReq.execute('sp_insert_AccountsReceiptHeader');
+                receiptHeaderCreated = true;
+              }
+
+              const rcptDtlReq = new sql.Request(transaction);
+              rcptDtlReq.input('receiptNo', sql.VarChar(20), officialInvoiceNo.slice(0, 20));
+              rcptDtlReq.input('tranNo', sql.VarChar(20), officialInvoiceNo.slice(0, 20));
+              rcptDtlReq.input('tranDate', sql.VarChar(20), sqlDateStr);
+              rcptDtlReq.input('trantype', sql.VarChar(20), 'ARIN');
+              rcptDtlReq.input('referenceNo', sql.VarChar(20), '');
+              rcptDtlReq.input('payMode', sql.VarChar(1), ncMode.slice(0, 1));
+              rcptDtlReq.input('tranAmt', sql.Decimal(18, 4), finalNetTotal);
+              rcptDtlReq.input('paidUp', sql.Decimal(18, 4), ncAmt);
+              rcptDtlReq.input('balanceAmt', sql.Decimal(18, 4), runningBal);
+              rcptDtlReq.input('createUser', sql.VarChar(20), activeCashierId.slice(0, 20));
+              await rcptDtlReq.execute('sp_insert_tblAccountsReceiptDetail');
+            }
+          }
+
+          // 6. Update BalanceAmt and PaidAmt on tblAccountsReceivable (fncUpdateBalAmt parity: BalanceAmt = creditAmount, PaidAmt = finalNetTotal - creditAmount)
           const nonCreditPaid = Math.max(0, parseFloat((finalNetTotal - creditAmount).toFixed(2)));
           const updateBalReq = new sql.Request(transaction);
           updateBalReq.input('invNo', sql.VarChar(20), officialInvoiceNo);
@@ -1447,6 +1724,59 @@ router.post('/checkout', async (req, res) => {
         } catch (arErr) {
           console.error('❌ [A/R POSTING ERROR]:', arErr.message);
           throw new Error('Failed to record Credit Sale into Accounts Receivable: ' + arErr.message);
+        }
+      }
+
+      // 4c. Member Savings & Points Save (frmPos1.vb fncSaveMemberSavings parity - non-ERP SPs)
+      if (cleanMemberCode) {
+        try {
+          const memCfgRes = await new sql.Request(transaction).query(`
+            SELECT
+              (SELECT TOP 1 RTRIM(LTRIM(ISNULL(Value, ''))) FROM tblMaParamMaster WHERE UPPER(RTRIM(LTRIM(ParamCode))) IN ('ALLOWMEMBERPRICE', 'ALLOW MEMBER PRICE')) AS AllowMemberPrice,
+              (SELECT TOP 1 ISNULL(MinBillvalue, 0) FROM tblMaCompany WHERE CompanyCode = '1') AS MinBillvalue
+          `);
+          const allowMemVal = String(memCfgRes.recordset?.[0]?.AllowMemberPrice || '').toUpperCase();
+          const allowMemberPrice = ['1', 'TRUE', 'Y', 'YES'].includes(allowMemVal);
+          const minBillValue = Number(memCfgRes.recordset?.[0]?.MinBillvalue || 0);
+
+          if (allowMemberPrice && (finalNetTotal + finalBillDiscount) >= minBillValue) {
+            const msReq = new sql.Request(transaction);
+            msReq.input('InvoiceNo', sql.VarChar(20), officialInvoiceNo.slice(0, 20));
+            msReq.input('InvoiceDate', sql.DateTime, new Date());
+            msReq.input('InvoiceAmount', sql.Decimal(18, 2), finalNetTotal);
+            msReq.input('MemberCode', sql.VarChar(20), cleanMemberCode.slice(0, 20));
+            msReq.input('MemberSavings', sql.Decimal(18, 2), totalMemberDiscount);
+            msReq.input('PrevSavings', sql.Decimal(18, 2), Number(prevMemberSavings) || 0);
+            msReq.input('LocationCode', sql.VarChar(20), resolvedLocationCode.slice(0, 20));
+            msReq.input('UserId', sql.VarChar(20), activeCashierId.slice(0, 20));
+            await msReq.execute('sp_MemberSavingsSave');
+          }
+
+          if (isMemberRedemption) {
+            const vchCntRes = await new sql.Request(transaction)
+              .input('invNo', sql.VarChar(20), officialInvoiceNo.slice(0, 20))
+              .query('SELECT COUNT(*) AS cnt FROM tblVoucherDetailCur WHERE RTRIM(LTRIM(InvoiceNo)) = RTRIM(LTRIM(@invNo))');
+            if (Number(vchCntRes.recordset?.[0]?.cnt || 0) > 0) {
+              const mrReq = new sql.Request(transaction);
+              mrReq.input('MemberCode', sql.Char(20), cleanMemberCode.slice(0, 20));
+              mrReq.input('InvoiceNo', sql.Char(20), officialInvoiceNo.slice(0, 20));
+              mrReq.input('InvoiceDate', sql.DateTime, new Date());
+              mrReq.input('PointBefore', sql.Decimal(18, 2), Number(memberPoints) || 0);
+              mrReq.input('VoucherAmount', sql.Money, 0);
+              mrReq.input('UserID', sql.Char(10), activeCashierId.slice(0, 10));
+              await mrReq.execute('Sp_MemberRedemptionPoint');
+            }
+          }
+
+          const ptLogReq = new sql.Request(transaction);
+          ptLogReq.input('InvoiceNo', sql.VarChar(30), officialInvoiceNo.slice(0, 30));
+          ptLogReq.input('BillCancelNo', sql.VarChar(10), '');
+          ptLogReq.input('MemberCode', sql.VarChar(30), cleanMemberCode.slice(0, 30));
+          ptLogReq.input('UserID', sql.VarChar(20), activeCashierId.slice(0, 20));
+          await ptLogReq.execute('sp_SaveMemberPointsByInvoice');
+        } catch (memErr) {
+          console.error('❌ [MEMBER SAVINGS/POINTS ERROR]:', memErr.message);
+          throw new Error('Failed to save member points/savings: ' + memErr.message);
         }
       }
 
@@ -1469,6 +1799,9 @@ router.post('/checkout', async (req, res) => {
       });
     } catch (txErr) {
       await transaction.rollback();
+      if (txErr.statusCode === 400) {
+        return res.status(400).json({ success: false, code: txErr.code || 'VALIDATION_ERROR', message: txErr.message });
+      }
       throw txErr;
     }
   } catch (err) {

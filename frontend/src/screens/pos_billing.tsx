@@ -2090,7 +2090,8 @@ export default function PosBillingScreen({
         setIsDeleting(true);
         try {
           const activeTerm = (terminalCode || "").trim();
-          const activeCashier = (cashierName || "UPS").trim();
+          // JAVITH 02-12-2026,SuMu: Kept active cashier session value; removed hardcoded "UPS" fallback for multi-shop safety.
+          const activeCashier = (cashierName || "").trim();
 
           const res = await fetch(`${API_URL}/api/cart/temp-sales/item`, {
             method: "DELETE",
@@ -3643,11 +3644,18 @@ export default function PosBillingScreen({
           ),
           billDiscount: billDiscountAmount || 0,
           billDiscPerc: billDiscountPerc || 0,
+          discountRemarks: billDiscountRemarks || "",
           tax: taxAmount || 0,
           roundOff: roundOff || 0,
           balance: changeDue,
           customerCode: activeMember?.memberCode || (currentCustomer ? currentCustomer.CustomerCode : "CASH"),
           customerName: activeMember?.memberName || (currentCustomer ? currentCustomer.CustomerName : "CASH"),
+          memberCode: activeMember?.memberCode || "",
+          memberPoints: Number(activeMember?.availableRewardPoints || 0),
+          memberDiscount: cartSnapshot.reduce(
+            (acc, c) => acc + (Number((c as any).memDisc || (c as any).memberDiscount) || 0),
+            0,
+          ),
           salesType: primaryPayMode,
           gstType: billingConfig.gstType || "Z",
         }),
@@ -3744,11 +3752,18 @@ export default function PosBillingScreen({
           ),
           billDiscount: billDiscountAmount || 0,
           billDiscPerc: billDiscountPerc || 0,
+          discountRemarks: billDiscountRemarks || "",
           tax: taxAmount || 0,
           roundOff: roundOff || 0,
           balance: finalBal,
           customerCode: activeMember?.memberCode || (currentCustomer ? currentCustomer.CustomerCode : "CASH"),
           customerName: activeMember?.memberName || (currentCustomer ? currentCustomer.CustomerName : "CASH"),
+          memberCode: activeMember?.memberCode || "",
+          memberPoints: Number(activeMember?.availableRewardPoints || 0),
+          memberDiscount: cartSnapshot.reduce(
+            (acc, c) => acc + (Number((c as any).memDisc || (c as any).memberDiscount) || 0),
+            0,
+          ),
           salesType: finalPayMode,
           gstType: billingConfig.gstType || "Z",
         }),
@@ -6517,6 +6532,11 @@ export default function PosBillingScreen({
         availablePayModes={payModes}
         defaultPayMode={selectedPayMode || "CASH"}
         customerCode={currentCustomer ? currentCustomer.CustomerCode : "CASH"}
+        availableCredit={
+          currentCustomer
+            ? Number(currentCustomer.availableCredit ?? currentCustomer.CreditLimit ?? 0)
+            : undefined
+        }
         onRequestCustomerSelect={() => setShowCustomerSelectModal(true)}
         onCompleteSale={handleCompleteSaleWithSplit}
       />
