@@ -202,9 +202,9 @@ router.post('/temp-sales/add', async (req, res) => {
       }
     }
 
-    // 2. Check if matching row exists (exact code, desc, price, sign, non-scale)
+    // 2. Check if matching row exists (exact code, desc, price, sign, non-scale, non-KG)
     let existing = { recordset: [] };
-    if (itemTypeFlag !== '1') {
+    if (itemTypeFlag !== '1' && String(effectiveUom).trim().toUpperCase() !== 'KG') {
       const checkReq = pool.request();
       checkReq.input('term', sql.VarChar(20), termCode);
       checkReq.input('code', sql.VarChar(50), invCode);

@@ -779,9 +779,9 @@ router.post('/direct-sku', async (req, res) => {
     const gstPerc = resolveItemGstPrec(item, billingConfig);
 
     // Exact frmPos1 subAddtoGrid merge criteria (L4951-4952, L5365):
-    // Merge only when NOT weighing scale (ItemType <> '1'), same code, same desc, same price, and same sign
+    // Merge only when NOT weighing scale (ItemType <> '1' and UOM <> 'KG'), same code, same desc, same price, and same sign
     let existing = { recordset: [] };
-    if (effectiveItemType !== '1') {
+    if (effectiveItemType !== '1' && String(item.UOM || '').trim().toUpperCase() !== 'KG') {
       const checkReq = pool.request();
       checkReq.input('term', sql.VarChar(20), termCode);
       checkReq.input('code', sql.VarChar(50), invCode);

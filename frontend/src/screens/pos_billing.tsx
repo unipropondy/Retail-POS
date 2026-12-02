@@ -327,12 +327,17 @@ export default function PosBillingScreen({
           const missingOptimistic = prev.filter(
             (p) => !serverCodes.has(p.code),
           );
-          const merged = serverItems.map((c: CartItem) => {
-            const existing = prev.find(
-              (p) => (c.id && p.id === c.id) || p.code === c.code,
-            );
+          const merged = serverItems.map((c: CartItem, idx: number) => {
+            const byId = c.id ? prev.find((p) => p.id === c.id) : undefined;
+            const sameCodeServerPos = serverItems
+              .slice(0, idx + 1)
+              .filter((si) => si.code === c.code).length - 1;
+            const sameCodePrev = prev.filter((p) => p.code === c.code);
+            const existing = byId || sameCodePrev[sameCodeServerPos];
+            const serverRoundedToTwo = parseFloat(Number(c.qty).toFixed(2)) === Number(c.qty);
             const preserveLocalFractionalQty =
               existing &&
+              serverRoundedToTwo &&
               !Number.isInteger(existing.qty) &&
               Math.abs(existing.qty - c.qty) < 0.01 &&
               existing.qty !== c.qty;
@@ -692,6 +697,10 @@ export default function PosBillingScreen({
   const fastQtyInputRef = useRef<any>(null);
   const fastQtyRef = useRef<string>(fastQty);
   fastQtyRef.current = fastQty;
+  const fastQtyDirtyRef = useRef<boolean>(false);
+  const suppressNextQtyBlurRef = useRef<boolean>(false);
+  const pendingItemAddRef = useRef<any>(null);
+  pendingItemAddRef.current = pendingItemAdd;
   const lastCommittedQtyRef = useRef<{ value: string; time: number }>({
     value: "",
     time: 0,
@@ -1080,16 +1089,18 @@ export default function PosBillingScreen({
     }
 
     const isNegativeMode = isExchangeMode || isRefundMode;
+    const wasManualFastQty = isManualFastQtyEnteredRef.current;
     const rawQtyToAdd =
       explicitQty !== undefined
         ? explicitQty
-        : isManualFastQtyEnteredRef.current
+        : wasManualFastQty
           ? parseFloat(fastQty) || 1
           : isNegativeMode
             ? -1
             : 1;
     const qtyToAdd = isNegativeMode ? -Math.abs(rawQtyToAdd) : rawQtyToAdd;
     isManualFastQtyEnteredRef.current = false;
+    fastQtyDirtyRef.current = false;
     const discToAdd = isNegativeMode ? 0 : parseFloat(fastDisc) || 0;
     let finalPrice =
       explicitPrice !== undefined ? explicitPrice : item.SellingPrice;
@@ -1106,44 +1117,37 @@ export default function PosBillingScreen({
     // 2. If weight is placed (> 0 KG), automatically take the live scale weight.
     // 3. If scale is 0 or offline, stage item on top bar and focus Qty field.
     // -------------------------------------------------------------------------
-    if (isScaleItem && explicitQty === undefined && !isManualFastQtyEnteredRef.current) {
+    if (isScaleItem && explicitQty === undefined && !wasManualFastQty) {
+      let scaleWeightOk = false;
       try {
         const scaleRes = await fetch(`${API_URL}/api/scale/read`);
         const scaleData = await scaleRes.json();
         if (scaleRes.ok && scaleData.success && Number(scaleData.weight) > 0) {
           const measuredWeight = Number(scaleData.weight);
-          effectiveQtyToAdd = isNegativeMode ? -Math.abs(measuredWeight) : measuredWeight;
+          effectiveQtyToAdd = isNegativeMode
+            ? -Math.abs(measuredWeight)
+            : measuredWeight;
           setIsScaleLockedQty(true);
-        } else {
-          // Scale returned 0.00 or disconnected: prompt / focus Qty field for manual weight input
-          setIsScaleLockedQty(false);
-          setSkuCode(item.InventoryCode);
-          setSkuDesc(finalDesc);
-          setFastPrice(Number(finalPrice).toFixed(2));
-          setFastQty("");
-          setActiveItem({
-            name: finalDesc,
-            qty: 0,
-            price: finalPrice,
-            stock: initialStock,
-          });
-          setPendingItemAdd({
-            touchItem: item,
-            price: finalPrice,
-            desc: finalDesc,
-            salesman: finalSalesman,
-          });
-          setTimeout(() => {
-            fastQtyInputRef.current?.focus();
-          }, 60);
-          return;
+          scaleWeightOk = true;
         }
-      } catch (scaleErr) {
-        // If scale endpoint is unreachable, fallback to manual weight entry
+      } catch {
+        scaleWeightOk = false;
+      }
+
+      if (!scaleWeightOk) {
+        // Scale returned 0.00, disconnected, or unreachable: prompt / focus Qty field for manual weight input
+        const staged = {
+          touchItem: item,
+          price: finalPrice,
+          desc: finalDesc,
+          salesman: finalSalesman,
+        };
         setIsScaleLockedQty(false);
         setSkuCode(item.InventoryCode);
         setSkuDesc(finalDesc);
         setFastPrice(Number(finalPrice).toFixed(2));
+        fastQtyDirtyRef.current = false;
+        suppressNextQtyBlurRef.current = false;
         setFastQty("");
         setActiveItem({
           name: finalDesc,
@@ -1151,12 +1155,8 @@ export default function PosBillingScreen({
           price: finalPrice,
           stock: initialStock,
         });
-        setPendingItemAdd({
-          touchItem: item,
-          price: finalPrice,
-          desc: finalDesc,
-          salesman: finalSalesman,
-        });
+        pendingItemAddRef.current = staged;
+        setPendingItemAdd(staged);
         setTimeout(() => {
           fastQtyInputRef.current?.focus();
         }, 60);
@@ -1404,7 +1404,10 @@ export default function PosBillingScreen({
     setIsExchangeMode(false);
     setIsRefundMode(false);
     setPendingZeroPriceItem(null);
-    setFastQty(isScaleItem ? String(effectiveQtyToAdd) : "1");
+    setIsScaleLockedQty(false);
+    fastQtyDirtyRef.current = false;
+    isManualFastQtyEnteredRef.current = false;
+    setFastQty(isNegativeMode ? "-1" : "1");
     setFastPrice("0.00");
     setFastDisc("0.00");
     setFastDiscPerc("0");
@@ -1623,27 +1626,52 @@ export default function PosBillingScreen({
 
   // Updates quantity for the currently selected item in the cart if cart has items,
   // or sets the pre-entry quantity for the next scanned/tapped item.
-  const handleFastQtyCommit = (newQtyStr: string) => {
+  const handleFastQtyCommit = (
+    newQtyStr: string,
+    source: "submit" | "blur" = "submit",
+  ) => {
     const now = Date.now();
     const trimmed = String(newQtyStr || "").trim();
+
+    if (source === "blur") {
+      if (suppressNextQtyBlurRef.current) {
+        suppressNextQtyBlurRef.current = false;
+        return;
+      }
+      if (!fastQtyDirtyRef.current && !pendingItemAddRef.current) {
+        return;
+      }
+    }
+
     if (
       now - lastCommittedQtyRef.current.time < 250 &&
-      lastCommittedQtyRef.current.value === trimmed
+      (lastCommittedQtyRef.current.value === trimmed ||
+        suppressNextQtyBlurRef.current)
     ) {
       return;
     }
-    lastCommittedQtyRef.current = { value: trimmed, time: now };
-    isManualFastQtyEnteredRef.current = true;
+
     const parsed = parseFloat(String(newQtyStr || "").replace(/,/g, "."));
     if (isNaN(parsed) || parsed <= 0) {
-      setFastQty("1");
+      fastQtyDirtyRef.current = false;
       isManualFastQtyEnteredRef.current = false;
+      setFastQty("1");
       return;
     }
 
-    // If there is a pending item waiting in Manual Mode (F12 Manual), commit it now with the entered quantity
-    if (pendingItemAdd) {
-      const p = pendingItemAdd;
+    lastCommittedQtyRef.current = { value: trimmed, time: now };
+
+    if (source === "submit") {
+      suppressNextQtyBlurRef.current = true;
+      setTimeout(() => {
+        suppressNextQtyBlurRef.current = false;
+      }, 300);
+    }
+
+    // If there is a pending item waiting (Scale / Manual Mode), commit it now with the entered quantity
+    const stagedPending = pendingItemAddRef.current || pendingItemAdd;
+    if (stagedPending) {
+      const p = stagedPending;
       const uomNorm = normalizeQtyByUom(parsed, p.touchItem?.UOM || "PCS");
       if (uomNorm.decimalRejected) {
         showAlert(
@@ -1651,17 +1679,29 @@ export default function PosBillingScreen({
           "Decimal Quantity Not Allowed For This Item.",
           "warning",
         );
-        setFastQty("1");
+        fastQtyDirtyRef.current = false;
         isManualFastQtyEnteredRef.current = false;
+        setFastQty("1");
         return;
       }
+      pendingItemAddRef.current = null;
       setPendingItemAdd(null);
+      fastQtyDirtyRef.current = false;
+      isManualFastQtyEnteredRef.current = false;
       handleAddItem(p.touchItem, uomNorm.qty, p.price, p.desc, p.salesman);
       setSkuCode("");
       setSkuDesc("");
       setFastQty("1");
       setFastPrice("0.00");
       skuInputRef.current?.focus();
+      return;
+    }
+
+    // If no cart items exist yet, keep as pre-entry qty for the next tapped/scanned item
+    if (cart.length === 0) {
+      isManualFastQtyEnteredRef.current = true;
+      fastQtyDirtyRef.current = false;
+      setFastQty(String(parsed));
       return;
     }
 
@@ -1678,11 +1718,15 @@ export default function PosBillingScreen({
             "Decimal Quantity Not Allowed For This Item.",
             "warning",
           );
-          setFastQty(formatQtyDisplay(targetItem.qty, targetItem.uom));
+          fastQtyDirtyRef.current = false;
+          isManualFastQtyEnteredRef.current = false;
+          setFastQty("1");
           return;
         }
         const finalQty = uomNorm.qty;
-        setFastQty(String(finalQty));
+        fastQtyDirtyRef.current = false;
+        isManualFastQtyEnteredRef.current = false;
+        setFastQty("1");
 
         setCart((prev) =>
           prev.map((c, i) => {
@@ -4325,7 +4369,10 @@ export default function PosBillingScreen({
           }
         } else if (isFastQtyFocused) {
           e.preventDefault();
-          keyboardActionsRef.current.handleFastQtyCommit(fastQtyRef.current);
+          keyboardActionsRef.current.handleFastQtyCommit(
+            fastQtyRef.current,
+            "submit",
+          );
           skuInputRef.current?.focus();
         } else if (isFastPriceFocused || pendingZeroPriceItemRef.current) {
           e.preventDefault();
@@ -4619,6 +4666,7 @@ export default function PosBillingScreen({
                 : /^-?\d*$/;
               if (normalizedTxt !== "" && !pattern.test(normalizedTxt)) return;
               isManualFastQtyEnteredRef.current = true;
+              fastQtyDirtyRef.current = true;
               setFastQty(normalizedTxt);
             }}
             onKeyPress={(e: any) => {
@@ -4630,13 +4678,16 @@ export default function PosBillingScreen({
                   e.key === "Enter")
               ) {
                 if (typeof e.preventDefault === "function") e.preventDefault();
-                handleFastQtyCommit(fastQtyRef.current);
+                if (typeof e.stopPropagation === "function") e.stopPropagation();
+                handleFastQtyCommit(fastQtyRef.current, "submit");
                 skuInputRef.current?.focus();
               }
             }}
-            onEndEditing={(e) => handleFastQtyCommit(e.nativeEvent.text)}
+            onEndEditing={(e) =>
+              handleFastQtyCommit(e.nativeEvent.text, "blur")
+            }
             onSubmitEditing={(e) => {
-              handleFastQtyCommit(e.nativeEvent.text);
+              handleFastQtyCommit(e.nativeEvent.text, "submit");
               skuInputRef.current?.focus();
             }}
             keyboardType="numeric"
@@ -4680,6 +4731,7 @@ export default function PosBillingScreen({
                   e.key === "Enter")
               ) {
                 if (typeof e.preventDefault === "function") e.preventDefault();
+                if (typeof e.stopPropagation === "function") e.stopPropagation();
                 handleFastPriceCommit(fastPriceRef.current);
               }
             }}
@@ -4713,6 +4765,7 @@ export default function PosBillingScreen({
                   e.key === "Enter")
               ) {
                 if (typeof e.preventDefault === "function") e.preventDefault();
+                if (typeof e.stopPropagation === "function") e.stopPropagation();
                 handleFastDiscAmountCommit(fastDiscRef.current);
                 skuInputRef.current?.focus();
               }
