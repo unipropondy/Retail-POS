@@ -17,6 +17,7 @@ import {
   Modal,
   View,
   Text,
+  TextInput,
   TouchableOpacity,
   ScrollView,
   StyleSheet,
@@ -66,12 +67,15 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
   const [activeInputString, setActiveInputString] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [activeField, setActiveField] = useState<'amount' | 'slip'>('amount');
   const replaceOnNextKeyRef = useRef<boolean>(true);
+  const slipInputRefs = useRef<Record<number, any>>({});
 
   // Initialize paymodes strictly from live database state (tblInvPaymode)
   useEffect(() => {
     if (visible) {
       setValidationError(null);
+      setActiveField('amount');
       const modes = availablePayModes || [];
       const defaultIdxFound = modes.findIndex(
         pm => (pm.PayMode || '').trim().toUpperCase() === (defaultPayMode || '').trim().toUpperCase()
@@ -108,14 +112,21 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
   }, 0);
   const maxAllowedForSelected = isCashSelected ? 999999 : Math.max(0, parseFloat((grandTotal - otherLinesTotal).toFixed(2)));
 
-  // When cashier taps on a paymode row (exact VB.NET frmPayment.vb CValueExists behavior)
+  // When cashier taps on a paymode row or its Slip / Ref input (exact VB.NET frmPayment.vb CValueExists behavior)
   // - Any other row that was only auto-filled (userEdited === false) resets to 0.00
   // - Any row the cashier explicitly typed/picked (userEdited === true) keeps its amount (split pay)
   // - The tapped row auto-fills the remaining balance if not yet manually edited
-  const handleSelectPaymodeRow = (idx: number) => {
+  const handleSelectPaymodeRow = (idx: number, targetField: 'amount' | 'slip' = 'amount') => {
     setValidationError(null);
-    setSelectedPayModeIdx(idx);
     const targetMode = payLines[idx]?.payMode?.toUpperCase() || '';
+    const isTargetCash = targetMode === 'CASH';
+    setActiveField(targetField === 'slip' && !isTargetCash ? 'slip' : 'amount');
+
+    if (selectedPayModeIdx === idx && targetField === 'slip') {
+      return;
+    }
+
+    setSelectedPayModeIdx(idx);
 
     // Credit Sale check: If CREDIT mode is selected and customer is CASH or unselected, prompt customer selection
     if (targetMode === 'CREDIT' && (!customerCode || customerCode.toUpperCase() === 'CASH')) {
@@ -157,9 +168,37 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
     replaceOnNextKeyRef.current = true;
   };
 
-  // Handle Numeric Keypad
+  // Handle Numeric Keypad (writes into Slip / Ref if Ref # is active, otherwise Amount)
   const handleKeypadPress = (val: string) => {
     setValidationError(null);
+
+    if (activeField === 'slip' && !isCashSelected) {
+      const currentSlip = String(payLines[selectedPayModeIdx]?.slipNo || '');
+      let nextSlip = currentSlip;
+
+      if (val === 'CLR') {
+        nextSlip = '';
+      } else if (val === 'DEL') {
+        nextSlip = currentSlip.slice(0, -1);
+      } else if (val === '+' || val === '-') {
+        return;
+      } else {
+        nextSlip = (currentSlip + val).slice(0, 10);
+      }
+
+      setPayLines(prev => {
+        const updated = [...prev];
+        if (updated[selectedPayModeIdx]) {
+          updated[selectedPayModeIdx] = {
+            ...updated[selectedPayModeIdx],
+            slipNo: nextSlip,
+          };
+        }
+        return updated;
+      });
+      return;
+    }
+
     const isFreshReplace = replaceOnNextKeyRef.current;
     let nextStr = activeInputString;
 
@@ -303,6 +342,9 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
     if (!visible) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      const activeTag = (document.activeElement?.tagName || '').toLowerCase();
+      const isTypingInInput = activeTag === 'input' || activeTag === 'textarea';
+
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
@@ -315,6 +357,8 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
         e.preventDefault();
         e.stopPropagation();
         modalKeyActionsRef.current.handleSave(false);
+      } else if (isTypingInInput) {
+        return;
       } else if (/^[0-9]$/.test(e.key)) {
         e.preventDefault();
         e.stopPropagation();
@@ -367,9 +411,9 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
             {/* Left Column: Paymode Breakdown Table */}
             <View style={styles.leftCol}>
               <View style={styles.tableHeaderRow}>
-                <Text style={[styles.colHeader, { flex: 1.8 }]}>Paymode</Text>
-                <Text style={[styles.colHeader, { flex: 1.2, textAlign: 'right' }]}>Amount ($)</Text>
-                <Text style={[styles.colHeader, { flex: 1.0, textAlign: 'right' }]}>Slip / Ref</Text>
+                <Text style={[styles.colHeader, { flex: 1.6 }]}>Paymode</Text>
+                <Text style={[styles.colHeader, { flex: 1.15, textAlign: 'right' }]}>Amount ($)</Text>
+                <Text style={[styles.colHeader, { width: 78, textAlign: 'center' }]}>Slip / Ref</Text>
               </View>
 
               <ScrollView style={styles.tableScrollView} showsVerticalScrollIndicator={true}>
@@ -378,65 +422,103 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
                   const isCash = line.payMode.toUpperCase() === 'CASH';
 
                   return (
-                    <TouchableOpacity
+                    <View
                       key={line.payMode || idx}
                       style={[
                         styles.tableDataRow,
                         isSelected && styles.tableDataRowSelected,
                       ]}
-                      onPress={() => handleSelectPaymodeRow(idx)}
-                      activeOpacity={0.8}
                     >
-                      {/* Paymode Name & Icon */}
-                      <View style={{ flex: 1.8, flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-                        <MaterialCommunityIcons
-                          name={
-                            isCash
-                              ? 'cash'
-                              : line.payMode.includes('NETS')
-                              ? 'credit-card-outline'
-                              : line.payMode.includes('PAYNOW') || line.payMode.includes('QR')
-                              ? 'qrcode-scan'
-                              : 'credit-card'
-                          }
-                          size={22}
-                          color={isSelected ? '#7A0C2E' : '#475569'}
-                        />
-                        <View>
+                      {/* Paymode Name & Tendered Amount */}
+                      <TouchableOpacity
+                        style={{ flex: 2.75, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 8 }}
+                        onPress={() => handleSelectPaymodeRow(idx, 'amount')}
+                        activeOpacity={0.8}
+                      >
+                        <View style={{ flex: 1.6, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                          <MaterialCommunityIcons
+                            name={
+                              isCash
+                                ? 'cash'
+                                : line.payMode.includes('NETS')
+                                ? 'credit-card-outline'
+                                : line.payMode.includes('PAYNOW') || line.payMode.includes('QR')
+                                ? 'qrcode-scan'
+                                : 'credit-card'
+                            }
+                            size={22}
+                            color={isSelected ? '#7A0C2E' : '#475569'}
+                          />
+                          <View style={{ flex: 1, minWidth: 0 }}>
+                            <Text
+                              style={[
+                                styles.payModeText,
+                                isSelected && { color: '#7A0C2E', fontWeight: '800' },
+                              ]}
+                              numberOfLines={1}
+                            >
+                              {line.payMode}
+                            </Text>
+                            {!isCash && (
+                              <Text style={styles.payModeHint}>Exact tender only</Text>
+                            )}
+                          </View>
+                        </View>
+
+                        <View style={{ flex: 1.15, minWidth: 72, alignItems: 'flex-end' }}>
                           <Text
                             style={[
-                              styles.payModeText,
-                              isSelected && { color: '#7A0C2E', fontWeight: '800' },
+                              styles.amountText,
+                              isSelected && styles.amountTextSelected,
+                              line.amount > 0 && { color: '#15803D' },
                             ]}
                           >
-                            {line.payMode}
+                            ${Number(line.amount || 0).toFixed(2)}
                           </Text>
-                          {!isCash && (
-                            <Text style={styles.payModeHint}>Exact tender only</Text>
-                          )}
                         </View>
-                      </View>
+                      </TouchableOpacity>
 
-                      {/* Tendered Amount */}
-                      <View style={{ flex: 1.2, alignItems: 'flex-end' }}>
-                        <Text
-                          style={[
-                            styles.amountText,
-                            isSelected && styles.amountTextSelected,
-                            line.amount > 0 && { color: '#15803D' },
-                          ]}
-                        >
-                          ${Number(line.amount || 0).toFixed(2)}
-                        </Text>
+                      {/* Slip / Ref (VB.NET CSlipNo: ReadOnly for CASH, editable up to 10 chars for non-cash) */}
+                      <View style={{ width: 78, alignItems: 'center', justifyContent: 'center' }}>
+                        {isCash ? (
+                          <TouchableOpacity
+                            style={{ width: '100%', alignItems: 'center', paddingVertical: 6 }}
+                            onPress={() => handleSelectPaymodeRow(idx, 'amount')}
+                            activeOpacity={0.8}
+                          >
+                            <Text style={styles.slipText}>—</Text>
+                          </TouchableOpacity>
+                        ) : (
+                          <TextInput
+                            ref={(el) => {
+                              slipInputRefs.current[idx] = el;
+                            }}
+                            style={[
+                              styles.slipInput,
+                              isSelected && styles.slipInputSelected,
+                              isSelected && activeField === 'slip' && styles.slipInputActive,
+                            ]}
+                            value={line.slipNo || ''}
+                            placeholder="Ref #"
+                            placeholderTextColor="#94A3B8"
+                            maxLength={10}
+                            onFocus={() => handleSelectPaymodeRow(idx, 'slip')}
+                            onPressIn={() => handleSelectPaymodeRow(idx, 'slip')}
+                            onChangeText={(txt) => {
+                              setPayLines(prev => {
+                                const updated = [...prev];
+                                if (updated[idx]) {
+                                  updated[idx] = { ...updated[idx], slipNo: txt };
+                                }
+                                return updated;
+                              });
+                            }}
+                            selectTextOnFocus
+                            autoCapitalize="characters"
+                          />
+                        )}
                       </View>
-
-                      {/* Slip / Ref */}
-                      <View style={{ flex: 1.0, alignItems: 'flex-end' }}>
-                        <Text style={styles.slipText}>
-                          {line.slipNo || (isCash ? '—' : 'Auto')}
-                        </Text>
-                      </View>
-                    </TouchableOpacity>
+                    </View>
                   );
                 })}
               </ScrollView>
@@ -495,6 +577,8 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
                   <Text style={[styles.modeIndicatorText, !isCashSelected && { color: "#7A0C2E" }]}>
                     {isCashSelected
                       ? "Tendering in CASH: Change due allowed, quick cash presets enabled."
+                      : activeField === 'slip'
+                      ? `Entering Slip / Ref No for ${currentSelectedMode} (use keypad or keyboard, max 10 chars). Tap amount to edit $.`
                       : `Tendering in ${currentSelectedMode}: Exact amount capped to $${maxAllowedForSelected.toFixed(2)} (No change due on electronic cards).`}
                   </Text>
                 </View>
@@ -719,6 +803,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderColor: '#CBD5E1',
     paddingHorizontal: 14,
+    gap: 8,
     alignItems: 'center',
   },
   colHeader: {
@@ -735,6 +820,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     height: 52,
     paddingHorizontal: 14,
+    gap: 8,
     alignItems: 'center',
     borderBottomWidth: 1,
     borderColor: '#F1F5F9',
@@ -766,6 +852,30 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: '#64748B',
     fontWeight: '600',
+  },
+  slipInput: {
+    width: 74,
+    minWidth: 0,
+    height: 30,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 6,
+    paddingHorizontal: 6,
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: '#1E293B',
+    textAlign: 'center',
+    outlineStyle: 'none' as any,
+  },
+  slipInputSelected: {
+    backgroundColor: '#FFFFFF',
+    borderColor: '#7A0C2E',
+  },
+  slipInputActive: {
+    borderWidth: 2,
+    borderColor: '#7A0C2E',
+    backgroundColor: '#FFF1F2',
   },
 
   // Right Column
