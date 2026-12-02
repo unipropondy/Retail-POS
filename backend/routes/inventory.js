@@ -102,25 +102,24 @@ router.get('/touch-items', async (req, res) => {
         RTRIM(LTRIM(ISNULL(inv.UOM, 'PCS'))) AS UOM,
         ISNULL(inv.AllowZeroPrice, 0) AS AllowZeroPrice,
         ISNULL(inv.IsFixedPrice, 0) AS IsFixedPrice,
-        ISNULL(stk.QtyOnHand, 0) AS Stock,
+        ISNULL((
+          SELECT SUM(s.QtyOnHand)
+          FROM tblInventoryStock s WITH (NOLOCK)
+          WHERE s.InventoryCode = inv.InventoryCode
+            AND s.LocationCode = @loc
+        ), 0) AS Stock,
         1 AS hasImage
-      FROM tblInventoryTSList ts
-      INNER JOIN tblInventory inv ON RTRIM(LTRIM(ts.InventoryCode)) = RTRIM(LTRIM(inv.InventoryCode))
-      LEFT JOIN (
-        SELECT RTRIM(LTRIM(InventoryCode)) AS InventoryCode, SUM(QtyOnHand) AS QtyOnHand
-        FROM tblInventoryStock
-        WHERE UPPER(RTRIM(LTRIM(LocationCode))) = @loc
-        GROUP BY RTRIM(LTRIM(InventoryCode))
-      ) stk ON RTRIM(LTRIM(inv.InventoryCode)) = stk.InventoryCode
+      FROM tblInventoryTSList ts WITH (NOLOCK)
+      INNER JOIN tblInventory inv WITH (NOLOCK) ON ts.InventoryCode = inv.InventoryCode
       WHERE ts.IsActive = 1
     `;
 
     const request = pool.request();
-    request.input('loc', sql.VarChar, loc.toUpperCase());
+    request.input('loc', sql.VarChar(20), loc.toUpperCase());
 
     if (groupCode) {
-      query += ` AND UPPER(RTRIM(LTRIM(ts.GroupCode))) = @groupCode`;
-      request.input('groupCode', sql.VarChar, String(groupCode).trim().toUpperCase());
+      query += ` AND ts.GroupCode = @groupCode`;
+      request.input('groupCode', sql.VarChar(50), String(groupCode).trim());
     }
 
     query += ` ORDER BY ts.GroupCode, ts.SortOrder, inv.Description`;
@@ -202,8 +201,8 @@ router.get('/image/:inventoryCode', async (req, res) => {
     request.input('code', sql.VarChar(50), code);
 
     const result = await request.query(`
-      SELECT Image FROM tblInventory
-      WHERE RTRIM(LTRIM(InventoryCode)) = @code
+      SELECT TOP 1 Image FROM tblInventory WITH (NOLOCK)
+      WHERE InventoryCode = @code
     `);
 
     if (!result.recordset.length) {

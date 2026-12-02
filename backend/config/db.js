@@ -54,38 +54,57 @@ const dbConfig = {
   requestTimeout: 25000,
 };
 
-// Variable holding the active pool promise
-let poolPromise = null;
+// Variable holding the active pool and in-flight connection promise
+let activePool = null;
+let connectingPromise = null;
 
 // Track if database is currently reachable
 let isConnected = false;
 
-// Function to establish or retrieve the active database pool
+// Function to establish or retrieve the active database pool (single-flight safe)
 async function getPool() {
-  if (poolPromise) {
-    return poolPromise;
+  if (activePool && activePool.connected) {
+    return activePool;
   }
 
-  try {
-    // Create new connection pool to MS SQL Server
-    poolPromise = await sql.connect(dbConfig);
-    isConnected = true;
-    console.log(
-      `✅ [DB] Successfully connected to MS SQL Server (${process.env.DB_SERVER}:${process.env.DB_PORT})`,
-    );
-    return poolPromise;
-  } catch (error) {
-    isConnected = false;
-    poolPromise = null;
-    // Log friendly warning without crashing the entire backend server
-    console.warn(
-      `⚠️ [DB] SQL Server currently unreachable at ${process.env.DB_SERVER}:${process.env.DB_PORT} (${error.message}).`,
-    );
-    console.warn(
-      `ℹ️ [DB] Running in resilient mode. System will retry on next query.`,
-    );
-    return null;
+  if (connectingPromise) {
+    return connectingPromise;
   }
+
+  connectingPromise = (async () => {
+    try {
+      const pool = new sql.ConnectionPool(dbConfig);
+      pool.on('error', (err) => {
+        console.warn(`⚠️ [DB] Pool error: ${err.message}`);
+        isConnected = false;
+        if (activePool === pool) {
+          activePool = null;
+        }
+      });
+      await pool.connect();
+      activePool = pool;
+      isConnected = true;
+      console.log(
+        `✅ [DB] Successfully connected to MS SQL Server (${process.env.DB_SERVER}:${process.env.DB_PORT})`,
+      );
+      return activePool;
+    } catch (error) {
+      isConnected = false;
+      activePool = null;
+      // Log friendly warning without crashing the entire backend server
+      console.warn(
+        `⚠️ [DB] SQL Server currently unreachable at ${process.env.DB_SERVER}:${process.env.DB_PORT} (${error.message}).`,
+      );
+      console.warn(
+        `ℹ️ [DB] Running in resilient mode. System will retry on next query.`,
+      );
+      return null;
+    } finally {
+      connectingPromise = null;
+    }
+  })();
+
+  return connectingPromise;
 }
 
 // Helper to check connection status
