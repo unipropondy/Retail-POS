@@ -20,6 +20,7 @@
 const express = require('express');
 const router = express.Router();
 const { sql, getPool } = require('../config/db');
+const { resolveDynamicLocation } = require('../services/paramService');
 
 // Helper to format Date to YYYY-MM-DD string for MS SQL SmallDateTime
 function parseSqlDate(val) {
@@ -439,7 +440,14 @@ router.post('/save', async (req, res) => {
     spReq.input('ResPhone', sql.VarChar(20), String(b.resPhone || '').trim());
     spReq.input('OffPhone', sql.VarChar(20), String(b.offPhone || '').trim());
     spReq.input('Mobile', sql.VarChar(20), String(b.mobile || '').trim());
-    spReq.input('CreateLocation', sql.VarChar(10), String(b.createLocation || 'HQ').trim());
+    // JAVITH 02-12-2026,SuMu: Kept member save SP call; replaced hardcoded 'HQ'/'UPS' with dynamic lookup/validation.
+    const resolvedCreateLoc = await resolveDynamicLocation(pool, b.createLocation, b.terminalCode || '');
+    const resolvedUser = String(b.user || '').trim();
+    if (!resolvedUser) {
+      await transaction.rollback();
+      return res.status(400).json({ success: false, code: 'USER_REQUIRED', message: 'user is required to save member.' });
+    }
+    spReq.input('CreateLocation', sql.VarChar(10), resolvedCreateLoc.slice(0, 10));
     spReq.input('DateOfBirth', sql.SmallDateTime, dob);
     spReq.input('JoinDate', sql.SmallDateTime, joinDt);
     spReq.input('ExpiryDate', sql.SmallDateTime, expiryDt);
@@ -450,7 +458,7 @@ router.post('/save', async (req, res) => {
     spReq.input('MonSalary', sql.Decimal(18, 2), Number(b.monSalary) || 0);
     spReq.input('Remarks', sql.VarChar(200), String(b.remarks || '').trim());
     spReq.input('ReferenceNumber', sql.VarChar(50), String(b.referenceNumber || '').trim());
-    spReq.input('User', sql.VarChar(10), String(b.user || 'UPS').trim());
+    spReq.input('User', sql.VarChar(10), resolvedUser.slice(0, 10));
     spReq.input('ByEmail', sql.Bit, b.byEmail ? 1 : 0);
     spReq.input('BySms', sql.Bit, b.bySMS ? 1 : 0);
 

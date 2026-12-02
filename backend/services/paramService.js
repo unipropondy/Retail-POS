@@ -125,6 +125,32 @@ async function fncGetCashMemberCode(pool) {
   }
 }
 
+// JAVITH 02-12-2026,SuMu: Kept explicit session LocationCode preference when supplied; added shared
+// dynamic terminal/company LocationCode resolver (tblMaTerminal -> tblMaCompany) for multi-shop safety.
+async function resolveDynamicLocation(poolOrTx, requestedLocationCode = '', terminalCode = '') {
+  const explicitLoc = String(requestedLocationCode || '').trim();
+  if (explicitLoc) return explicitLoc;
+  if (!poolOrTx) return '';
+
+  try {
+    const cleanTerm = String(terminalCode || '').trim();
+    const locReq = poolOrTx.request();
+    locReq.input('term', sql.VarChar(20), cleanTerm);
+    const locRes = await locReq.query(`
+      SELECT TOP 1
+        NULLIF(RTRIM(LTRIM(term.LocationCode)), '') AS TerminalLocationCode,
+        NULLIF(RTRIM(LTRIM(comp.LocationCode)), '') AS CompanyLocationCode
+      FROM tblMaCompany comp
+      LEFT JOIN tblMaTerminal term ON UPPER(RTRIM(LTRIM(term.TerminalCode))) = UPPER(@term)
+    `);
+    const row = locRes.recordset?.[0];
+    return String(row?.TerminalLocationCode || row?.CompanyLocationCode || '').trim();
+  } catch (err) {
+    console.warn('⚠️ [DYNAMIC LOCATION RESOLVE WARN]:', err.message);
+    return '';
+  }
+}
+
 async function loadCompanyBillingConfig(pool) {
   if (!pool) {
     return {
@@ -134,7 +160,7 @@ async function loadCompanyBillingConfig(pool) {
       companyShortCode: '',
       maxDiscountAllowed: 100,
       maxPriceChangeAllowed: 100,
-      locationCode: 'HQ',
+      locationCode: '',
       allowShortDesc: false,
       allowItemWiseTax: true,
       allowNegativeStock: true,
@@ -160,7 +186,7 @@ async function loadCompanyBillingConfig(pool) {
           RTRIM(LTRIM(ISNULL(CompanyShortCode, ''))) AS CompanyShortCode,
           ISNULL(MaxDiscountAllowed, 100) AS MaxDiscountAllowed,
           ISNULL(MaxPriceChangeAllowed, 100) AS MaxPriceChangeAllowed,
-          RTRIM(LTRIM(ISNULL(LocationCode, 'HQ'))) AS LocationCode
+          RTRIM(LTRIM(ISNULL(LocationCode, ''))) AS LocationCode
         FROM tblMaCompany
       `),
       loadParamMaster(pool),
@@ -193,7 +219,7 @@ async function loadCompanyBillingConfig(pool) {
       companyShortCode: String(comp.CompanyShortCode || '').trim(),
       maxDiscountAllowed: Number(comp.MaxDiscountAllowed ?? 100),
       maxPriceChangeAllowed: Number(comp.MaxPriceChangeAllowed ?? 100),
-      locationCode: String(comp.LocationCode || 'HQ').trim(),
+      locationCode: String(comp.LocationCode || '').trim(),
       allowShortDesc: getFlag(['ALLOWSHORTDESC'], false),
       allowItemWiseTax: getFlag(['ALLOWITEMWISETAX'], true),
       allowNegativeStock: getFlag(['ALLOWNEGATIVESTOCK'], true),
@@ -216,7 +242,7 @@ async function loadCompanyBillingConfig(pool) {
       companyShortCode: '',
       maxDiscountAllowed: 100,
       maxPriceChangeAllowed: 100,
-      locationCode: 'HQ',
+      locationCode: '',
       allowShortDesc: false,
       allowItemWiseTax: true,
       allowNegativeStock: true,
@@ -237,5 +263,6 @@ module.exports = {
   loadParamMaster,
   fncGetCashMemberCode,
   loadCompanyBillingConfig,
+  resolveDynamicLocation,
 };
 

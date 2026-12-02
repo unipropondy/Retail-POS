@@ -12,6 +12,7 @@ const express = require('express');
 const router = express.Router();
 const { sql, getPool } = require('../config/db');
 const configService = require('../config/configService');
+const { resolveDynamicLocation } = require('../services/paramService');
 
 // ------------------------------------------------------------------------------
 // GET /api/hold/check-permission
@@ -245,13 +246,14 @@ router.post('/save', async (req, res) => {
   const pool = await getPool();
   if (!pool) return res.status(503).json({ success: false, message: 'Database unreachable' });
 
+  // JAVITH 02-12-2026,SuMu: Kept hold save fields; removed silent 'HQ' and 'UPS' fallbacks.
   const {
     holdNo: requestedHoldNo,
     manualHold = false,
     items = [],
     terminalCode,
     cashierId,
-    locationCode = 'HQ',
+    locationCode = '',
     customerCode = 'CASH',
     customerName = '',
     remarks = '',
@@ -262,7 +264,14 @@ router.post('/save', async (req, res) => {
   }
 
   const termCode = (terminalCode || '').trim();
-  const cId = (cashierId || 'UPS').trim();
+  const cId = String(cashierId || '').trim();
+  if (!termCode || !cId) {
+    return res.status(400).json({ success: false, code: 'SESSION_REQUIRED', message: 'terminalCode and cashierId are required' });
+  }
+  const resolvedLocCode = await resolveDynamicLocation(pool, locationCode, termCode);
+  if (!resolvedLocCode) {
+    return res.status(400).json({ success: false, code: 'LOCATION_REQUIRED', message: 'locationCode could not be resolved' });
+  }
 
   // Validate System Configuration rules
   const holdBillEnabled = configService.getBoolean('HOLDBILL');
@@ -351,7 +360,7 @@ router.post('/save', async (req, res) => {
     hdrReq.input('Gst', sql.Decimal(18, 4), 0);
     hdrReq.input('NetTotal', sql.Decimal(18, 2), netTotal);
     hdrReq.input('CashierID', sql.VarChar(10), cId.slice(0, 10));
-    hdrReq.input('LocationCode', sql.VarChar(10), locationCode.slice(0, 10));
+    hdrReq.input('LocationCode', sql.VarChar(10), resolvedLocCode.slice(0, 10));
     hdrReq.input('TerminalCode', sql.VarChar(10), termCode.slice(0, 10));
     hdrReq.input('TotalLines', sql.Int, totalLines);
     hdrReq.input('TenderAmount', sql.Decimal(18, 2), 0);

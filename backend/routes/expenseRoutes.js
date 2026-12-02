@@ -15,6 +15,7 @@
 const express = require('express');
 const router = express.Router();
 const { sql, getPool } = require('../config/db');
+const { resolveDynamicLocation } = require('../services/paramService');
 
 // ------------------------------------------------------------------------------
 // 1. POST /api/expenses/permission-check
@@ -134,15 +135,24 @@ router.post('/save', async (req, res) => {
     return res.status(400).json({ success: false, message: 'Please key in a valid amount greater than 0.' });
   }
 
-  const cleanLocationCode = String(locationCode || 'HQ').trim();
-  const cleanTerminalCode = String(terminalCode || '1').trim();
-  const cleanCashier = String(cashierId || 'ADMIN').trim();
+  // JAVITH 02-12-2026,SuMu: Kept expense save validations; removed hardcoded 'HQ' / 'ADMIN' fallbacks.
+  const cleanTerminalCode = String(terminalCode || '').trim();
+  const cleanCashier = String(cashierId || '').trim();
   const cleanUserId = String(userId || cleanCashier).trim();
   const cleanDesc = String(description).trim();
+
+  if (!cleanCashier) {
+    return res.status(400).json({ success: false, code: 'CASHIER_REQUIRED', message: 'cashierId is required.' });
+  }
 
   const pool = await getPool();
   if (!pool) {
     return res.status(503).json({ success: false, message: 'Database unreachable.' });
+  }
+
+  const cleanLocationCode = await resolveDynamicLocation(pool, locationCode, cleanTerminalCode);
+  if (!cleanLocationCode) {
+    return res.status(400).json({ success: false, code: 'LOCATION_REQUIRED', message: 'locationCode could not be resolved.' });
   }
 
   const transaction = new sql.Transaction(pool);

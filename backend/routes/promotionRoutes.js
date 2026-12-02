@@ -8,6 +8,7 @@
 const express = require('express');
 const router = express.Router();
 const { getPool } = require('../config/db');
+const { resolveDynamicLocation } = require('../services/paramService');
 const {
   getItemPromotionPrice,
   getMultiBuyPromotions,
@@ -49,8 +50,10 @@ router.post('/recalculate', async (req, res) => {
     const pool = await getPool();
     if (!pool) return res.status(503).json({ success: false, message: 'Database unreachable' });
 
-    const { items = [], locationCode = 'HQ' } = req.body;
-    const calculatedItems = await recalculateCartPromotions(pool, items, locationCode);
+    // JAVITH 02-12-2026,SuMu: Kept recalculateCartPromotions call; removed hardcoded 'HQ' fallback.
+    const { items = [], locationCode = '', terminalCode = '' } = req.body;
+    const resolvedLocation = await resolveDynamicLocation(pool, locationCode, terminalCode);
+    const calculatedItems = await recalculateCartPromotions(pool, items, resolvedLocation);
 
     return res.status(200).json({
       success: true,

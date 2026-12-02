@@ -69,7 +69,7 @@ async function getActivePromotionRules(pool) {
             h.ValidFrom,
             h.ValidTo,
             RTRIM(LTRIM(d.InventoryCode)) AS InventoryCode,
-            RTRIM(LTRIM(ISNULL(d.Locationcode, 'HQ'))) AS LocationCode
+            RTRIM(LTRIM(ISNULL(d.Locationcode, ''))) AS LocationCode
           FROM tblRMDiscountPriceHeader h
           INNER JOIN tblRMDiscountPriceDetail d ON RTRIM(LTRIM(h.DiscountPriceCode)) = RTRIM(LTRIM(d.DiscountPriceCode))
           WHERE (h.ValidFrom IS NULL OR CONVERT(VARCHAR(10), h.ValidFrom, 120) <= CONVERT(VARCHAR(10), GETDATE(), 120))
@@ -99,7 +99,7 @@ async function getActivePromotionRules(pool) {
             ISNULL(BreakPrice, 0) AS BreakPrice,
             BreakFromDate,
             BreakToDate,
-            RTRIM(LTRIM(ISNULL(LocationCode, 'HQ'))) AS LocationCode
+            RTRIM(LTRIM(ISNULL(LocationCode, ''))) AS LocationCode
           FROM tblRMBreakPrice
           WHERE (BreakFromDate IS NULL OR CONVERT(VARCHAR(10), BreakFromDate, 120) <= CONVERT(VARCHAR(10), GETDATE(), 120))
             AND (BreakToDate IS NULL OR CONVERT(VARCHAR(10), BreakToDate, 120) >= CONVERT(VARCHAR(10), GETDATE(), 120))
@@ -252,16 +252,17 @@ async function getItemPromotionPrice(pool, inventoryCode, currentDate = new Date
 /**
  * 2. Retrieve Multi-Buy Discounts from in-memory cache or fallback
  */
-async function getMultiBuyPromotions(pool, inventoryCodes = [], locationCode = 'HQ') {
+// JAVITH 02-12-2026,SuMu: Kept global/branch promo matching; removed hardcoded 'HQ' default parameter.
+async function getMultiBuyPromotions(pool, inventoryCodes = [], locationCode = '') {
   if (!inventoryCodes || inventoryCodes.length === 0) return [];
   const cleanCodes = new Set(inventoryCodes.map((c) => String(c).trim().toUpperCase()));
-  const targetLoc = (locationCode || 'HQ').trim().toUpperCase();
+  const targetLoc = (locationCode || '').trim().toUpperCase();
 
   const { rules } = await getActivePromotionRules(pool);
   return rules.multiBuyRows.filter((r) => {
     if (!cleanCodes.has(r.InventoryCode.toUpperCase())) return false;
-    const rLoc = (r.LocationCode || 'HQ').toUpperCase();
-    return rLoc === targetLoc || rLoc === 'HQ' || rLoc === '';
+    const rLoc = (r.LocationCode || '').trim().toUpperCase();
+    return (targetLoc && rLoc === targetLoc) || rLoc === 'HQ' || rLoc === '';
   });
 }
 
@@ -281,16 +282,17 @@ async function getPairPromotions(pool, inventoryCodes = []) {
 /**
  * 4. Retrieve Break Price / Volume Tier Pricing from in-memory cache or fallback
  */
-async function getBreakPrices(pool, inventoryCodes = [], locationCode = 'HQ') {
+// JAVITH 02-12-2026,SuMu: Kept global/branch break-price matching; removed hardcoded 'HQ' default parameter.
+async function getBreakPrices(pool, inventoryCodes = [], locationCode = '') {
   if (!inventoryCodes || inventoryCodes.length === 0) return [];
   const cleanCodes = new Set(inventoryCodes.map((c) => String(c).trim().toUpperCase()));
-  const targetLoc = (locationCode || 'HQ').trim().toUpperCase();
+  const targetLoc = (locationCode || '').trim().toUpperCase();
 
   const { rules } = await getActivePromotionRules(pool);
   return rules.breakRows.filter((b) => {
     if (!cleanCodes.has(b.InventoryCode.toUpperCase())) return false;
-    const bLoc = (b.LocationCode || 'HQ').toUpperCase();
-    return bLoc === targetLoc || bLoc === 'HQ' || bLoc === '';
+    const bLoc = (b.LocationCode || '').trim().toUpperCase();
+    return (targetLoc && bLoc === targetLoc) || bLoc === 'HQ' || bLoc === '';
   });
 }
 
@@ -304,7 +306,7 @@ async function getBreakPrices(pool, inventoryCodes = [], locationCode = 'HQ') {
  *   Step 5: Check & apply Multi-Buy Promotions (tblRMDiscountPriceHeader/Detail, subGetDiscountPrice)
  *   Step 6: Recalculate GST & Line Amount
  */
-async function recalculateCartPromotions(pool, cartItems = [], locationCode = 'HQ', billingConfig = {}) {
+async function recalculateCartPromotions(pool, cartItems = [], locationCode = '', billingConfig = {}) {
   if (!cartItems || cartItems.length === 0) return [];
 
   const tStartRecalc = Date.now();

@@ -74,6 +74,14 @@ interface PosPaymentModalProps {
   memberCode?: string;
   memberName?: string;
   memberPoints?: number;
+  activeDepositNo?: string;
+  activeDepositPaid?: number;
+  onSaveAsDeposit?: (
+    payments: SplitPaymentLine[],
+    totalTendered: number,
+    changeDue: number
+  ) => Promise<void>;
+  onLoadDeposit?: (depositNo: string) => Promise<void>;
   onRequestCustomerSelect?: () => void;
   onCompleteSale: (
     payments: SplitPaymentLine[],
@@ -96,6 +104,10 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
   memberCode = '',
   memberName = '',
   memberPoints = 0,
+  activeDepositNo = '',
+  activeDepositPaid = 0,
+  onSaveAsDeposit,
+  onLoadDeposit,
   onRequestCustomerSelect,
   onCompleteSale,
 }) => {
@@ -118,12 +130,22 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
   const [appliedVoucherDiscounts, setAppliedVoucherDiscounts] = useState<VoucherDiscountSelection[]>([]);
   const [appliedMemberVouchers, setAppliedMemberVouchers] = useState<MemberVoucherSelection[]>([]);
 
+  // JAVITH 02-12-2026,SuMu: Deposit Mode & Open Deposit Picker state (sp_DepositPayModeDetail / Sp_POS_PaymentByDeposit)
+  const [isDepositMode, setIsDepositMode] = useState<boolean>(false);
+  const [showDepositPanel, setShowDepositPanel] = useState<boolean>(false);
+  const [depositLoading, setDepositLoading] = useState<boolean>(false);
+  const [depositError, setDepositError] = useState<string | null>(null);
+  const [openDeposits, setOpenDeposits] = useState<any[]>([]);
+
   // Initialize paymodes strictly from live database state (tblInvPaymode)
   useEffect(() => {
     if (visible) {
       setValidationError(null);
       setActiveField('amount');
       setShowVoucherPanel(false);
+      setShowDepositPanel(false);
+      setIsDepositMode(false);
+      setDepositError(null);
       setVoucherError(null);
       setAppliedVoucherDiscounts([]);
       setAppliedMemberVouchers([]);
@@ -132,10 +154,11 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
         pm => (pm.PayMode || '').trim().toUpperCase() === (defaultPayMode || '').trim().toUpperCase()
       );
       const activeIdx = defaultIdxFound >= 0 ? defaultIdxFound : 0;
+      const initialPayable = Math.max(0, parseFloat((grandTotal - Number(activeDepositPaid || 0)).toFixed(2)));
 
       const initialLines: InternalPayLine[] = modes.map((pm, idx) => ({
         payMode: (pm.PayMode || '').trim(),
-        amount: idx === activeIdx ? grandTotal : 0,
+        amount: idx === activeIdx ? initialPayable : 0,
         slipNo: '',
         userEdited: false,
         isVoucher: Boolean(pm.isVoucher),
@@ -144,13 +167,13 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
 
       setPayLines(initialLines);
       setSelectedPayModeIdx(activeIdx);
-      setActiveInputString(String(grandTotal.toFixed(2)));
+      setActiveInputString(String(initialPayable.toFixed(2)));
       replaceOnNextKeyRef.current = true;
       setIsSubmitting(false);
     }
-  }, [visible, grandTotal, availablePayModes, defaultPayMode]);
+  }, [visible, grandTotal, availablePayModes, defaultPayMode, activeDepositPaid]);
 
-  // Derived Voucher Discount Calculations (deducted from payable total only when no isVoucher/isMember paymode row holds it)
+  // Derived Voucher & Deposit Calculations
   const hasRegularVoucherPaymode = payLines.some(p => p.isVoucher);
   const hasMemberVoucherPaymode = payLines.some(p => p.isMember);
   const appliedRegVoucherTotal = appliedVoucherDiscounts.reduce((acc, v) => acc + (Number(v.voucherTotal) || 0), 0);
@@ -161,7 +184,11 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
       (!hasMemberVoucherPaymode ? appliedMemVoucherTotal : 0)
     ).toFixed(2)
   );
-  const payableTotal = Math.max(0, parseFloat((grandTotal - nonPaymodeVoucherDiscount).toFixed(2)));
+  const depositAlreadyPaid = Number(activeDepositPaid || 0);
+  const payableTotal = Math.max(
+    0,
+    parseFloat((grandTotal - nonPaymodeVoucherDiscount - depositAlreadyPaid).toFixed(2))
+  );
 
   // Derived Calculations
   const currentSelectedMode = payLines[selectedPayModeIdx]?.payMode?.toUpperCase() || 'CASH';
@@ -564,9 +591,64 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
     });
   };
 
+  // Fetch open deposits from tblDepositHeaderCur (GET /api/cart/deposits)
+  const openDepositDrawer = async () => {
+    setValidationError(null);
+    setDepositError(null);
+    setShowDepositPanel(true);
+    if (!backendUrl) {
+      setDepositError('Backend URL is not configured.');
+      return;
+    }
+    try {
+      setDepositLoading(true);
+      const res = await fetch(`${backendUrl}/api/cart/deposits`);
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setOpenDeposits(data.deposits || []);
+      } else {
+        setDepositError(data.message || 'Failed to load open deposits.');
+      }
+    } catch (err: any) {
+      setDepositError(err.message || 'Failed to load open deposits.');
+    } finally {
+      setDepositLoading(false);
+    }
+  };
+
   // Final Checkout Save (F4 = Print, F5 = Without Print)
   const handleSave = async (shouldPrint: boolean) => {
     if (isSubmitting) return;
+
+    // JAVITH 02-12-2026,SuMu: Kept standard full-bill validation for normal/deposit-conversion sales;
+    // when Save as Deposit mode is active, allow partial advance deposit > $0 via sp_DepositPayModeDetail.
+    if (isDepositMode) {
+      if (totalPaid <= 0) {
+        setValidationError('Deposit amount must be greater than $0.00.');
+        return;
+      }
+      const hasCreditInDeposit = payLines.some(p => p.payMode.toUpperCase() === 'CREDIT' && Number(p.amount) > 0);
+      if (hasCreditInDeposit) {
+        setValidationError('CREDIT paymode cannot be used as an advance Deposit tender.');
+        return;
+      }
+      if (!onSaveAsDeposit) {
+        setValidationError('Deposit handler is not configured.');
+        return;
+      }
+      try {
+        setIsSubmitting(true);
+        const activePayments: SplitPaymentLine[] = payLines
+          .filter(p => Number(p.amount) > 0)
+          .map(({ payMode, amount, slipNo }) => ({ payMode, amount, slipNo }));
+        await onSaveAsDeposit(activePayments, totalPaid, changeDue);
+      } catch (err: any) {
+        setValidationError(err.message || 'Failed to save deposit.');
+      } finally {
+        setIsSubmitting(false);
+      }
+      return;
+    }
 
     if (totalPaid < payableTotal) {
       setValidationError(`Payment Incomplete: $${balanceRemaining.toFixed(2)} remaining to complete bill.`);
@@ -728,6 +810,25 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
                     : 'Vouchers / Points'}
                 </Text>
               </TouchableOpacity>
+              {/* JAVITH 02-12-2026,SuMu: Deposit Mode / Open Deposit Picker launcher */}
+              <TouchableOpacity
+                style={[styles.depositHeaderBtn, isDepositMode && styles.depositHeaderBtnActive]}
+                onPress={openDepositDrawer}
+                activeOpacity={0.8}
+              >
+                <MaterialCommunityIcons
+                  name="cash-plus"
+                  size={16}
+                  color={isDepositMode ? '#FFFFFF' : '#0369A1'}
+                />
+                <Text style={[styles.depositHeaderBtnText, isDepositMode && { color: '#FFFFFF' }]}>
+                  {isDepositMode
+                    ? 'DEPOSIT MODE'
+                    : activeDepositNo
+                      ? `Deposit ${activeDepositNo}`
+                      : 'Deposit'}
+                </Text>
+              </TouchableOpacity>
             </View>
             <TouchableOpacity onPress={onClose} style={styles.closeBtn} activeOpacity={0.7}>
               <MaterialCommunityIcons name="close" size={22} color="#FFFFFF" />
@@ -859,7 +960,11 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
                 {/* 1. Total */}
                 <View style={[styles.statusBox, styles.statusBoxTotal]}>
                   <Text style={styles.statusBoxLabelTotal}>
-                    {nonPaymodeVoucherDiscount > 0 ? 'NET PAYABLE' : 'TOTAL'}
+                    {isDepositMode
+                      ? 'DEPOSIT MODE'
+                      : depositAlreadyPaid > 0 || nonPaymodeVoucherDiscount > 0
+                        ? 'NET PAYABLE'
+                        : 'TOTAL'}
                   </Text>
                   <Text style={styles.statusBoxValueTotal}>${payableTotal.toFixed(2)}</Text>
                 </View>
@@ -1193,6 +1298,103 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
                   </TouchableOpacity>
                   <TouchableOpacity style={styles.voucherApplyBtn} onPress={handleApplyVouchers}>
                     <Text style={styles.voucherApplyBtnText}>Apply Vouchers</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            </View>
+          ) : null}
+
+          {/* JAVITH 02-12-2026,SuMu: Deposit Mode & Open Deposits Picker (sp_DepositPayModeDetail / Sp_POS_PaymentByDeposit) */}
+          {showDepositPanel ? (
+            <View style={styles.voucherOverlay}>
+              <View style={styles.voucherCard}>
+                <View style={styles.voucherHeader}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    <MaterialCommunityIcons name="cash-plus" size={20} color="#FFFFFF" />
+                    <Text style={styles.voucherTitle}>Deposit Management</Text>
+                  </View>
+                  <TouchableOpacity onPress={() => setShowDepositPanel(false)} style={{ padding: 4 }}>
+                    <MaterialCommunityIcons name="close" size={20} color="#FFFFFF" />
+                  </TouchableOpacity>
+                </View>
+
+                <View style={styles.memberPointsBanner}>
+                  <Text style={styles.memberPointsBannerText}>
+                    {activeDepositNo
+                      ? `Converting Deposit ${activeDepositNo} (Already Paid: $${depositAlreadyPaid.toFixed(2)}). Complete payment to generate Invoice.`
+                      : 'Choose "Save as Deposit" to record an advance/partial payment, or load an open Deposit below.'}
+                  </Text>
+                </View>
+
+                {!activeDepositNo && onSaveAsDeposit ? (
+                  <View style={{ padding: 12, borderBottomWidth: 1, borderBottomColor: '#E2E8F0', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.voucherCodeText}>Save Current Cart as Deposit</Text>
+                      <Text style={styles.voucherSubText}>
+                        Records payment into tblPaymodeDepositCur (partial or full deposit).
+                      </Text>
+                    </View>
+                    <TouchableOpacity
+                      style={[styles.voucherApplyBtn, isDepositMode && { backgroundColor: '#7A0C2E' }]}
+                      onPress={() => {
+                        setIsDepositMode(prev => !prev);
+                        setShowDepositPanel(false);
+                      }}
+                    >
+                      <Text style={styles.voucherApplyBtnText}>
+                        {isDepositMode ? 'Exit Deposit Mode' : 'Enable Deposit Mode'}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                ) : null}
+
+                {depositError ? (
+                  <View style={styles.voucherErrBox}>
+                    <MaterialCommunityIcons name="alert-circle" size={16} color="#DC2626" />
+                    <Text style={styles.voucherErrText}>{depositError}</Text>
+                  </View>
+                ) : null}
+
+                {depositLoading ? (
+                  <View style={styles.voucherCenterBox}>
+                    <ActivityIndicator size="large" color="#7A0C2E" />
+                    <Text style={styles.voucherEmptyText}>Loading open deposits...</Text>
+                  </View>
+                ) : openDeposits.length === 0 ? (
+                  <View style={styles.voucherCenterBox}>
+                    <MaterialCommunityIcons name="file-document-outline" size={34} color="#94A3B8" />
+                    <Text style={styles.voucherEmptyText}>No open deposits found in tblDepositHeaderCur.</Text>
+                  </View>
+                ) : (
+                  <ScrollView style={styles.voucherListScroll}>
+                    {openDeposits.map((dep: any) => (
+                      <View key={dep.DepositNo} style={styles.voucherRow}>
+                        <View style={{ flex: 1.6 }}>
+                          <Text style={styles.voucherCodeText}>{dep.DepositNo}</Text>
+                          <Text style={styles.voucherSubText}>
+                            {dep.CustomerName || dep.CustomerCode || 'CASH'} • Total: ${Number(dep.NetTotal || 0).toFixed(2)} • Paid: ${Number(dep.DepositPaidAmount || 0).toFixed(2)}
+                          </Text>
+                        </View>
+                        {onLoadDeposit ? (
+                          <TouchableOpacity
+                            style={styles.voucherApplyBtn}
+                            onPress={async () => {
+                              await onLoadDeposit(dep.DepositNo);
+                              setShowDepositPanel(false);
+                            }}
+                          >
+                            <Text style={styles.voucherApplyBtnText}>Load Deposit</Text>
+                          </TouchableOpacity>
+                        ) : null}
+                      </View>
+                    ))}
+                  </ScrollView>
+                )}
+
+                <View style={styles.voucherFooter}>
+                  <View style={{ flex: 1 }} />
+                  <TouchableOpacity style={styles.voucherClearBtn} onPress={() => setShowDepositPanel(false)}>
+                    <Text style={styles.voucherClearBtnText}>Close</Text>
                   </TouchableOpacity>
                 </View>
               </View>
@@ -1818,6 +2020,23 @@ const styles = StyleSheet.create({
   voucherApplyBtnText: {
     color: '#FFFFFF',
     fontSize: 12.5,
+    fontWeight: '800',
+  },
+  depositHeaderBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#E0F2FE',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 6,
+  },
+  depositHeaderBtnActive: {
+    backgroundColor: '#0284C7',
+  },
+  depositHeaderBtnText: {
+    color: '#0369A1',
+    fontSize: 12,
     fontWeight: '800',
   },
 });

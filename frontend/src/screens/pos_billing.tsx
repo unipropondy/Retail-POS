@@ -259,7 +259,8 @@ export default function PosBillingScreen({
     async (itemsToCalc: CartItem[]) => {
       if (!itemsToCalc || itemsToCalc.length === 0) return itemsToCalc;
       try {
-        const activeLoc = (locationCode || "HQ").trim();
+        // JAVITH 02-12-2026,SuMu: Kept session locationCode; removed hardcoded "HQ" fallback.
+        const activeLoc = (locationCode || billingConfig?.locationCode || "").trim();
         const res = await fetch(`${API_URL}/api/promotions/recalculate`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -478,7 +479,8 @@ export default function PosBillingScreen({
   const [fastDiscPerc, setFastDiscPerc] = useState("0");
   const [fastDisc, setFastDisc] = useState("0.00");
   const [pendingZeroPriceItem, setPendingZeroPriceItem] = useState<any>(null);
-  const effectiveLocation = (locationCode || "").trim() || "HQ";
+  // JAVITH 02-12-2026,SuMu: Kept session locationCode preference; fall back to DB company locationCode instead of "HQ".
+  const effectiveLocation = (locationCode || billingConfig?.locationCode || "").trim();
   const [salesMan, setSalesMan] = useState(effectiveLocation);
 
   // Default show Location Code from DB terminal profile in Sales Man for all users
@@ -692,6 +694,8 @@ export default function PosBillingScreen({
 
   const [isExchangeMode, setIsExchangeMode] = useState<boolean>(false);
   const [isRefundMode, setIsRefundMode] = useState<boolean>(false);
+  // JAVITH 02-12-2026,SuMu: Track active Deposit being converted into an Invoice (Sp_POS_PaymentByDeposit)
+  const [activeDeposit, setActiveDeposit] = useState<{ depositNo: string; depositPaidAmount: number } | null>(null);
 
   // Refs for auto-focusing inputs
   const skuInputRef = useRef<any>(null);
@@ -2190,6 +2194,7 @@ export default function PosBillingScreen({
     setBPriceChange(false);
     setCurrentCustomer(null);
     setActiveMember(null);
+    setActiveDeposit(null);
     setShowMemberDetailsPanel(false);
     setFastQty("1");
     setFastPrice("0.00");
@@ -2212,7 +2217,7 @@ export default function PosBillingScreen({
 
     try {
       const activeTerm = (terminalCode || "").trim();
-      const activeCashier = (cashierName || "UPS").trim();
+      const activeCashier = (cashierName || "").trim();
 
       const response = await fetch(`${API_URL}/api/pos/clear`, {
         method: "POST",
@@ -2334,7 +2339,7 @@ export default function PosBillingScreen({
     }
 
     try {
-      const activeCashier = (cashierName || "UPS").trim();
+      const activeCashier = (cashierName || "").trim();
       const permRes = await fetch(
         `${API_URL}/api/pos/clear/check-permission?cashierId=${encodeURIComponent(activeCashier)}`,
       );
@@ -2402,7 +2407,7 @@ export default function PosBillingScreen({
   const executeSaveHold = async (customHoldNo?: number) => {
     try {
       const activeTerm = (terminalCode || "").trim();
-      const activeUser = (cashierName || "UPS").trim();
+      const activeUser = (cashierName || "").trim();
 
       const res = await fetch(`${API_URL}/api/hold/save`, {
         method: "POST",
@@ -2470,7 +2475,7 @@ export default function PosBillingScreen({
 
     // Condition 2: Check Cashier Permission for F6
     try {
-      const activeUser = (cashierName || "UPS").trim();
+      const activeUser = (cashierName || "").trim();
       const permRes = await fetch(
         `${API_URL}/api/hold/check-permission?cashierId=${encodeURIComponent(activeUser)}`,
       );
@@ -2598,7 +2603,7 @@ export default function PosBillingScreen({
 
     // Step 1: Check cashier permission for Clear (F2) procedure
     try {
-      const activeCashier = (cashierName || "UPS").trim();
+      const activeCashier = (cashierName || "").trim();
       const permRes = await fetch(
         `${API_URL}/api/pos/clear/check-permission?cashierId=${encodeURIComponent(activeCashier)}`,
       );
@@ -3668,6 +3673,7 @@ export default function PosBillingScreen({
           voucherDiscounts: voucherPayload?.voucherDiscounts || [],
           memberVouchers: voucherPayload?.memberVouchers || [],
           isMemberRedemption: Boolean((voucherPayload?.memberVouchers?.length || 0) > 0),
+          depositNo: activeDeposit?.depositNo || "",
           salesType: primaryPayMode,
           gstType: billingConfig.gstType || "Z",
         }),
@@ -3724,6 +3730,101 @@ export default function PosBillingScreen({
         "warning",
       );
     }
+  };
+
+  // JAVITH 02-12-2026,SuMu: Kept existing checkout flow; added Deposit save (sp_DepositPayModeDetail)
+  // and open Deposit loader (tblDepositHeaderCur / tblDepositDetailCur -> Sp_POS_PaymentByDeposit).
+  const handleSaveAsDeposit = async (
+    payments: SplitPaymentLine[],
+    totalTendered: number,
+    changeDue: number,
+  ) => {
+    const activeTerm = (terminalCode || "").trim();
+    const activeUser = (cashierName || "").trim();
+    const activeLoc = (locationCode || "").trim();
+    const cartSnapshot = [...cart];
+    const primaryPayMode =
+      payments && payments.length > 0 && payments[0].payMode
+        ? payments[0].payMode
+        : selectedPayMode || "CASH";
+
+    const res = await fetch(`${API_URL}/api/cart/deposit`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        terminalCode: activeTerm,
+        cashierId: activeUser,
+        locationCode: activeLoc,
+        items: cartSnapshot,
+        payMode: primaryPayMode,
+        payments,
+        tenderAmount: totalTendered,
+        totalValue: subTotal,
+        netTotal: grandTotal,
+        detailDiscount: cartSnapshot.reduce((acc, c) => acc + (Number(c.disc) || 0), 0),
+        billDiscount: billDiscountAmount || 0,
+        discountRemarks: billDiscountRemarks || "",
+        tax: taxAmount || 0,
+        roundOff: roundOff || 0,
+        balance: changeDue,
+        customerCode: activeMember?.memberCode || (currentCustomer ? currentCustomer.CustomerCode : "CASH"),
+        customerName: activeMember?.memberName || (currentCustomer ? currentCustomer.CustomerName : "CASH"),
+        memberCode: activeMember?.memberCode || "",
+        memberDiscount: cartSnapshot.reduce(
+          (acc, c) => acc + (Number((c as any).memDisc || (c as any).memberDiscount) || 0),
+          0,
+        ),
+        gstType: billingConfig.gstType || "Z",
+      }),
+    });
+
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      throw new Error(data.message || "Failed to save deposit.");
+    }
+
+    setShowPosPaymentModal(false);
+    resetPosScreenState();
+    showAlert(
+      "Deposit Saved",
+      `Deposit ${data.depositNo} saved ($${Number(data.depositPaidAmount || 0).toFixed(2)} paid).`,
+      "success",
+    );
+  };
+
+  const handleLoadDeposit = async (depositNo: string) => {
+    const res = await fetch(`${API_URL}/api/cart/deposits/${encodeURIComponent(depositNo)}`);
+    const data = await res.json();
+    if (!res.ok || !data.success || !data.deposit) {
+      throw new Error(data.message || "Failed to load deposit details.");
+    }
+    const dep = data.deposit;
+    const loadedItems: CartItem[] = (dep.items || []).map((it: any, idx: number) => ({
+      id: `dep_${dep.DepositNo}_${idx}`,
+      code: String(it.code || "").trim(),
+      description: String(it.description || "").trim(),
+      qty: Number(it.qty) || 1,
+      price: Number(it.price) || 0,
+      disc: Number(it.disc) || 0,
+      amount: Number(it.amount) || 0,
+      gstPrec: Number(it.gstPrec) || 0,
+      salesman: String(it.salesman || "").trim(),
+      memberDiscount: Number(it.memberDiscount) || 0,
+    }));
+    setCart(loadedItems);
+    setBillDiscountAmount(Number(dep.NetDiscount || 0));
+    setBillDiscountRemarks(String(dep.DiscountRemarks || ""));
+    if (dep.CustomerCode && String(dep.CustomerCode).toUpperCase() !== "CASH") {
+      setCurrentCustomer({
+        CustomerCode: String(dep.CustomerCode).trim(),
+        CustomerName: String(dep.CustomerName || dep.CustomerCode).trim(),
+        CreditLimit: 0,
+      });
+    }
+    setActiveDeposit({
+      depositNo: String(dep.DepositNo).trim(),
+      depositPaidAmount: Number(dep.depositPaidAmount || 0),
+    });
   };
 
   const handleFinishSale = async (shouldPrintReceipt: boolean = false) => {
@@ -3853,7 +3954,7 @@ export default function PosBillingScreen({
 
   const handleAutoModeClick = async () => {
     try {
-      const activeUser = (cashierName || "UPS").trim();
+      const activeUser = (cashierName || "").trim();
       const res = await fetch(
         `${API_URL}/api/price-change/check-permission?cashierId=${encodeURIComponent(activeUser)}&functionCode=F12`,
       );
@@ -3881,7 +3982,7 @@ export default function PosBillingScreen({
   // ---------------------------------------------------------------------------
   const executeCashDrawerKick = async (authorizedBy?: string) => {
     try {
-      const activeUser = (cashierName || "UPS").trim();
+      const activeUser = (cashierName || "").trim();
       const activeTerm = (terminalCode || "").trim();
 
       const res = await fetch(`${API_URL}/api/cash-drawer/kick`, {
@@ -3929,7 +4030,7 @@ export default function PosBillingScreen({
 
     // Rule 2: Permission Check for PgUp
     try {
-      const activeUser = (cashierName || "UPS").trim();
+      const activeUser = (cashierName || "").trim();
       const res = await fetch(
         `${API_URL}/api/cash-drawer/check-permission?cashierId=${encodeURIComponent(activeUser)}`,
       );
@@ -3968,7 +4069,7 @@ export default function PosBillingScreen({
 
   const handlePriceChangeClick = async () => {
     try {
-      const activeUser = (cashierName || "UPS").trim();
+      const activeUser = (cashierName || "").trim();
       const res = await fetch(
         `${API_URL}/api/price-change/check-permission?cashierId=${encodeURIComponent(activeUser)}`,
       );
@@ -6553,6 +6654,10 @@ export default function PosBillingScreen({
         memberCode={activeMember?.memberCode || ""}
         memberName={activeMember?.memberName || ""}
         memberPoints={Number(activeMember?.availableRewardPoints || 0)}
+        activeDepositNo={activeDeposit?.depositNo || ""}
+        activeDepositPaid={Number(activeDeposit?.depositPaidAmount || 0)}
+        onSaveAsDeposit={handleSaveAsDeposit}
+        onLoadDeposit={handleLoadDeposit}
         onRequestCustomerSelect={() => setShowCustomerSelectModal(true)}
         onCompleteSale={handleCompleteSaleWithSplit}
       />
@@ -6593,8 +6698,8 @@ export default function PosBillingScreen({
         onClose={() => setShowCustomerReceiptsModal(false)}
         apiUrl={API_URL}
         primaryColor={currentTheme.primary}
-        cashierId={cashierName || "ADMIN"}
-        terminalCode={terminalCode || "HQ-POS-01"}
+        cashierId={(cashierName || "").trim()}
+        terminalCode={(terminalCode || "").trim()}
       />
 
       {/* =========================================================================
@@ -7031,8 +7136,8 @@ export default function PosBillingScreen({
         onClose={() => setShowVoidBillModal(false)}
         apiUrl={API_URL}
         activeTerminal={(terminalCode || "").trim()}
-        activeCashier={(cashierName || "UPS").trim()}
-        activeLocation={(effectiveLocation || "HQ").trim()}
+        activeCashier={(cashierName || "").trim()}
+        activeLocation={effectiveLocation}
         primaryColor={currentTheme?.primary || "#7A1C30"}
         theme={currentTheme}
         onAdminAuthRequest={handleAdminAuthSubmit}
@@ -7059,9 +7164,9 @@ export default function PosBillingScreen({
       <SettlementModal
         visible={showSettlementModal}
         onClose={() => setShowSettlementModal(false)}
-        terminalCode={(terminalCode || "1").trim()}
-        locationCode={locationCode || "HQ"}
-        currentUserId={cashierName || "AMITH"}
+        terminalCode={(terminalCode || "").trim()}
+        locationCode={effectiveLocation}
+        currentUserId={(cashierName || "").trim()}
         onSettlementSaved={() => {
           showAlert(
             "Settlement Completed",
@@ -7087,10 +7192,10 @@ export default function PosBillingScreen({
       <ExpenseModal
         visible={showExpenseModal}
         onClose={() => setShowExpenseModal(false)}
-        terminalCode={(terminalCode || "1").trim()}
-        locationCode={locationCode || "HQ"}
+        terminalCode={(terminalCode || "").trim()}
+        locationCode={effectiveLocation}
         cashierGroupCode="CASHIER"
-        loggedInUserId={cashierName || "ADMIN"}
+        loggedInUserId={(cashierName || "").trim()}
         backendUrl={API_URL}
         isStandalone={false}
         showAlert={showAlert}
@@ -7163,9 +7268,9 @@ export default function PosBillingScreen({
         visible={showDenominationModal}
         onClose={() => setShowDenominationModal(false)}
         apiUrl={API_URL}
-        terminalCode={terminalCode || "HQPC2"}
-        locationCode={effectiveLocation || "HQ"}
-        cashierName={cashierName || "UPS"}
+        terminalCode={(terminalCode || "").trim()}
+        locationCode={effectiveLocation}
+        cashierName={(cashierName || "").trim()}
         shiftNo={1}
         theme={currentTheme}
       />

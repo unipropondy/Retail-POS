@@ -1162,6 +1162,7 @@ router.post('/checkout', async (req, res) => {
       payments = [],
       voucherDiscounts = [],
       memberVouchers = [],
+      depositNo = '',
       remarks = '',
     } = req.body;
 
@@ -1219,13 +1220,33 @@ router.post('/checkout', async (req, res) => {
       const finalTender = Number(tenderAmount) || finalNetTotal;
       const finalBalance = balance !== undefined && balance !== null ? Number(balance) : Math.max(0, parseFloat((finalTender - finalNetTotal).toFixed(2)));
 
-      const payList = (payments && Array.isArray(payments) && payments.length > 0)
-        ? payments.filter(p => Number(p.amount) > 0)
-        : [{ payMode: payMode || 'CASH', amount: finalNetTotal, slipNo: '' }];
-
-      if (payList.length === 0) {
-        payList.push({ payMode: payMode || 'CASH', amount: finalNetTotal, slipNo: '' });
+      // JAVITH 02-12-2026,SuMu: Kept fallback CASH line for normal sales; when converting a Deposit
+      // (depositNo present), do NOT fabricate a fallback CASH row because Sp_POS_PaymentByDeposit transfers
+      // the prior deposit tender from tblPaymodeDepositCur (frmPos1.vb L2707-2727).
+      const cleanDepositNo = String(depositNo || '').trim();
+      if (cleanDepositNo) {
+        const depCheckReq = new sql.Request(transaction);
+        depCheckReq.input('depNo', sql.VarChar(20), cleanDepositNo);
+        const depCheckRes = await depCheckReq.query(`
+          SELECT TOP 1 DepositNo, ISNULL(InvoiceCreated, 0) AS InvoiceCreated, ISNULL(CancelFlag, 'N') AS CancelFlag
+          FROM tblDepositHeaderCur
+          WHERE RTRIM(LTRIM(DepositNo)) = @depNo
+        `);
+        const depRow = depCheckRes.recordset?.[0];
+        if (!depRow || Boolean(depRow.InvoiceCreated) || String(depRow.CancelFlag).trim().toUpperCase() !== 'N') {
+          const depErr = new Error(`Deposit '${cleanDepositNo}' was not found or has already been invoiced/cancelled.`);
+          depErr.statusCode = 400;
+          depErr.code = 'INVALID_DEPOSIT';
+          throw depErr;
+        }
       }
+
+      const rawPayments = Array.isArray(payments) ? payments.filter(p => Number(p.amount) > 0) : [];
+      const payList = rawPayments.length > 0
+        ? rawPayments
+        : cleanDepositNo
+          ? []
+          : [{ payMode: payMode || 'CASH', amount: finalNetTotal, slipNo: '' }];
 
       const hasCreditPaymode = payList.some(
         (p) => String(p.payMode || '').trim().toUpperCase() === 'CREDIT'
@@ -1515,6 +1536,17 @@ router.post('/checkout', async (req, res) => {
         payReq.input('UserID', sql.VarChar(10), activeCashierId.slice(0, 10));
 
         await payReq.execute('sp_POS_PayModeDetail');
+      }
+
+      // JAVITH 02-12-2026,SuMu: Kept sp_POS_PayModeDetail loop for additional tender; added Sp_POS_PaymentByDeposit
+      // when converting an open Deposit to an Invoice (frmPos1.vb L2707-2713).
+      if (cleanDepositNo) {
+        const depPayReq = new sql.Request(transaction);
+        depPayReq.input('DepositNo', sql.VarChar(20), cleanDepositNo.slice(0, 20));
+        depPayReq.input('InvoiceNo', sql.VarChar(20), officialInvoiceNo.slice(0, 20));
+        depPayReq.input('InvoiceDate', sql.DateTime, new Date());
+        depPayReq.input('Userid', sql.VarChar(20), activeCashierId.slice(0, 20));
+        await depPayReq.execute('Sp_POS_PaymentByDeposit');
       }
 
       // If sale has CREDIT tender, validate Credit Limit and post to Accounts Receivable ledger
@@ -1912,6 +1944,378 @@ router.post('/checkout', async (req, res) => {
     }
   } catch (err) {
     console.error('❌ [CHECKOUT ERROR]:', err.message);
+    return res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// ------------------------------------------------------------------------------
+// JAVITH 02-12-2026,SuMu: Deposit Flow Routes (frmPos1.vb / frmViewDeposit.vb Parity)
+// - GET  /api/cart/deposits            : List open deposits (InvoiceCreated=0, CancelFlag='N')
+// - GET  /api/cart/deposits/:depositNo : Fetch deposit header, detail items, and paymode rows
+// - POST /api/cart/deposit             : Save Deposit via Sp_GetUpdateDepositNo -> sp_SalesDepositHeader -> sp_SalesDepositDetail -> sp_DepositPayModeDetail
+// ------------------------------------------------------------------------------
+router.get('/deposits', async (req, res) => {
+  try {
+    const pool = await getPool();
+    if (!pool) return res.status(503).json({ success: false, message: 'DB unreachable' });
+
+    const search = String(req.query.search || '').trim();
+    const customerCode = String(req.query.customerCode || '').trim();
+    const reqDb = pool.request();
+    reqDb.input('search', sql.VarChar(50), search);
+    reqDb.input('cust', sql.VarChar(20), customerCode);
+
+    const result = await reqDb.query(`
+      SELECT TOP 100
+        RTRIM(LTRIM(H.DepositNo)) AS DepositNo,
+        H.DepositDate,
+        RTRIM(LTRIM(ISNULL(H.CustomerCode, 'CASH'))) AS CustomerCode,
+        RTRIM(LTRIM(ISNULL(H.CustomerName, 'CASH'))) AS CustomerName,
+        RTRIM(LTRIM(ISNULL(H.CashierId, ''))) AS CashierId,
+        RTRIM(LTRIM(ISNULL(H.LocationCode, ''))) AS LocationCode,
+        RTRIM(LTRIM(ISNULL(H.TerminalCode, ''))) AS TerminalCode,
+        ISNULL(H.TotalValue, 0) AS TotalValue,
+        ISNULL(H.Gst, 0) AS Gst,
+        ISNULL(H.DetailDiscount, 0) AS DetailDiscount,
+        ISNULL(H.NetDiscount, 0) AS NetDiscount,
+        ISNULL(H.NetTotal, 0) AS NetTotal,
+        ISNULL(H.TotalLines, 0) AS TotalLines,
+        ISNULL((
+          SELECT SUM(ISNULL(P.Amount, 0))
+          FROM tblPaymodeDepositCur P
+          WHERE RTRIM(LTRIM(P.DepositNo)) = RTRIM(LTRIM(H.DepositNo))
+        ), 0) AS DepositPaidAmount
+      FROM tblDepositHeaderCur H
+      WHERE ISNULL(H.InvoiceCreated, 0) = 0
+        AND ISNULL(NULLIF(RTRIM(LTRIM(H.CancelFlag)), ''), 'N') = 'N'
+        AND UPPER(RTRIM(LTRIM(ISNULL(H.SalesType, 'DEPOSIT')))) = 'DEPOSIT'
+        AND (@cust = '' OR RTRIM(LTRIM(H.CustomerCode)) = @cust)
+        AND (
+          @search = ''
+          OR RTRIM(LTRIM(H.DepositNo)) LIKE '%' + @search + '%'
+          OR RTRIM(LTRIM(H.CustomerCode)) LIKE '%' + @search + '%'
+          OR RTRIM(LTRIM(H.CustomerName)) LIKE '%' + @search + '%'
+        )
+      ORDER BY H.CreateDate DESC
+    `);
+
+    return res.status(200).json({
+      success: true,
+      deposits: result.recordset || [],
+    });
+  } catch (err) {
+    console.error('❌ [DEPOSITS LIST ERROR]:', err.message);
+    return res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+router.get('/deposits/:depositNo', async (req, res) => {
+  try {
+    const pool = await getPool();
+    if (!pool) return res.status(503).json({ success: false, message: 'DB unreachable' });
+
+    const depNo = String(req.params.depositNo || '').trim();
+    if (!depNo) return res.status(400).json({ success: false, message: 'depositNo is required' });
+
+    const reqDb = pool.request();
+    reqDb.input('depNo', sql.VarChar(20), depNo);
+    const result = await reqDb.query(`
+      SELECT TOP 1
+        RTRIM(LTRIM(DepositNo)) AS DepositNo,
+        DepositDate,
+        RTRIM(LTRIM(ISNULL(CustomerCode, 'CASH'))) AS CustomerCode,
+        RTRIM(LTRIM(ISNULL(CustomerName, 'CASH'))) AS CustomerName,
+        ISNULL(TotalValue, 0) AS TotalValue,
+        ISNULL(Gst, 0) AS Gst,
+        ISNULL(DetailDiscount, 0) AS DetailDiscount,
+        ISNULL(NetDiscount, 0) AS NetDiscount,
+        ISNULL(NetTotal, 0) AS NetTotal,
+        ISNULL(RoundOff, 0) AS RoundOff,
+        ISNULL(DiscountRemarks, '') AS DiscountRemarks,
+        ISNULL(InvoiceCreated, 0) AS InvoiceCreated,
+        RTRIM(LTRIM(ISNULL(CancelFlag, 'N'))) AS CancelFlag
+      FROM tblDepositHeaderCur
+      WHERE RTRIM(LTRIM(DepositNo)) = @depNo;
+
+      SELECT
+        RTRIM(LTRIM(InventoryCode)) AS code,
+        RTRIM(LTRIM(ISNULL(Description, ''))) AS description,
+        ISNULL(Qty, 1) AS qty,
+        ISNULL(Price, 0) AS price,
+        ISNULL(Discount, 0) AS disc,
+        ISNULL(NetAmount, 0) AS amount,
+        ISNULL(TaxPerc, 0) AS gstPrec,
+        ISNULL(MemberDiscount, 0) AS memberDiscount,
+        RTRIM(LTRIM(ISNULL(SalesManId, ''))) AS salesman
+      FROM tblDepositDetailCur
+      WHERE RTRIM(LTRIM(DepositNo)) = @depNo;
+
+      SELECT
+        RTRIM(LTRIM(Paymode)) AS payMode,
+        ISNULL(Amount, 0) AS amount,
+        RTRIM(LTRIM(ISNULL(SlipNo, ''))) AS slipNo
+      FROM tblPaymodeDepositCur
+      WHERE RTRIM(LTRIM(DepositNo)) = @depNo;
+    `);
+
+    const header = result.recordsets?.[0]?.[0];
+    if (!header) {
+      return res.status(404).json({ success: false, message: `Deposit '${depNo}' not found` });
+    }
+    const items = result.recordsets?.[1] || [];
+    const paymodes = result.recordsets?.[2] || [];
+    const depositPaidAmount = parseFloat(
+      paymodes.reduce((s, p) => s + (Number(p.amount) || 0), 0).toFixed(2)
+    );
+
+    return res.status(200).json({
+      success: true,
+      deposit: {
+        ...header,
+        depositPaidAmount,
+        items,
+        paymodes,
+      },
+    });
+  } catch (err) {
+    console.error('❌ [DEPOSIT DETAIL ERROR]:', err.message);
+    return res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+router.post('/deposit', async (req, res) => {
+  try {
+    const pool = await getPool();
+    if (!pool) return res.status(503).json({ success: false, message: 'DB unreachable' });
+
+    const {
+      terminalCode,
+      cashierId = '',
+      locationCode = '',
+      items = [],
+      payMode = 'CASH',
+      payments = [],
+      tenderAmount = 0,
+      totalValue = 0,
+      netTotal = 0,
+      detailDiscount = 0,
+      billDiscount = 0,
+      discountRemarks = '',
+      tax = 0,
+      roundOff = 0,
+      balance = 0,
+      customerCode = 'CASH',
+      customerName = 'CASH',
+      memberCode = '',
+      memberDiscount = 0,
+      gstType = 'Z',
+    } = req.body;
+
+    const termCode = getCleanTerminalCode(terminalCode);
+    if (!termCode) return res.status(400).json({ success: false, message: 'terminalCode is required' });
+    const activeCashierId = String(cashierId || '').trim();
+    if (!activeCashierId) return res.status(400).json({ success: false, code: 'CASHIER_REQUIRED', message: 'cashierId is required' });
+    if (!items || items.length === 0) return res.status(400).json({ success: false, message: 'No items in cart for deposit' });
+
+    const resolvedLocationCode = await resolveCheckoutLocationCode(pool, locationCode, termCode);
+    if (!resolvedLocationCode) {
+      return res.status(400).json({
+        success: false,
+        code: 'LOCATION_REQUIRED',
+        message: 'locationCode could not be resolved from session, tblMaTerminal, or tblMaCompany.',
+      });
+    }
+
+    const billingConfig = await loadCompanyBillingConfig(pool);
+    const effectiveGstType = (gstType && ['I', 'E', 'Z'].includes(String(gstType).trim().toUpperCase()))
+      ? String(gstType).trim().toUpperCase()
+      : billingConfig.gstType;
+
+    const computedSummary = computePosSummary(items, billDiscount || 0, {
+      ...billingConfig,
+      gstType: effectiveGstType,
+    });
+    const finalTotalValue = totalValue !== undefined && totalValue !== null ? Number(totalValue) : computedSummary.totalValue;
+    const finalDetailDiscount = detailDiscount !== undefined && detailDiscount !== null ? Number(detailDiscount) : computedSummary.detailDiscount;
+    const finalBillDiscount = Number(billDiscount) || 0;
+    const finalGst = tax !== undefined && tax !== null ? Number(tax) : computedSummary.tax;
+    const finalRoundOff = roundOff !== undefined && roundOff !== null ? Number(roundOff) : computedSummary.roundOff;
+    const finalNetTotal = netTotal !== undefined && netTotal !== null ? Number(netTotal) : computedSummary.netTotal;
+
+    const payList = (Array.isArray(payments) && payments.length > 0)
+      ? payments.filter(p => Number(p.amount) > 0)
+      : [{ payMode: payMode || 'CASH', amount: Number(tenderAmount) || finalNetTotal, slipNo: '' }];
+    const totalDepositTender = parseFloat(payList.reduce((s, p) => s + (Number(p.amount) || 0), 0).toFixed(2));
+    if (totalDepositTender <= 0) {
+      return res.status(400).json({ success: false, message: 'Deposit payment amount must be greater than 0.' });
+    }
+    const finalTender = Number(tenderAmount) > 0 ? Number(tenderAmount) : totalDepositTender;
+    const finalBalance = balance !== undefined && balance !== null
+      ? Math.max(0, Number(balance))
+      : Math.max(0, parseFloat((finalTender - finalNetTotal).toFixed(2)));
+
+    const cleanCustomerCode = String(customerCode || 'CASH').trim() || 'CASH';
+    const cleanCustomerName = String(customerName || cleanCustomerCode).trim() || 'CASH';
+    const cleanMemberCode = memberCode && String(memberCode).trim().toUpperCase() !== 'CASH'
+      ? String(memberCode).trim()
+      : '';
+    const totalMemberDiscount = Number(memberDiscount) || items.reduce(
+      (acc, it) => acc + (Number(it.memberDiscount) || Number(it.memDisc) || 0),
+      0
+    );
+
+    const transaction = new sql.Transaction(pool);
+    await transaction.begin();
+    try {
+      // 1. Generate DepositNo via Sp_GetUpdateDepositNo
+      const nextDepRes = await new sql.Request(transaction).execute('Sp_GetUpdateDepositNo');
+      const officialDepositNo = String(nextDepRes.recordset?.[0]?.NextDepositNo || '').trim();
+      if (!officialDepositNo) {
+        throw new Error('Failed to generate DepositNo from Sp_GetUpdateDepositNo');
+      }
+
+      // 2. Save Deposit Header via sp_SalesDepositHeader (adjust NetTotal when @GstType <> 'I')
+      const netTotalForSp = effectiveGstType !== 'I'
+        ? parseFloat((finalNetTotal - finalGst).toFixed(2))
+        : finalNetTotal;
+      const depHdrReq = new sql.Request(transaction);
+      depHdrReq.input('DepositNo', sql.Char(15), officialDepositNo.slice(0, 15));
+      depHdrReq.input('sDate', sql.DateTime, new Date());
+      depHdrReq.input('TotalValue', sql.Decimal(18, 2), finalTotalValue);
+      depHdrReq.input('Gst', sql.Decimal(18, 4), finalGst);
+      depHdrReq.input('DetailDiscount', sql.Decimal(18, 2), finalDetailDiscount);
+      depHdrReq.input('NetDiscount', sql.Decimal(18, 2), finalBillDiscount);
+      depHdrReq.input('DiscountType', sql.Char(15), '');
+      depHdrReq.input('NetTotal', sql.Decimal(18, 2), netTotalForSp);
+      depHdrReq.input('CashierId', sql.Char(10), activeCashierId.slice(0, 10));
+      depHdrReq.input('LocationCode', sql.Char(10), resolvedLocationCode.slice(0, 10));
+      depHdrReq.input('TerminalCode', sql.Char(10), termCode.slice(0, 10));
+      depHdrReq.input('TotalLines', sql.Decimal(18, 0), items.length);
+      depHdrReq.input('TenderAmount', sql.Decimal(18, 2), finalTender);
+      depHdrReq.input('Balance', sql.Decimal(18, 2), finalBalance);
+      depHdrReq.input('SalesType', sql.Char(10), 'DEPOSIT');
+      depHdrReq.input('CustomerCode', sql.Char(20), cleanCustomerCode.slice(0, 20));
+      depHdrReq.input('CustomerName', sql.Char(50), cleanCustomerName.slice(0, 50));
+      depHdrReq.input('Address1', sql.Char(50), '');
+      depHdrReq.input('Address2', sql.Char(50), '');
+      depHdrReq.input('Address3', sql.Char(50), '');
+      depHdrReq.input('Phone', sql.Char(15), '');
+      depHdrReq.input('Fax', sql.Char(15), '');
+      depHdrReq.input('MemberDiscount', sql.Decimal(18, 2), totalMemberDiscount);
+      depHdrReq.input('MemberCode', sql.Char(20), cleanMemberCode.slice(0, 20));
+      depHdrReq.input('RewardPoint', sql.Decimal(18, 0), 0);
+      depHdrReq.input('GstType', sql.Char(10), effectiveGstType.slice(0, 10));
+      depHdrReq.input('PackageType', sql.Char(3), '');
+      depHdrReq.input('RoundOff', sql.Decimal(18, 2), finalRoundOff);
+      depHdrReq.input('DiscountRemarks', sql.NVarChar(200), String(discountRemarks || '').slice(0, 200));
+      depHdrReq.input('UserID', sql.Char(10), activeCashierId.slice(0, 10));
+      await depHdrReq.execute('sp_SalesDepositHeader');
+
+      // 3. Save Deposit Line Items via sp_SalesDepositDetail
+      for (const it of items) {
+        const invCode = String(it.code || '').trim();
+        const qtyNum = Number(it.qty) || 1;
+        const priceNum = Number(it.price) || 0;
+        const totalVal = parseFloat((qtyNum * priceNum).toFixed(2));
+        const discNum = Number(it.disc) || 0;
+        const memberDiscNum = Number(it.memberDiscount) || Number(it.memDisc) || 0;
+        const netAmount = qtyNum < 0
+          ? parseFloat((totalVal - discNum).toFixed(2))
+          : Math.max(0, parseFloat((totalVal - discNum).toFixed(2)));
+
+        const itemReq = new sql.Request(transaction);
+        itemReq.input('code', sql.VarChar(50), invCode);
+        const itemRes = await itemReq.query('SELECT DepartmentCode, CategoryCode, BrandCode, OutputTax, ISNULL(NonTaxItem, 0) AS NonTaxItem FROM tblInventory WHERE UPPER(RTRIM(LTRIM(InventoryCode))) = UPPER(@code)');
+        const attr = itemRes.recordset?.[0] || {};
+        const nonTaxItem = Boolean(it.nonTaxItem ?? attr.NonTaxItem);
+        const gstPrec = resolveItemGstPrec({ NonTaxItem: nonTaxItem, OutputTax: attr.OutputTax || it.gstPrec }, billingConfig);
+        const gst = parseFloat(
+          calculateLineGst({ netAmount, gstPrec, gstType: effectiveGstType, nonTaxItem }).toFixed(4)
+        );
+        const actualSales = effectiveGstType === 'I' ? parseFloat((netAmount - gst).toFixed(2)) : netAmount;
+        const prmFlag = (it.promoCode || it.discountPriceCode || it.promoDisc > 0 || it.pairDisc > 0) ? 'Y' : 'N';
+        const salesmanCode = String(it.salesman || '').trim().slice(0, 10);
+
+        const dtlReq = new sql.Request(transaction);
+        dtlReq.input('DepositNo', sql.Char(15), officialDepositNo.slice(0, 15));
+        dtlReq.input('InventoryCode', sql.Char(20), invCode.slice(0, 20));
+        dtlReq.input('Description', sql.NVarChar(100), String(it.description || '').slice(0, 100));
+        dtlReq.input('Qty', sql.Decimal(18, 2), qtyNum);
+        dtlReq.input('Price', sql.Decimal(18, 2), priceNum);
+        dtlReq.input('TotalValue', sql.Decimal(18, 2), totalVal);
+        dtlReq.input('Discount', sql.Decimal(18, 2), discNum);
+        dtlReq.input('NetDiscount', sql.Decimal(18, 2), 0);
+        dtlReq.input('NetAmount', sql.Decimal(18, 2), netAmount);
+        dtlReq.input('ActualSales', sql.Decimal(18, 2), actualSales);
+        dtlReq.input('Gst', sql.Decimal(18, 4), gst);
+        dtlReq.input('SalesmanId', sql.Char(10), salesmanCode);
+        dtlReq.input('DeptCode', sql.Char(10), String(attr.DepartmentCode || '').trim().slice(0, 10));
+        dtlReq.input('CategoryCode', sql.Char(20), String(attr.CategoryCode || '').trim().slice(0, 20));
+        dtlReq.input('BrandCode', sql.Char(20), String(attr.BrandCode || '').trim().slice(0, 20));
+        dtlReq.input('UserID', sql.Char(10), activeCashierId.slice(0, 10));
+        dtlReq.input('LocationCode', sql.Char(10), resolvedLocationCode.slice(0, 10));
+        dtlReq.input('MemberDiscount', sql.Decimal(18, 2), memberDiscNum);
+        dtlReq.input('GSTType', sql.Char(10), effectiveGstType.slice(0, 10));
+        dtlReq.input('PRMFlag', sql.Char(1), prmFlag);
+        dtlReq.input('EventDesc', sql.VarChar(100), String(it.promoName || '').slice(0, 100));
+        dtlReq.input('FreeItem', sql.Char(10), '');
+        dtlReq.input('MRP', sql.Money, 0);
+        dtlReq.input('TaxPerc', sql.Decimal(18, 2), gstPrec);
+        dtlReq.input('ExpiryDate', sql.Char(8), '');
+        dtlReq.input('BatchNo', sql.NVarChar(50), '');
+        dtlReq.input('BinNo', sql.Char(10), '');
+        dtlReq.input('CardType', sql.Char(10), '');
+        dtlReq.input('CardCommPerc', sql.Decimal(18, 2), 0);
+        dtlReq.input('Remarks', sql.VarChar(120), '');
+        dtlReq.input('SerialNo', sql.VarChar(50), '');
+        dtlReq.input('MXRemarks', sql.VarChar(120), '');
+        await dtlReq.execute('sp_SalesDepositDetail');
+      }
+
+      // 4. Save Deposit Paymode Detail via sp_DepositPayModeDetail (deducting CASH change due)
+      let remainingChange = finalBalance;
+      for (const p of payList) {
+        const pMode = String(p.payMode || 'CASH').trim().toUpperCase();
+        const pAmt = Number(p.amount) || 0;
+        let recordedAmt = pAmt;
+        if (pMode === 'CASH' && remainingChange > 0) {
+          const deduct = Math.min(pAmt, remainingChange);
+          recordedAmt = parseFloat((pAmt - deduct).toFixed(2));
+          remainingChange = parseFloat((remainingChange - deduct).toFixed(2));
+        }
+        const dpReq = new sql.Request(transaction);
+        dpReq.input('InvoiceNo', sql.Char(15), officialDepositNo.slice(0, 15));
+        dpReq.input('sDate', sql.DateTime, new Date());
+        dpReq.input('PayMode', sql.Char(20), pMode.slice(0, 20));
+        dpReq.input('Amount', sql.Decimal(10, 2), recordedAmt);
+        dpReq.input('Commision', sql.Decimal(10, 2), Number(p.commission) || 0);
+        dpReq.input('SlipNo', sql.Char(50), String(p.slipNo || '').trim().slice(0, 50));
+        dpReq.input('UserID', sql.Char(10), activeCashierId.slice(0, 10));
+        await dpReq.execute('sp_DepositPayModeDetail');
+      }
+
+      // 5. Clear temporary cart for this terminal
+      const clearTemp = new sql.Request(transaction);
+      clearTemp.input('term', sql.VarChar(20), termCode);
+      await clearTemp.query(`
+        DELETE FROM tblTempSales WHERE UPPER(RTRIM(LTRIM(TerminalCode))) = UPPER(@term);
+        DELETE FROM tblTempSalesSummary WHERE UPPER(RTRIM(LTRIM(TerminalCode))) = UPPER(@term);
+      `);
+
+      await transaction.commit();
+      return res.status(200).json({
+        success: true,
+        depositNo: officialDepositNo,
+        netTotal: finalNetTotal,
+        depositPaidAmount: parseFloat(payList.reduce((s, p) => s + (Number(p.amount) || 0), 0).toFixed(2)) - finalBalance,
+        message: 'Deposit saved successfully',
+      });
+    } catch (txErr) {
+      await transaction.rollback();
+      throw txErr;
+    }
+  } catch (err) {
+    console.error('❌ [DEPOSIT SAVE ERROR]:', err.message);
     return res.status(500).json({ success: false, message: err.message });
   }
 });

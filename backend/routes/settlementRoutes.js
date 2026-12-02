@@ -8,6 +8,7 @@
 const express = require('express');
 const router = express.Router();
 const { getPool, sql } = require('../config/db');
+const { resolveDynamicLocation } = require('../services/paramService');
 const { sendRawToPrinter, getActiveReceiptPrinter } = require('../utils/rawPrinter');
 const { buildSettlementReceipt, buildDayEndReceipt } = require('../utils/receiptBuilder');
 
@@ -102,11 +103,12 @@ router.get('/init', async (req, res) => {
     }
 
     const postingDate = formatDate(date);
-    const locCode = locationCode ? String(locationCode).trim() : 'HQ';
     const termCode = String(terminalCode).trim();
     const shift = parseInt(shiftNo, 10) || 1;
 
     const pool = await getPool();
+    // JAVITH 02-12-2026,SuMu: Kept settlement init flow; replaced hardcoded 'HQ' fallback with dynamic location lookup.
+    const locCode = await resolveDynamicLocation(pool, locationCode, termCode);
 
     // A. Terminal Master Settings (TillAmount, ShowCompTotal, PrintShortExcess)
     let terminalSettings = {
@@ -314,8 +316,8 @@ router.post('/save', async (req, res) => {
     }
 
     const postingDate = formatDate(date);
-    const locCode = locationCode ? String(locationCode).trim() : 'HQ';
     const termCode = String(terminalCode).trim();
+    const locCode = await resolveDynamicLocation(pool, locationCode, termCode);
     const shift = parseInt(shiftNo, 10) || 1;
     const cId = String(cashierId).trim();
 
@@ -698,7 +700,10 @@ router.post('/day-end', async (req, res) => {
     let user = String(cashierId || '').trim();
     if (!user) {
       const userLookup = await pool.request().query('SELECT TOP 1 UserCode FROM tblMaUserMaster WHERE IsCashier = 1 OR IsAdmin = 1 ORDER BY UserCode ASC');
-      user = String(userLookup.recordset[0]?.UserCode || 'UPS').trim();
+      user = String(userLookup.recordset[0]?.UserCode || '').trim();
+    }
+    if (!user) {
+      return res.status(400).json({ success: false, code: 'CASHIER_REQUIRED', message: 'cashierId could not be resolved.' });
     }
 
     console.log(`\n====================================================`);

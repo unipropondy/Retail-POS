@@ -6,12 +6,12 @@
 const express = require('express');
 const router = express.Router();
 const { getPool, sql } = require('../config/db');
+const { resolveDynamicLocation } = require('../services/paramService');
 
-// Helper to get clean location code
+// JAVITH 02-12-2026,SuMu: Kept clean trim helper; removed hardcoded 'HQ' fallback.
 function getCleanLocationCode(loc) {
-  if (!loc || typeof loc !== 'string') return 'HQ';
-  const cleaned = loc.trim();
-  return cleaned.length > 0 ? cleaned : 'HQ';
+  if (!loc || typeof loc !== 'string') return '';
+  return loc.trim();
 }
 
 // ------------------------------------------------------------------------------
@@ -74,7 +74,7 @@ router.get('/hierarchy', async (req, res) => {
     const dept = String(req.query.dept || '').trim();
     const category = String(req.query.category || '').trim();
     const brand = String(req.query.brand || '').trim();
-    const locationCode = getCleanLocationCode(req.query.locationCode);
+    const locationCode = await resolveDynamicLocation(pool, getCleanLocationCode(req.query.locationCode), req.query.terminalCode || '');
 
     const spReq = pool.request();
     spReq.input('Dept', sql.VarChar(20), dept);
@@ -306,7 +306,7 @@ router.get('/stock', async (req, res) => {
       FROM tblmaCompany
     `);
 
-    const hqCode = (companyRes.recordset[0]?.MainLocationCode || companyRes.recordset[0]?.LocationCode || 'HQ').trim();
+    const hqCode = String(companyRes.recordset[0]?.MainLocationCode || companyRes.recordset[0]?.LocationCode || '').trim();
 
     return res.status(200).json({
       success: true,

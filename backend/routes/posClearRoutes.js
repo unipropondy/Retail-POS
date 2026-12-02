@@ -162,7 +162,11 @@ router.post('/', async (req, res) => {
   } = req.body;
 
   const termCode = (terminalCode || '').trim();
-  const cId = (cashierId || 'UPS').trim();
+  // JAVITH 02-12-2026,SuMu: Kept cashier/admin audit tracking; removed silent 'UPS' fallback.
+  const cId = String(cashierId || '').trim();
+  if (!cId) {
+    return res.status(400).json({ success: false, code: 'CASHIER_REQUIRED', message: 'cashierId is required' });
+  }
   const clearId = (adminId || cId).trim();
 
   if (!termCode) {
@@ -182,15 +186,25 @@ router.post('/', async (req, res) => {
 
     // Step 1: If NOT Standalone and sales items exist, generate Clear Log
     if (!isStandAloneEffective && Array.isArray(items) && items.length > 0) {
-      // 1.1 Determine LocationCode
+      // 1.1 Determine LocationCode dynamically (session -> tblMaTerminal -> tblMaCompany; no 'HQ' fallback)
       let locCode = (locationCode || '').trim();
       if (!locCode) {
         const locReq = new sql.Request(transaction);
         locReq.input('term', sql.VarChar(20), termCode);
         const locRes = await locReq.query(`
-          SELECT TOP 1 LocationCode FROM tblMaTerminal WHERE UPPER(RTRIM(LTRIM(TerminalCode))) = UPPER(@term)
+          SELECT TOP 1
+            COALESCE(
+              NULLIF(RTRIM(LTRIM(term.LocationCode)), ''),
+              NULLIF(RTRIM(LTRIM(comp.LocationCode)), '')
+            ) AS LocationCode
+          FROM tblMaCompany comp
+          LEFT JOIN tblMaTerminal term ON UPPER(RTRIM(LTRIM(term.TerminalCode))) = UPPER(@term)
         `);
-        locCode = (locRes.recordset[0]?.LocationCode || 'HQ').trim();
+        locCode = String(locRes.recordset[0]?.LocationCode || '').trim();
+      }
+      if (!locCode) {
+        await transaction.rollback();
+        return res.status(400).json({ success: false, code: 'LOCATION_REQUIRED', message: 'locationCode could not be resolved' });
       }
 
       // 1.2 Call Sp_GetUpdateClearInvoice to obtain next Clear Invoice sequence

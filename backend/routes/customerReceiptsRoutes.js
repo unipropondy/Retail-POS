@@ -129,7 +129,7 @@ router.get('/next-number', async (req, res) => {
 
     if (!nextReceiptNo) {
       const compRes = await pool.request().query('SELECT TOP 1 LocationCode, ISNULL(NextReceiptNo, 1) AS NextReceiptNo FROM tblMaCompany');
-      const loc = (compRes.recordset[0]?.LocationCode || 'HQ').trim().slice(0, 2);
+      const loc = String(compRes.recordset[0]?.LocationCode || '').trim().slice(0, 2);
       const nextNum = parseInt(compRes.recordset[0]?.NextReceiptNo || 1, 10);
       nextReceiptNo = `${loc}${18000000 + nextNum}`;
     }
@@ -352,8 +352,12 @@ router.post('/save', async (req, res) => {
     const bankCodeVal = String(bankCode || (payModeVal === 'CASH' ? 'CASH' : '')).trim();
     const bankNameVal = String(bankName || (payModeVal === 'CASH' ? 'CASH ACCOUNT' : '')).trim();
     const chequeNoVal = String(chequeNo || (payModeVal === 'CASH' ? 'CASH' : '')).trim();
-    const userId = String(cashierId || 'UPS').trim().slice(0, 10);
-    const termCode = String(terminalCode || 'HQ-POS-01').trim();
+    // JAVITH 02-12-2026,SuMu: Kept receipt save logic; removed hardcoded 'UPS' and 'HQ-POS-01' fallbacks.
+    const userId = String(cashierId || '').trim().slice(0, 10);
+    const termCode = String(terminalCode || '').trim();
+    if (!userId || !termCode) {
+      return res.status(400).json({ success: false, code: 'SESSION_REQUIRED', message: 'cashierId and terminalCode are required.' });
+    }
     const sReceiptDate = normalizeToSqlDate(receiptDate);
     const sChequeDate = normalizeToSqlDate(chequeDate || sReceiptDate);
 
@@ -372,7 +376,7 @@ router.post('/save', async (req, res) => {
     if (!generatedReceiptNo) {
       const compReq = new sql.Request(transaction);
       const compRes = await compReq.query('SELECT TOP 1 LocationCode, ISNULL(NextReceiptNo, 1) AS NextReceiptNo FROM tblMaCompany');
-      const loc = (compRes.recordset[0]?.LocationCode || 'HQ').trim().slice(0, 2);
+      const loc = String(compRes.recordset[0]?.LocationCode || '').trim().slice(0, 2);
       const nextNum = parseInt(compRes.recordset[0]?.NextReceiptNo || 1, 10);
       generatedReceiptNo = `${loc}${18000000 + nextNum}`;
     }
@@ -596,7 +600,7 @@ router.post('/reprint', async (req, res) => {
       }
     } catch (cErr) {}
 
-    const termCode = terminalCode || hdr.TerminalCode || 'HQ-POS-01';
+    const termCode = String(terminalCode || hdr.TerminalCode || '').trim();
     const targetPrinter = await getActiveReceiptPrinter(termCode, printerName);
 
     const buffer = buildCustomerReceivableReceipt({

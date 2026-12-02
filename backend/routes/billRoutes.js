@@ -1672,8 +1672,9 @@ router.post("/execute-delivery", async (req, res) => {
           RTRIM(LTRIM(ISNULL(AccFlag, '0'))) AS AccFlag1,
           RTRIM(LTRIM(ISNULL(CustomerCode, ''))) AS CustomerCode,
           RTRIM(LTRIM(ISNULL(CustomerName, ''))) AS CustomerName,
-          RTRIM(LTRIM(ISNULL(LocationCode, 'HQ'))) AS LocationCode,
-          RTRIM(LTRIM(ISNULL(CashierID, 'UPS'))) AS CashierID,
+          -- JAVITH 02-12-2026,SuMu: Removed hardcoded 'HQ'/'UPS' SQL fallbacks for multi-shop safety.
+          RTRIM(LTRIM(ISNULL(LocationCode, ''))) AS LocationCode,
+          RTRIM(LTRIM(ISNULL(CashierID, ''))) AS CashierID,
           1 AS IsCur
         FROM tblPOSSalesHeaderCur WITH (UPDLOCK)
         WHERE RTRIM(LTRIM(InvoiceNo)) = @inv
@@ -1696,8 +1697,8 @@ router.post("/execute-delivery", async (req, res) => {
             '0' AS AccFlag1,
             RTRIM(LTRIM(ISNULL(CustomerCode, ''))) AS CustomerCode,
             RTRIM(LTRIM(ISNULL(CustomerName, ''))) AS CustomerName,
-            RTRIM(LTRIM(ISNULL(LocationCode, 'HQ'))) AS LocationCode,
-            RTRIM(LTRIM(ISNULL(CashierID, 'UPS'))) AS CashierID,
+            RTRIM(LTRIM(ISNULL(LocationCode, ''))) AS LocationCode,
+            RTRIM(LTRIM(ISNULL(CashierID, ''))) AS CashierID,
             0 AS IsCur
           FROM tblPOSSalesHeader WITH (UPDLOCK)
           WHERE RTRIM(LTRIM(InvoiceNo)) = @inv
@@ -1727,8 +1728,8 @@ router.post("/execute-delivery", async (req, res) => {
               '0' AS AccFlag1,
               RTRIM(LTRIM(ISNULL(CustomerCode, ''))) AS CustomerCode,
               RTRIM(LTRIM(ISNULL(CustomerName, ''))) AS CustomerName,
-              RTRIM(LTRIM(ISNULL(LocationCode, 'HQ'))) AS LocationCode,
-              RTRIM(LTRIM(ISNULL(CashierID, 'UPS'))) AS CashierID,
+              RTRIM(LTRIM(ISNULL(LocationCode, ''))) AS LocationCode,
+              RTRIM(LTRIM(ISNULL(CashierID, ''))) AS CashierID,
               0 AS IsCur
             FROM RetailposHisERP.dbo.TBLPOSSALESHEADER WITH (UPDLOCK)
             WHERE RTRIM(LTRIM(InvoiceNo)) = @inv

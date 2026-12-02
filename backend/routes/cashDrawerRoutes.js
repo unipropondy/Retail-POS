@@ -86,7 +86,11 @@ router.post('/kick', async (req, res) => {
     const pool = await getPool();
     const { cashierId, terminalCode, reason, authorizedBy, printerName } = req.body;
 
-    const activeUser = (cashierId || 'UPS').trim();
+    // JAVITH 02-12-2026,SuMu: Kept drawer kick & audit log; removed silent 'UPS' fallback.
+    const activeUser = String(cashierId || '').trim();
+    if (!activeUser) {
+      return res.status(400).json({ success: false, code: 'CASHIER_REQUIRED', message: 'cashierId is required' });
+    }
     const activeTerm = (terminalCode || '').trim();
 
     // 1. Trigger physical drawer kick via rawPrinter helper
