@@ -6,7 +6,7 @@
 //              integrated high-density Touch Numpad and terminal validation.
 // ==============================================================================
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   StyleSheet,
   Text as RNText,
@@ -19,6 +19,7 @@ import {
   Linking,
   Modal,
   ScrollView,
+  Animated,
 } from "react-native";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import ThemeModal from "../components/ThemeModal";
@@ -109,6 +110,55 @@ export default function LoginScreen({
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [licenseWarning, setLicenseWarning] = useState<string | null>(null);
+
+  // JAVITH 03-12-2026,SuMu: Kept logoutNotice & onDismissNotice props; replaced inline notice box
+  // with an animated modern top-drop floating toast that auto-dismisses after 3.5 seconds.
+  const [toastVisible, setToastVisible] = useState(false);
+  const toastAnim = useRef(new Animated.Value(0)).current;
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const dismissTopToast = () => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    Animated.timing(toastAnim, {
+      toValue: 0,
+      duration: 220,
+      useNativeDriver: true,
+    }).start(() => {
+      setToastVisible(false);
+      onDismissNotice?.();
+    });
+  };
+
+  useEffect(() => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    if (logoutNotice?.message) {
+      setToastVisible(true);
+      toastAnim.setValue(0);
+      Animated.spring(toastAnim, {
+        toValue: 1,
+        tension: 65,
+        friction: 10,
+        useNativeDriver: true,
+      }).start();
+      toastTimerRef.current = setTimeout(() => {
+        dismissTopToast();
+      }, 3500);
+    } else {
+      setToastVisible(false);
+    }
+    return () => {
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+    };
+  }, [logoutNotice]);
 
   // Centralized App.config & ParamMaster Integration
   const { config, isEnabled, setParamMaster } = useAppConfig();
@@ -622,6 +672,64 @@ export default function LoginScreen({
         </View>
       </View>
 
+      {/* JAVITH 03-12-2026,SuMu: Floating Top-Drop Toast Notification (auto-dismisses in 3.5s) */}
+      {toastVisible && logoutNotice ? (
+        <View style={styles.topToastHost} pointerEvents="box-none">
+          <Animated.View
+            style={[
+              styles.topToastCard,
+              {
+                opacity: toastAnim,
+                transform: [
+                  {
+                    translateY: toastAnim.interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [-80, 0],
+                    }),
+                  },
+                  {
+                    scale: toastAnim.interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [0.95, 1],
+                    }),
+                  },
+                ],
+              },
+            ]}
+          >
+            <View
+              style={[
+                styles.topToastIconWrap,
+                logoutNotice.type === "info"
+                  ? styles.topToastIconInfo
+                  : styles.topToastIconSuccess,
+              ]}
+            >
+              <MaterialCommunityIcons
+                name={logoutNotice.type === "info" ? "information-variant" : "check-bold"}
+                size={18}
+                color="#ffffff"
+              />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.topToastTitle, { fontFamily: activeFontFamily }]}>
+                {logoutNotice.type === "info" ? "Session Notice" : "Signed Out"}
+              </Text>
+              <Text style={[styles.topToastMsg, { fontFamily: activeFontFamily }]}>
+                {logoutNotice.message}
+              </Text>
+            </View>
+            <TouchableOpacity
+              onPress={dismissTopToast}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              style={styles.topToastCloseBtn}
+            >
+              <MaterialCommunityIcons name="close" size={16} color="#94a3b8" />
+            </TouchableOpacity>
+          </Animated.View>
+        </View>
+      ) : null}
+
       {/* Main Container: Dual Column Login Card + Touch Numpad (Safe Scrollable/Fixed Viewport) */}
       <ScrollView
         contentContainerStyle={styles.centerContainer}
@@ -688,46 +796,7 @@ export default function LoginScreen({
               </Text>
             ) : null}
 
-            {/* Smooth Logout / Status Notice Banner */}
-            {logoutNotice ? (
-              <View
-                style={[
-                  styles.noticeBox,
-                  logoutNotice.type === "info" && styles.noticeBoxInfo,
-                ]}
-              >
-                <MaterialCommunityIcons
-                  name={logoutNotice.type === "info" ? "information" : "check-circle"}
-                  size={18}
-                  color={logoutNotice.type === "info" ? "#0284c7" : "#16a34a"}
-                  style={{ marginRight: 8, marginTop: 1 }}
-                />
-                <View style={{ flex: 1 }}>
-                  <Text
-                    style={[
-                      styles.noticeText,
-                      logoutNotice.type === "info" && styles.noticeTextInfo,
-                      { fontFamily: activeFontFamily },
-                    ]}
-                  >
-                    {logoutNotice.message}
-                  </Text>
-                </View>
-                {onDismissNotice ? (
-                  <TouchableOpacity
-                    onPress={onDismissNotice}
-                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                    style={{ marginLeft: 6 }}
-                  >
-                    <MaterialCommunityIcons
-                      name="close"
-                      size={16}
-                      color={logoutNotice.type === "info" ? "#0284c7" : "#16a34a"}
-                    />
-                  </TouchableOpacity>
-                ) : null}
-              </View>
-            ) : null}
+            {/* JAVITH 03-12-2026,SuMu: Inline noticeBox moved to floating top-drop toast above */}
 
             {/* 30-Day Advance License Expiry Warning Banner */}
             {licenseWarning ? (
@@ -1626,31 +1695,65 @@ const styles = StyleSheet.create({
     fontFamily: FONT_FAMILY,
   },
 
-  // Notice Banner (Smooth Logout / Feedback)
-  noticeBox: {
+  // Modern Floating Top-Drop Toast Notification
+  topToastHost: {
+    position: "absolute",
+    top: 18,
+    left: 16,
+    right: 16,
+    alignItems: "center",
+    zIndex: 9999,
+  },
+  topToastCard: {
+    width: "100%",
+    maxWidth: 460,
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: "#f0fdf4",
+    backgroundColor: "#0f172a",
+    borderRadius: 14,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
     borderWidth: 1,
-    borderColor: "#86efac",
-    borderRadius: 7,
-    paddingVertical: 6,
-    paddingHorizontal: 10,
-    marginBottom: 8,
+    borderColor: "rgba(255, 255, 255, 0.12)",
+    shadowColor: "#000000",
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.28,
+    shadowRadius: 18,
+    elevation: 16,
+    gap: 12,
   },
-  noticeBoxInfo: {
-    backgroundColor: "#f0f9ff",
-    borderColor: "#7dd3fc",
+  topToastIconWrap: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    justifyContent: "center",
+    alignItems: "center",
   },
-  noticeText: {
-    color: "#15803d",
-    fontSize: 11.5,
-    fontWeight: "600",
+  topToastIconSuccess: {
+    backgroundColor: "#16a34a",
+  },
+  topToastIconInfo: {
+    backgroundColor: "#0284c7",
+  },
+  topToastTitle: {
+    color: "#f8fafc",
+    fontSize: 13,
+    fontWeight: "800",
+    letterSpacing: 0.2,
+    marginBottom: 1,
     fontFamily: FONT_FAMILY,
-    lineHeight: 16,
   },
-  noticeTextInfo: {
-    color: "#0369a1",
+  topToastMsg: {
+    color: "#cbd5e1",
+    fontSize: 12,
+    fontWeight: "500",
+    lineHeight: 17,
+    fontFamily: FONT_FAMILY,
+  },
+  topToastCloseBtn: {
+    padding: 4,
+    borderRadius: 12,
+    backgroundColor: "rgba(255, 255, 255, 0.08)",
   },
 
   // Error Alert Banner

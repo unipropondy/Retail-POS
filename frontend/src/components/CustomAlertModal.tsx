@@ -6,6 +6,7 @@ import {
   TouchableOpacity,
   StyleSheet,
   Platform,
+  Animated,
 } from "react-native";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { ThemeConfig } from "../utils/theme";
@@ -68,9 +69,64 @@ export default function CustomAlertModal({
   handleConfirmRef.current = handleConfirm;
   handleCancelRef.current = handleCancel;
 
+  // JAVITH 03-12-2026,SuMu: Kept centered modal for interactive confirmations/actions
+  // (type === "confirm", custom actions, or onCancel); switched standard alerts —
+  // including showAlert(..., onConfirm) focus/mode callbacks like "Amount Required" —
+  // to a non-blocking top-drop floating toast that auto-dismisses without requiring OK.
+  const isInteractiveDialog =
+    alertState.type === "confirm" ||
+    Boolean(alertState.actions && alertState.actions.length > 0) ||
+    Boolean(alertState.onCancel);
+
+  const toastAnim = useRef(new Animated.Value(0)).current;
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const dismissToast = () => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    Animated.timing(toastAnim, {
+      toValue: 0,
+      duration: 200,
+      useNativeDriver: true,
+    }).start(() => {
+      onClose();
+    });
+  };
+
+  useEffect(() => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    if (alertState.visible && !isInteractiveDialog) {
+      // JAVITH 03-12-2026,SuMu: Run any non-blocking post-alert callback (e.g. focusAmountField)
+      // immediately when the toast appears instead of gating it behind an OK button.
+      alertState.onConfirm?.();
+      toastAnim.setValue(0);
+      Animated.spring(toastAnim, {
+        toValue: 1,
+        tension: 65,
+        friction: 10,
+        useNativeDriver: true,
+      }).start();
+      const durationMs = alertState.type === "error" ? 3800 : 3000;
+      toastTimerRef.current = setTimeout(() => {
+        dismissToast();
+      }, durationMs);
+    }
+    return () => {
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+    };
+  }, [alertState.visible, alertState.title, alertState.message, alertState.type, isInteractiveDialog]);
+
   // Web keyboard handler: Enter or Space triggers OK / Confirm, Escape triggers Cancel / Close
   useEffect(() => {
-    if (Platform.OS !== "web" || !alertState.visible) return;
+    if (Platform.OS !== "web" || !alertState.visible || !isInteractiveDialog) return;
 
     const handleModalKeyDown = (e: KeyboardEvent) => {
       const key = (e.key || "").toUpperCase();
@@ -91,7 +147,7 @@ export default function CustomAlertModal({
     return () => {
       window.removeEventListener("keydown", handleModalKeyDown, true);
     };
-  }, [alertState.visible]);
+  }, [alertState.visible, isInteractiveDialog]);
 
   if (!alertState.visible) return null;
 
@@ -132,6 +188,73 @@ export default function CustomAlertModal({
   };
 
   const typeConfig = getTypeStyle();
+
+  if (!isInteractiveDialog) {
+    // JAVITH 03-12-2026,SuMu: Kept non-blocking top-drop toast layout & animations;
+    // aligned toast card colors with the active POS ThemeConfig (surface, borderColor,
+    // textDark, textMuted, and themePrimary accent) instead of hardcoded dark slate.
+    const toastBg = theme?.surface || (isDark ? "#1e293b" : "#ffffff");
+    const toastBorder = theme?.borderColor || (isDark ? "rgba(255, 255, 255, 0.14)" : "#fecdd3");
+    const toastTitleColor = theme?.textDark || (isDark ? "#f8fafc" : "#4c0519");
+    const toastMsgColor = theme?.textMuted || (isDark ? "#cbd5e1" : "#64748b");
+    const toastCloseBg = isDark ? "rgba(255, 255, 255, 0.08)" : (theme?.bg || "#fff1f2");
+
+    return (
+      <View style={styles.toastHost} pointerEvents="box-none">
+        <Animated.View
+          style={[
+            styles.toastCard,
+            {
+              backgroundColor: toastBg,
+              borderColor: toastBorder,
+              borderLeftWidth: 4,
+              borderLeftColor: themePrimary,
+              opacity: toastAnim,
+              transform: [
+                {
+                  translateY: toastAnim.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [-80, 0],
+                  }),
+                },
+                {
+                  scale: toastAnim.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [0.95, 1],
+                  }),
+                },
+              ],
+            },
+          ]}
+        >
+          <View style={[styles.toastIconWrap, { backgroundColor: typeConfig.badgeBg }]}>
+            <MaterialCommunityIcons
+              name={typeConfig.icon as any}
+              size={19}
+              color={typeConfig.iconColor}
+            />
+          </View>
+          <View style={{ flex: 1 }}>
+            {alertState.title ? (
+              <Text style={[styles.toastTitle, { color: toastTitleColor }]} numberOfLines={1}>
+                {alertState.title}
+              </Text>
+            ) : null}
+            <Text style={[styles.toastMessage, { color: toastMsgColor }]} numberOfLines={3}>
+              {alertState.message}
+            </Text>
+          </View>
+          <TouchableOpacity
+            onPress={dismissToast}
+            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+            style={[styles.toastCloseBtn, { backgroundColor: toastCloseBg }]}
+          >
+            <MaterialCommunityIcons name="close" size={16} color={toastMsgColor} />
+          </TouchableOpacity>
+        </Animated.View>
+      </View>
+    );
+  }
 
   return (
     <Modal
@@ -379,5 +502,56 @@ const styles = StyleSheet.create({
     fontWeight: "700",
     color: "#ffffff",
     letterSpacing: 0.3,
+  },
+  toastHost: {
+    position: "absolute",
+    top: 16,
+    left: 16,
+    right: 16,
+    alignItems: "center",
+    zIndex: 99999,
+  },
+  toastCard: {
+    width: "100%",
+    maxWidth: 460,
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "#0f172a",
+    borderRadius: 14,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    borderWidth: 1,
+    borderColor: "rgba(255, 255, 255, 0.12)",
+    shadowColor: "#000000",
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.28,
+    shadowRadius: 18,
+    elevation: 20,
+    gap: 12,
+  },
+  toastIconWrap: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  toastTitle: {
+    color: "#f8fafc",
+    fontSize: 13,
+    fontWeight: "800",
+    letterSpacing: 0.2,
+    marginBottom: 1,
+  },
+  toastMessage: {
+    color: "#cbd5e1",
+    fontSize: 12,
+    fontWeight: "500",
+    lineHeight: 17,
+  },
+  toastCloseBtn: {
+    padding: 4,
+    borderRadius: 12,
+    backgroundColor: "rgba(255, 255, 255, 0.08)",
   },
 });
