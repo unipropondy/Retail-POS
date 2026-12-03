@@ -881,7 +881,7 @@ router.delete('/temp-sales/item', async (req, res) => {
       WHERE ${itemWhere}
       ORDER BY TempID DESC;
 
-      // JAVITH 02-12-2026,SuMu: Kept tblMaTerminal -> tblMaCompany priority; removed hardcoded 'HQ' fallback.
+      -- JAVITH 02-12-2026,SuMu: Kept tblMaTerminal -> tblMaCompany priority; removed hardcoded 'HQ' fallback.
       SELECT TOP 1 
         COALESCE(
           NULLIF(RTRIM(LTRIM(term.LocationCode)), ''),
@@ -1014,7 +1014,7 @@ router.delete('/temp-sales/item', async (req, res) => {
     });
   } catch (error) {
     try { await transaction.rollback(); } catch {}
-    console.error('❌ [CART DELETE ERROR]:', error.message);
+    console.error('❌ [CART DELETE ERROR]:', error.message, { procName: error.procName, lineNumber: error.lineNumber, number: error.number });
     return res.status(500).json({ success: false, message: error.message });
   }
 });

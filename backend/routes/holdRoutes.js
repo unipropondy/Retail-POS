@@ -12,7 +12,7 @@ const express = require('express');
 const router = express.Router();
 const { sql, getPool } = require('../config/db');
 const configService = require('../config/configService');
-const { resolveDynamicLocation } = require('../services/paramService');
+const { getDbLocationCode } = require('../services/locationService');
 
 // ------------------------------------------------------------------------------
 // GET /api/hold/check-permission
@@ -268,7 +268,7 @@ router.post('/save', async (req, res) => {
   if (!termCode || !cId) {
     return res.status(400).json({ success: false, code: 'SESSION_REQUIRED', message: 'terminalCode and cashierId are required' });
   }
-  const resolvedLocCode = await resolveDynamicLocation(pool, locationCode, termCode);
+  const resolvedLocCode = await getDbLocationCode(pool, termCode, locationCode);
   if (!resolvedLocCode) {
     return res.status(400).json({ success: false, code: 'LOCATION_REQUIRED', message: 'locationCode could not be resolved' });
   }
@@ -415,7 +415,7 @@ router.post('/save', async (req, res) => {
 
       const detReq = new sql.Request(transaction);
       detReq.input('HoldNo', sql.Decimal(18, 0), finalHoldNo);
-      detReq.input('LocationCode', sql.VarChar(10), locationCode.slice(0, 10));
+      detReq.input('LocationCode', sql.VarChar(10), resolvedLocCode.slice(0, 10));
       detReq.input('InvoiceNo', sql.VarChar(20), '');
       detReq.input('InventoryCode', sql.VarChar(20), invCode.slice(0, 20));
       detReq.input('Description', sql.NVarChar(100), String(item.description || item.Description || '').slice(0, 100));
