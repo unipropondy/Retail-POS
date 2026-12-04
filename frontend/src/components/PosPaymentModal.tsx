@@ -1051,39 +1051,8 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
 
                 {/* Right Stack: Modern POS Theme 4x4 Keypad */}
                 <View style={styles.numpadStack}>
-                  {/* Row 1: 1, 2, 3, - */}
-                  <View style={styles.numpadRow}>
-                    <TouchableOpacity style={styles.numKey} onPress={() => handleKeypadPress('1')} activeOpacity={0.7}>
-                      <Text style={styles.numKeyText}>1</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity style={styles.numKey} onPress={() => handleKeypadPress('2')} activeOpacity={0.7}>
-                      <Text style={styles.numKeyText}>2</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity style={styles.numKey} onPress={() => handleKeypadPress('3')} activeOpacity={0.7}>
-                      <Text style={styles.numKeyText}>3</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity style={[styles.numKey, styles.numKeySpecial]} onPress={() => handleKeypadPress('-')} activeOpacity={0.7}>
-                      <Text style={styles.numKeySpecialText}>-</Text>
-                    </TouchableOpacity>
-                  </View>
-
-                  {/* Row 2: 4, 5, 6, + */}
-                  <View style={styles.numpadRow}>
-                    <TouchableOpacity style={styles.numKey} onPress={() => handleKeypadPress('4')} activeOpacity={0.7}>
-                      <Text style={styles.numKeyText}>4</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity style={styles.numKey} onPress={() => handleKeypadPress('5')} activeOpacity={0.7}>
-                      <Text style={styles.numKeyText}>5</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity style={styles.numKey} onPress={() => handleKeypadPress('6')} activeOpacity={0.7}>
-                      <Text style={styles.numKeyText}>6</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity style={[styles.numKey, styles.numKeySpecial]} onPress={() => handleKeypadPress('+')} activeOpacity={0.7}>
-                      <Text style={styles.numKeySpecialText}>+</Text>
-                    </TouchableOpacity>
-                  </View>
-
-                  {/* Row 3: 7, 8, 9, 0 */}
+                  {/* JAVITH 04-12-2026,SuMu: Updated 4x4 numpad layout (+ top, - below, Backspace on Row 3, .,0,00,CLR on Row 4) */}
+                  {/* Row 1: 7, 8, 9, + */}
                   <View style={styles.numpadRow}>
                     <TouchableOpacity style={styles.numKey} onPress={() => handleKeypadPress('7')} activeOpacity={0.7}>
                       <Text style={styles.numKeyText}>7</Text>
@@ -1094,21 +1063,53 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
                     <TouchableOpacity style={styles.numKey} onPress={() => handleKeypadPress('9')} activeOpacity={0.7}>
                       <Text style={styles.numKeyText}>9</Text>
                     </TouchableOpacity>
-                    <TouchableOpacity style={styles.numKey} onPress={() => handleKeypadPress('0')} activeOpacity={0.7}>
-                      <Text style={styles.numKeyText}>0</Text>
+                    <TouchableOpacity style={[styles.numKey, styles.numKeySpecial]} onPress={() => handleKeypadPress('+')} activeOpacity={0.7}>
+                      <Text style={styles.numKeySpecialText}>+</Text>
                     </TouchableOpacity>
                   </View>
 
-                  {/* Row 4: 00, ., DEL, CLR */}
+                  {/* Row 2: 4, 5, 6, - */}
                   <View style={styles.numpadRow}>
-                    <TouchableOpacity style={styles.numKey} onPress={() => handleKeypadPress('00')} activeOpacity={0.7}>
-                      <Text style={styles.numKeyText}>00</Text>
+                    <TouchableOpacity style={styles.numKey} onPress={() => handleKeypadPress('4')} activeOpacity={0.7}>
+                      <Text style={styles.numKeyText}>4</Text>
                     </TouchableOpacity>
-                    <TouchableOpacity style={styles.numKey} onPress={() => handleKeypadPress('.')} activeOpacity={0.7}>
-                      <Text style={styles.numKeyText}>.</Text>
+                    <TouchableOpacity style={styles.numKey} onPress={() => handleKeypadPress('5')} activeOpacity={0.7}>
+                      <Text style={styles.numKeyText}>5</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity style={styles.numKey} onPress={() => handleKeypadPress('6')} activeOpacity={0.7}>
+                      <Text style={styles.numKeyText}>6</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity style={[styles.numKey, styles.numKeySpecial]} onPress={() => handleKeypadPress('-')} activeOpacity={0.7}>
+                      <Text style={styles.numKeySpecialText}>-</Text>
+                    </TouchableOpacity>
+                  </View>
+
+                  {/* Row 3: 1, 2, 3, DEL (Backspace) */}
+                  <View style={styles.numpadRow}>
+                    <TouchableOpacity style={styles.numKey} onPress={() => handleKeypadPress('1')} activeOpacity={0.7}>
+                      <Text style={styles.numKeyText}>1</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity style={styles.numKey} onPress={() => handleKeypadPress('2')} activeOpacity={0.7}>
+                      <Text style={styles.numKeyText}>2</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity style={styles.numKey} onPress={() => handleKeypadPress('3')} activeOpacity={0.7}>
+                      <Text style={styles.numKeyText}>3</Text>
                     </TouchableOpacity>
                     <TouchableOpacity style={[styles.numKey, styles.numKeyDelete]} onPress={() => handleKeypadPress('DEL')} activeOpacity={0.7}>
                       <MaterialCommunityIcons name="backspace-outline" size={20} color="#DC2626" />
+                    </TouchableOpacity>
+                  </View>
+
+                  {/* Row 4: ., 0, 00, CLR */}
+                  <View style={styles.numpadRow}>
+                    <TouchableOpacity style={styles.numKey} onPress={() => handleKeypadPress('.')} activeOpacity={0.7}>
+                      <Text style={styles.numKeyText}>.</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity style={styles.numKey} onPress={() => handleKeypadPress('0')} activeOpacity={0.7}>
+                      <Text style={styles.numKeyText}>0</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity style={styles.numKey} onPress={() => handleKeypadPress('00')} activeOpacity={0.7}>
+                      <Text style={styles.numKeyText}>00</Text>
                     </TouchableOpacity>
                     <TouchableOpacity style={[styles.numKey, styles.numKeyClear]} onPress={() => handleKeypadPress('CLR')} activeOpacity={0.7}>
                       <Text style={styles.numKeyClearText}>CLR</Text>
@@ -1116,45 +1117,45 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
                   </View>
                 </View>
               </View>
-
-              {/* Dual Action Buttons (Save F4 vs Save Without Print F5 vs Cancel) */}
-              <View style={styles.actionsFooter}>
-                <TouchableOpacity
-                  style={[styles.actionBtn, styles.saveWithPrintBtn, isSubmitting && styles.btnDisabled]}
-                  onPress={() => handleSave(true)}
-                  disabled={isSubmitting}
-                  activeOpacity={0.8}
-                >
-                  {isSubmitting ? (
-                    <ActivityIndicator size="small" color="#FFFFFF" />
-                  ) : (
-                    <>
-                      <MaterialCommunityIcons name="printer-check" size={20} color="#FFFFFF" />
-                      <Text style={styles.actionBtnText}>Save (F4)</Text>
-                    </>
-                  )}
-                </TouchableOpacity>
-
-                <TouchableOpacity
-                  style={[styles.actionBtn, styles.saveNoPrintBtn, isSubmitting && styles.btnDisabled]}
-                  onPress={() => handleSave(false)}
-                  disabled={isSubmitting}
-                  activeOpacity={0.8}
-                >
-                  <MaterialCommunityIcons name="content-save-check" size={20} color="#FFFFFF" />
-                  <Text style={styles.actionBtnText}>Save Without Print (F5)</Text>
-                </TouchableOpacity>
-
-                <TouchableOpacity
-                  style={[styles.actionBtn, styles.cancelBtn]}
-                  onPress={onClose}
-                  activeOpacity={0.8}
-                >
-                  <MaterialCommunityIcons name="close-circle" size={18} color="#FFFFFF" />
-                  <Text style={styles.actionBtnText}>Cancel (Esc)</Text>
-                </TouchableOpacity>
-              </View>
             </View>
+          </View>
+
+          {/* JAVITH 04-12-2026,SuMu: Moved Save/Cancel footer below bodySplit so action buttons span full modal width */}
+          <View style={styles.actionsFooter}>
+            <TouchableOpacity
+              style={[styles.actionBtn, styles.saveWithPrintBtn, isSubmitting && styles.btnDisabled]}
+              onPress={() => handleSave(true)}
+              disabled={isSubmitting}
+              activeOpacity={0.8}
+            >
+              {isSubmitting ? (
+                <ActivityIndicator size="small" color="#FFFFFF" />
+              ) : (
+                <>
+                  <MaterialCommunityIcons name="printer-check" size={20} color="#FFFFFF" />
+                  <Text style={styles.actionBtnText}>Save (F4)</Text>
+                </>
+              )}
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.actionBtn, styles.saveNoPrintBtn, isSubmitting && styles.btnDisabled]}
+              onPress={() => handleSave(false)}
+              disabled={isSubmitting}
+              activeOpacity={0.8}
+            >
+              <MaterialCommunityIcons name="content-save-check" size={20} color="#FFFFFF" />
+              <Text style={styles.actionBtnText}>Save Without Print (F5)</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.actionBtn, styles.cancelBtn]}
+              onPress={onClose}
+              activeOpacity={0.8}
+            >
+              <MaterialCommunityIcons name="close-circle" size={18} color="#FFFFFF" />
+              <Text style={styles.actionBtnText}>Cancel (Esc)</Text>
+            </TouchableOpacity>
           </View>
 
           {/* JAVITH 02-12-2026,SuMu, Bavani 02-12-2026,SuMu: Voucher & Member Point Redemption Panel (frmPayingMode.vb / frmVoucher.vb parity) */}
@@ -1412,13 +1413,16 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(15, 23, 42, 0.70)',
     justifyContent: 'center',
     alignItems: 'center',
-    padding: 16,
+    padding: 10,
   },
+  // JAVITH 04-12-2026,SuMu: Scaled up payment modal width/height for better touch ergonomics on POS terminals
   paymentModalCard: {
-    width: '100%',
-    maxWidth: 980,
+    width: '96%',
+    maxWidth: 1180,
+    minHeight: '84%',
+    maxHeight: '95%',
     backgroundColor: '#FFFFFF',
-    borderRadius: 12,
+    borderRadius: 14,
     overflow: 'hidden',
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 12 },
@@ -1429,7 +1433,7 @@ const styles = StyleSheet.create({
     flexDirection: 'column',
   },
   headerBar: {
-    height: 48,
+    height: 54,
     backgroundColor: '#7A0C2E',
     flexDirection: 'row',
     alignItems: 'center',
@@ -1460,9 +1464,10 @@ const styles = StyleSheet.create({
     borderRadius: 6,
   },
   bodySplit: {
+    flex: 1,
     flexDirection: 'row',
-    padding: 12,
-    gap: 12,
+    padding: 14,
+    gap: 14,
     backgroundColor: '#F8FAFC',
   },
 
@@ -1476,7 +1481,6 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     display: 'flex',
     flexDirection: 'column',
-    maxHeight: 460,
   },
   tableHeaderRow: {
     flexDirection: 'row',
@@ -1500,7 +1504,7 @@ const styles = StyleSheet.create({
   },
   tableDataRow: {
     flexDirection: 'row',
-    height: 52,
+    height: 60,
     paddingHorizontal: 14,
     gap: 8,
     alignItems: 'center',
@@ -1695,15 +1699,16 @@ const styles = StyleSheet.create({
 
   // Controls Row: Quick Cash Presets + Modern 4x4 Keypad
   controlsRow: {
+    flex: 1,
+    minHeight: 280,
     flexDirection: 'row',
     gap: 10,
-    height: 250,
   },
   presetsStack: {
-    width: 105,
+    width: 124,
     display: 'flex',
     flexDirection: 'column',
-    gap: 6,
+    gap: 8,
     justifyContent: 'space-between',
   },
   presetCashBtn: {
@@ -1722,7 +1727,7 @@ const styles = StyleSheet.create({
     opacity: 0.5,
   },
   presetCashText: {
-    fontSize: 14,
+    fontSize: 16,
     fontWeight: '800',
     color: '#78350F',
   },
@@ -1758,7 +1763,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   numKeyText: {
-    fontSize: 17,
+    fontSize: 21,
     fontWeight: '800',
     color: '#0F172A',
   },
@@ -1766,7 +1771,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#F1F5F9',
   },
   numKeySpecialText: {
-    fontSize: 18,
+    fontSize: 22,
     fontWeight: '800',
     color: '#334155',
   },
@@ -1779,7 +1784,7 @@ const styles = StyleSheet.create({
     borderColor: '#FECACA',
   },
   numKeyClearText: {
-    fontSize: 13,
+    fontSize: 15,
     fontWeight: '800',
     color: '#DC2626',
   },
@@ -1787,18 +1792,20 @@ const styles = StyleSheet.create({
   // Actions Footer
   actionsFooter: {
     flexDirection: 'row',
-    gap: 8,
-    height: 48,
-    marginTop: 4,
+    gap: 12,
+    paddingHorizontal: 14,
+    paddingBottom: 14,
+    paddingTop: 4,
+    backgroundColor: '#F8FAFC',
   },
   actionBtn: {
     flex: 1,
-    borderRadius: 6,
+    borderRadius: 8,
     flexDirection: 'row',
     justifyContent: 'center',
     alignItems: 'center',
     gap: 6,
-    height: 48,
+    height: 62,
   },
   saveWithPrintBtn: {
     backgroundColor: '#15803D',
