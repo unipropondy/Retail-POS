@@ -1789,23 +1789,27 @@ const styles = StyleSheet.create({
     color: '#DC2626',
   },
 
-  // Actions Footer
+  // JAVITH 04-12-2026,SuMu: Compact right-aligned footer bar for Save/Cancel buttons
   actionsFooter: {
     flexDirection: 'row',
-    gap: 12,
-    paddingHorizontal: 14,
-    paddingBottom: 14,
-    paddingTop: 4,
-    backgroundColor: '#F8FAFC',
+    justifyContent: 'flex-end',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    backgroundColor: '#FFFFFF',
+    borderTopWidth: 1,
+    borderTopColor: '#E2E8F0',
   },
   actionBtn: {
-    flex: 1,
     borderRadius: 8,
     flexDirection: 'row',
     justifyContent: 'center',
     alignItems: 'center',
     gap: 6,
-    height: 62,
+    height: 44,
+    paddingHorizontal: 20,
+    minWidth: 150,
   },
   saveWithPrintBtn: {
     backgroundColor: '#15803D',
@@ -1814,8 +1818,8 @@ const styles = StyleSheet.create({
     backgroundColor: '#0369A1',
   },
   cancelBtn: {
-    flex: 0.75,
-    backgroundColor: '#475569',
+    // JAVITH 04-12-2026,SuMu: Changed Cancel button color to red (#DC2626) for clear visual distinction
+    backgroundColor: '#DC2626',
   },
   actionBtnText: {
     color: '#FFFFFF',
