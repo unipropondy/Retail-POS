@@ -8,7 +8,7 @@
 //              with specialized controls (Switch, Number, Text, Masked Secrets).
 // ==============================================================================
 
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import {
   StyleSheet,
   View,
@@ -20,10 +20,14 @@ import {
   ActivityIndicator,
   Alert,
   Platform,
+  Modal,
 } from "react-native";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { useAppConfig } from "../config/ConfigContext";
 import { ConfigCategory, AppConfig, ConfigItemMetadata } from "../config/configTypes";
+import { getBackendBaseUrl } from "../config/appConfig";
+
+const API_URL = getBackendBaseUrl();
 
 interface AppConfigScreenProps {
   onClose: () => void;
@@ -52,6 +56,36 @@ export default function AppConfigScreen({ onClose }: AppConfigScreenProps) {
   const [saveStatus, setSaveStatus] = useState<{ type: "success" | "error"; msg: string } | null>(null);
   const [isTestingPrinter, setIsTestingPrinter] = useState(false);
   const [isTestingDrawer, setIsTestingDrawer] = useState(false);
+  // JAVITH 04-12-2026,SuMu: Dynamically fetch installed Windows printers from GET /api/print/printers (no hardcoded list)
+  const [installedPrinters, setInstalledPrinters] = useState<string[]>([]);
+  const [defaultPrinterName, setDefaultPrinterName] = useState<string>("");
+  const [isLoadingPrinters, setIsLoadingPrinters] = useState<boolean>(false);
+  const [showPrinterPicker, setShowPrinterPicker] = useState<boolean>(false);
+
+  const fetchInstalledPrinters = async () => {
+    setIsLoadingPrinters(true);
+    try {
+      const res = await fetch(`${API_URL}/api/print/printers`);
+      const data = await res.json();
+      if (res.ok && data.success) {
+        const list = Array.isArray(data.printers)
+          ? data.printers.map((p: any) => String(p).trim()).filter(Boolean)
+          : [];
+        setInstalledPrinters(list);
+        if (data.defaultPrinter) {
+          setDefaultPrinterName(String(data.defaultPrinter).trim());
+        }
+      }
+    } catch {
+      // Non-fatal if backend offline
+    } finally {
+      setIsLoadingPrinters(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchInstalledPrinters();
+  }, []);
 
   // Group items by category
   const filteredItems = useMemo(() => {
@@ -437,6 +471,34 @@ export default function AppConfigScreen({ onClose }: AppConfigScreenProps) {
                             thumbColor={currentVal === "Y" ? "#22c55e" : "#f8fafc"}
                           />
                         </View>
+                      ) : item.key === "ReceiptPrinter" ? (
+                        <View style={styles.printerDropdownRow}>
+                          <TouchableOpacity
+                            style={styles.printerDropdownBtn}
+                            onPress={() => {
+                              if (installedPrinters.length === 0) fetchInstalledPrinters();
+                              setShowPrinterPicker(true);
+                            }}
+                            activeOpacity={0.75}
+                          >
+                            <MaterialCommunityIcons name="printer-outline" size={16} color="#475569" />
+                            <Text style={styles.printerDropdownText} numberOfLines={1}>
+                              {String(currentVal || "").trim() || "Select PC Printer..."}
+                            </Text>
+                            <MaterialCommunityIcons name="chevron-down" size={18} color="#64748b" />
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            style={styles.printerRefreshBtn}
+                            onPress={fetchInstalledPrinters}
+                            activeOpacity={0.75}
+                          >
+                            {isLoadingPrinters ? (
+                              <ActivityIndicator size="small" color="#3d6c46" />
+                            ) : (
+                              <MaterialCommunityIcons name="refresh" size={17} color="#3d6c46" />
+                            )}
+                          </TouchableOpacity>
+                        </View>
                       ) : item.type === "number" ? (
                         <TextInput
                           style={styles.numberInput}
@@ -466,6 +528,114 @@ export default function AppConfigScreen({ onClose }: AppConfigScreenProps) {
           )}
         </View>
       </View>
+
+      {/* JAVITH 04-12-2026,SuMu: Installed PC Printers Dropdown Modal */}
+      <Modal
+        visible={showPrinterPicker}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowPrinterPicker(false)}
+      >
+        <TouchableOpacity
+          style={styles.printerModalBackdrop}
+          activeOpacity={1}
+          onPress={() => setShowPrinterPicker(false)}
+        >
+          <View
+            style={styles.printerModalCard}
+            onStartShouldSetResponder={() => true}
+            onTouchEnd={(e) => e.stopPropagation()}
+          >
+            <View style={styles.printerModalHeader}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                <MaterialCommunityIcons name="printer-search" size={20} color="#1e293b" />
+                <Text style={styles.printerModalTitle}>Select Installed PC Printer</Text>
+              </View>
+              <TouchableOpacity
+                onPress={fetchInstalledPrinters}
+                style={styles.printerRefreshBtn}
+              >
+                {isLoadingPrinters ? (
+                  <ActivityIndicator size="small" color="#3d6c46" />
+                ) : (
+                  <MaterialCommunityIcons name="refresh" size={17} color="#3d6c46" />
+                )}
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView style={{ maxHeight: 320 }}>
+              {isLoadingPrinters && installedPrinters.length === 0 ? (
+                <View style={{ padding: 24, alignItems: "center" }}>
+                  <ActivityIndicator size="small" color="#3d6c46" />
+                  <Text style={{ marginTop: 8, color: "#64748b", fontSize: 13 }}>
+                    Scanning Windows printers...
+                  </Text>
+                </View>
+              ) : installedPrinters.length === 0 ? (
+                <View style={{ padding: 24, alignItems: "center" }}>
+                  <Text style={{ color: "#64748b", fontSize: 13, textAlign: "center" }}>
+                    No installed printers found on this PC.
+                  </Text>
+                </View>
+              ) : (
+                installedPrinters.map((printerName) => {
+                  const activePrinter = String(
+                    ("ReceiptPrinter" in editedValues
+                      ? editedValues.ReceiptPrinter
+                      : config.ReceiptPrinter) || ""
+                  ).trim();
+                  const isSelected = activePrinter.toUpperCase() === printerName.toUpperCase();
+                  const isDefault =
+                    defaultPrinterName &&
+                    defaultPrinterName.toUpperCase() === printerName.toUpperCase();
+                  return (
+                    <TouchableOpacity
+                      key={printerName}
+                      style={[
+                        styles.printerOptionRow,
+                        isSelected && styles.printerOptionRowActive,
+                      ]}
+                      onPress={() => {
+                        handleChange("ReceiptPrinter", printerName);
+                        setShowPrinterPicker(false);
+                      }}
+                    >
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flex: 1 }}>
+                        <MaterialCommunityIcons
+                          name={isSelected ? "check-circle" : "printer-outline"}
+                          size={18}
+                          color={isSelected ? "#16a34a" : "#64748b"}
+                        />
+                        <Text
+                          style={[
+                            styles.printerOptionText,
+                            isSelected && { fontWeight: "700", color: "#14532d" },
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {printerName}
+                        </Text>
+                      </View>
+                      {isDefault ? (
+                        <View style={styles.printerDefaultBadge}>
+                          <Text style={styles.printerDefaultBadgeText}>Default</Text>
+                        </View>
+                      ) : null}
+                    </TouchableOpacity>
+                  );
+                })
+              )}
+            </ScrollView>
+
+            <TouchableOpacity
+              style={styles.printerModalCloseBtn}
+              onPress={() => setShowPrinterPicker(false)}
+            >
+              <Text style={styles.printerModalCloseText}>Close</Text>
+            </TouchableOpacity>
+          </View>
+        </TouchableOpacity>
+      </Modal>
     </View>
   );
 }
@@ -738,5 +908,119 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     alignItems: "center",
     paddingVertical: 40,
+  },
+  printerDropdownRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  printerDropdownBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    minWidth: 230,
+    maxWidth: 280,
+    height: 38,
+    paddingHorizontal: 12,
+    backgroundColor: "#f8fafc",
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: "#cbd5e1",
+  },
+  printerDropdownText: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: "600",
+    color: "#0f172a",
+  },
+  printerRefreshBtn: {
+    width: 36,
+    height: 38,
+    borderRadius: 8,
+    backgroundColor: "#f0fdf4",
+    borderWidth: 1,
+    borderColor: "#bbf7d0",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  printerModalBackdrop: {
+    flex: 1,
+    backgroundColor: "rgba(15, 23, 42, 0.45)",
+    justifyContent: "center",
+    alignItems: "center",
+    padding: 20,
+  },
+  printerModalCard: {
+    width: "100%",
+    maxWidth: 460,
+    backgroundColor: "#ffffff",
+    borderRadius: 14,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: "#e2e8f0",
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.2,
+    shadowRadius: 20,
+    elevation: 16,
+  },
+  printerModalHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingBottom: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: "#e2e8f0",
+    marginBottom: 8,
+  },
+  printerModalTitle: {
+    fontSize: 15,
+    fontWeight: "700",
+    color: "#0f172a",
+  },
+  printerOptionRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingVertical: 11,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    marginVertical: 2,
+  },
+  printerOptionRowActive: {
+    backgroundColor: "#f0fdf4",
+    borderWidth: 1,
+    borderColor: "#86efac",
+  },
+  printerOptionText: {
+    fontSize: 13.5,
+    color: "#1e293b",
+    fontWeight: "500",
+  },
+  printerDefaultBadge: {
+    backgroundColor: "#eff6ff",
+    borderWidth: 1,
+    borderColor: "#bfdbfe",
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 999,
+  },
+  printerDefaultBadgeText: {
+    fontSize: 11,
+    fontWeight: "700",
+    color: "#1d4ed8",
+  },
+  printerModalCloseBtn: {
+    marginTop: 12,
+    height: 40,
+    borderRadius: 8,
+    backgroundColor: "#f1f5f9",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  printerModalCloseText: {
+    fontSize: 13,
+    fontWeight: "700",
+    color: "#334155",
   },
 });

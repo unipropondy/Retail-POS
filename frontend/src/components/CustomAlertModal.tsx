@@ -331,15 +331,14 @@ export default function CustomAlertModal({
                     {act.icon ? (
                       <MaterialCommunityIcons
                         name={act.icon as any}
-                        size={16}
+                        size={18}
                         color={txtColor}
-                        style={{ marginRight: 4 }}
                       />
                     ) : null}
                     <Text
                       style={[
                         styles.confirmBtnText,
-                        { color: txtColor, fontSize: 13 },
+                        { color: txtColor, fontSize: 14 },
                       ]}
                     >
                       {act.text}
@@ -466,29 +465,38 @@ const styles = StyleSheet.create({
       default: undefined,
     }),
   },
+  // JAVITH 04-12-2026,SuMu: Increased dialog button height, padding, and text size for better touch ergonomics
   dialogActions: {
     flexDirection: "row",
-    gap: 10,
+    gap: 12,
     paddingHorizontal: 20,
-    paddingBottom: 18,
-    paddingTop: 2,
+    paddingBottom: 20,
+    paddingTop: 4,
   },
   cancelBtn: {
     flex: 1,
-    height: 38,
-    borderRadius: 8,
+    minHeight: 50,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    borderRadius: 10,
+    flexDirection: "row",
+    gap: 6,
     alignItems: "center",
     justifyContent: "center",
     borderWidth: 1,
   },
   cancelBtnText: {
-    fontSize: 13,
-    fontWeight: "600",
+    fontSize: 14,
+    fontWeight: "700",
   },
   confirmBtn: {
     flex: 1,
-    height: 38,
-    borderRadius: 8,
+    minHeight: 50,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    borderRadius: 10,
+    flexDirection: "row",
+    gap: 6,
     alignItems: "center",
     justifyContent: "center",
     shadowColor: "#000",

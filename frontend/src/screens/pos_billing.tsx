@@ -930,6 +930,12 @@ export default function PosBillingScreen({
   const openSecondDisplay = async (isAutoLaunch = false) => {
     if (Platform.OS !== "web" || typeof window === "undefined") return;
     const activeTerm = String(terminalCode || "").trim().toUpperCase();
+    if (!activeTerm) {
+      if (!isAutoLaunch) {
+        showAlert("Terminal Missing", "Terminal code is required to open Customer Display.", "warning");
+      }
+      return;
+    }
     const url = `${window.location.origin}/?mode=customer-display&terminal=${encodeURIComponent(
       activeTerm
     )}`;
@@ -945,12 +951,16 @@ export default function PosBillingScreen({
     }
 
     let features = "popup=yes,width=1280,height=800,left=100,top=80";
+    let singleMonitorDetected = false;
     try {
       const getScreenDetails = (window as any).getScreenDetails;
       if (typeof getScreenDetails === "function") {
         const details = await getScreenDetails();
         const screens = details?.screens || [];
         const displayIdx = Number(config?.DisplayNo ?? 1);
+        if (screens.length <= 1) {
+          singleMonitorDetected = true;
+        }
         const targetScreen =
           screens[displayIdx] || (screens.length > 1 ? screens[1] : null);
         if (targetScreen) {
@@ -963,6 +973,13 @@ export default function PosBillingScreen({
     if (win) {
       secondDisplayWindowRef.current = win;
       setTimeout(() => pushCustomerDisplay(), 500);
+      if (singleMonitorDetected && !isAutoLaunch) {
+        showAlert(
+          "Second Display Not Detected",
+          "Only one monitor detected; opened Customer Display preview on the current screen.",
+          "warning"
+        );
+      }
     } else if (!isAutoLaunch) {
       showAlert(
         "Popup Blocked",
@@ -986,13 +1003,19 @@ export default function PosBillingScreen({
         setDualDisplayEnabled(isDual);
 
         if (session?.terminal) {
+          const custDispReq = Boolean(session.terminal.custDisplayRequired);
+          const cusPort = String(session.terminal.cusDisplayPortNo || "").trim();
           setPoleDisplayConfig({
-            custDisplayRequired: Boolean(session.terminal.custDisplayRequired),
-            cusDisplayPortNo: String(session.terminal.cusDisplayPortNo || ""),
+            custDisplayRequired: custDispReq,
+            cusDisplayPortNo: cusPort,
             customerDisplayType: String(
               session.terminal.customerDisplayType || ""
             ),
           });
+          // JAVITH 04-12-2026,SuMu: Match frmPos1.vb L276-283 validation when CustDisplayRequired=1 without port
+          if (custDispReq && !cusPort) {
+            showAlert("Customer Display", "Customer Display port not set.", "warning");
+          }
         }
 
         if (
@@ -2446,6 +2469,15 @@ export default function PosBillingScreen({
 
     try {
       const activeTerm = (terminalCode || "").trim();
+      // JAVITH 04-12-2026,SuMu: Ensure Second Display & Pole Display reset to IDLE on F2 Clear
+      displayCompletionLockUntilRef.current = 0;
+      if (activeTerm) {
+        fetch(`${API_URL}/api/display/clear`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ terminalCode: activeTerm, poleConfig: poleDisplayConfig }),
+        }).catch(() => {});
+      }
       const activeCashier = (cashierName || "").trim();
 
       const response = await fetch(`${API_URL}/api/pos/clear`, {
@@ -7675,82 +7707,103 @@ export default function PosBillingScreen({
               </View>
             </View>
 
-            {/* Desktop-POS Function Key Grid */}
+            {/* JAVITH 04-12-2026,SuMu: Color-coded POS Function Key Grid with category tints, icons & hotkey badges */}
             <View style={styles.menuGridContainer}>
               {/* Row 1 */}
               <View style={styles.menuGridRow}>
                 {/* F3 Void Bill */}
                 <TouchableOpacity
-                  style={styles.menuGridTile}
+                  style={[styles.menuGridTile, styles.tileRed]}
                   onPress={() => {
                     setShowMoreMenuModal(false);
                     setShowVoidBillModal(true);
                   }}
                   activeOpacity={0.8}
                 >
-                  <Text style={styles.menuGridTileKey}>F3</Text>
-                  <Text style={styles.menuGridTileLabel}>Void Bill</Text>
+                  <View style={styles.menuGridTileTop}>
+                    <MaterialCommunityIcons name="file-cancel-outline" size={20} color="#dc2626" />
+                    <View style={[styles.menuGridKeyPill, { backgroundColor: "#fee2e2" }]}>
+                      <Text style={[styles.menuGridKeyPillText, { color: "#b91c1c" }]}>F3</Text>
+                    </View>
+                  </View>
+                  <Text style={[styles.menuGridTileLabel, { color: "#7f1d1d" }]}>Void Bill</Text>
                 </TouchableOpacity>
 
                 {/* Sales Man */}
                 <TouchableOpacity
-                  style={styles.menuGridTile}
+                  style={[styles.menuGridTile, styles.tileViolet]}
                   onPress={() => {
                     setShowMoreMenuModal(false);
                     setShowSalesmanModal(true);
                   }}
                   activeOpacity={0.8}
                 >
-                  <Text style={styles.menuGridTileLabelSingle}>Sales Man</Text>
+                  <View style={styles.menuGridTileTop}>
+                    <MaterialCommunityIcons name="account-tie-outline" size={20} color="#7c3aed" />
+                  </View>
+                  <Text style={[styles.menuGridTileLabel, { color: "#4c1d95" }]}>Sales Man</Text>
                 </TouchableOpacity>
 
                 {/* F9 Exchange */}
                 <TouchableOpacity
                   style={[
                     styles.menuGridTile,
+                    styles.tileAmber,
                     isExchangeMode && styles.menuGridTileActiveBorder,
                   ]}
                   onPress={triggerExchangeMode}
                   activeOpacity={0.8}
                 >
-                  <Text style={styles.menuGridTileKey}>F9</Text>
-                  <Text style={styles.menuGridTileLabel}>Exchange</Text>
+                  <View style={styles.menuGridTileTop}>
+                    <MaterialCommunityIcons name="swap-horizontal" size={20} color="#d97706" />
+                    <View style={[styles.menuGridKeyPill, { backgroundColor: "#fef3c7" }]}>
+                      <Text style={[styles.menuGridKeyPillText, { color: "#b45309" }]}>F9</Text>
+                    </View>
+                  </View>
+                  <Text style={[styles.menuGridTileLabel, { color: "#78350f" }]}>Exchange</Text>
                 </TouchableOpacity>
 
                 {/* Total Sales */}
                 <TouchableOpacity
-                  style={styles.menuGridTile}
+                  style={[styles.menuGridTile, styles.tileBlue]}
                   onPress={() => {
                     setShowMoreMenuModal(false);
                     setShowTotalSalesModal(true);
                   }}
                   activeOpacity={0.8}
                 >
-                  <Text style={styles.menuGridTileLabelSingle}>
-                    Total Sales
-                  </Text>
+                  <View style={styles.menuGridTileTop}>
+                    <MaterialCommunityIcons name="chart-bar" size={20} color="#2563eb" />
+                  </View>
+                  <Text style={[styles.menuGridTileLabel, { color: "#1e3a8a" }]}>Total Sales</Text>
                 </TouchableOpacity>
 
                 {/* F1 RePrint */}
                 <TouchableOpacity
-                  style={styles.menuGridTile}
+                  style={[styles.menuGridTile, styles.tileEmerald]}
                   onPress={() => {
                     setShowMoreMenuModal(false);
                     handleF1Reprint();
                   }}
                   activeOpacity={0.8}
                 >
-                  <Text style={styles.menuGridTileKey}>F1</Text>
-                  <Text style={styles.menuGridTileLabel}>RePrint</Text>
+                  <View style={styles.menuGridTileTop}>
+                    <MaterialCommunityIcons name="printer-outline" size={20} color="#059669" />
+                    <View style={[styles.menuGridKeyPill, { backgroundColor: "#d1fae5" }]}>
+                      <Text style={[styles.menuGridKeyPillText, { color: "#047857" }]}>F1</Text>
+                    </View>
+                  </View>
+                  <Text style={[styles.menuGridTileLabel, { color: "#064e3b" }]}>RePrint</Text>
                 </TouchableOpacity>
               </View>
 
               {/* Row 2 */}
               <View style={styles.menuGridRow}>
-                {/* Print ON (Highlighted border when Active) */}
+                {/* Print ON */}
                 <TouchableOpacity
                   style={[
                     styles.menuGridTile,
+                    styles.tileEmerald,
                     isPrintOn && styles.menuGridTileActiveBorder,
                   ]}
                   onPress={() => {
@@ -7763,13 +7816,17 @@ export default function PosBillingScreen({
                   }}
                   activeOpacity={0.8}
                 >
-                  <Text style={styles.menuGridTileLabelSingle}>Print ON</Text>
+                  <View style={styles.menuGridTileTop}>
+                    <MaterialCommunityIcons name="printer-check" size={20} color="#059669" />
+                  </View>
+                  <Text style={[styles.menuGridTileLabel, { color: "#064e3b" }]}>Print ON</Text>
                 </TouchableOpacity>
 
-                {/* Print OFF (Highlighted border when Inactive) */}
+                {/* Print OFF */}
                 <TouchableOpacity
                   style={[
                     styles.menuGridTile,
+                    styles.tileEmerald,
                     !isPrintOn && styles.menuGridTileActiveBorder,
                   ]}
                   onPress={() => {
@@ -7782,46 +7839,61 @@ export default function PosBillingScreen({
                   }}
                   activeOpacity={0.8}
                 >
-                  <Text style={styles.menuGridTileLabelSingle}>Print OFF</Text>
+                  <View style={styles.menuGridTileTop}>
+                    <MaterialCommunityIcons name="printer-off-outline" size={20} color="#059669" />
+                  </View>
+                  <Text style={[styles.menuGridTileLabel, { color: "#064e3b" }]}>Print OFF</Text>
                 </TouchableOpacity>
 
                 {/* Settlement */}
                 <TouchableOpacity
-                  style={styles.menuGridTile}
+                  style={[styles.menuGridTile, styles.tileBlue]}
                   onPress={() => {
                     setShowMoreMenuModal(false);
                     setShowSettlementModal(true);
                   }}
                   activeOpacity={0.8}
                 >
-                  <Text style={styles.menuGridTileLabelSingle}>Settlement</Text>
+                  <View style={styles.menuGridTileTop}>
+                    <MaterialCommunityIcons name="calculator-variant-outline" size={20} color="#2563eb" />
+                  </View>
+                  <Text style={[styles.menuGridTileLabel, { color: "#1e3a8a" }]}>Settlement</Text>
                 </TouchableOpacity>
 
                 {/* F11 Price Change */}
                 <TouchableOpacity
-                  style={styles.menuGridTile}
+                  style={[styles.menuGridTile, styles.tileAmber]}
                   onPress={() => {
                     setShowMoreMenuModal(false);
                     handlePriceChangeClick();
                   }}
                   activeOpacity={0.8}
                 >
-                  <Text style={styles.menuGridTileKey}>F11</Text>
-                  <Text style={styles.menuGridTileLabel}>Price Change</Text>
+                  <View style={styles.menuGridTileTop}>
+                    <MaterialCommunityIcons name="tag-edit-outline" size={20} color="#d97706" />
+                    <View style={[styles.menuGridKeyPill, { backgroundColor: "#fef3c7" }]}>
+                      <Text style={[styles.menuGridKeyPillText, { color: "#b45309" }]}>F11</Text>
+                    </View>
+                  </View>
+                  <Text style={[styles.menuGridTileLabel, { color: "#78350f" }]}>Price Change</Text>
                 </TouchableOpacity>
 
                 {/* Paymode Change */}
                 <TouchableOpacity
-                  style={styles.menuGridTile}
+                  style={[styles.menuGridTile, styles.tileCyan]}
                   onPress={() => {
                     setShowMoreMenuModal(false);
                     setShowPaymodeModificationModal(true);
                   }}
                   activeOpacity={0.8}
                 >
-                  <Text style={styles.menuGridTileKey}>Shift+PgDn</Text>
-                  <Text style={styles.menuGridTileLabel}>Paymode</Text>
-                  <Text style={styles.menuGridTileLabel}>Change</Text>
+                  <View style={styles.menuGridTileTop}>
+                    <MaterialCommunityIcons name="credit-card-sync-outline" size={20} color="#0891b2" />
+                    <View style={[styles.menuGridKeyPill, { backgroundColor: "#cffafe" }]}>
+                      <Text style={[styles.menuGridKeyPillText, { color: "#0e7490" }]}>Shft+PgDn</Text>
+                    </View>
+                  </View>
+                  <Text style={[styles.menuGridTileLabel, { color: "#164e63" }]}>Paymode Chg</Text>
                 </TouchableOpacity>
               </View>
 
@@ -7829,20 +7901,25 @@ export default function PosBillingScreen({
               <View style={styles.menuGridRow}>
                 {/* Expenses */}
                 <TouchableOpacity
-                  style={styles.menuGridTile}
+                  style={[styles.menuGridTile, styles.tileCyan]}
                   onPress={() => {
                     setShowMoreMenuModal(false);
                     setShowExpenseModal(true);
                   }}
                   activeOpacity={0.8}
                 >
-                  <Text style={styles.menuGridTileKey}>Ctrl+E</Text>
-                  <Text style={styles.menuGridTileLabelSingle}>Expenses</Text>
+                  <View style={styles.menuGridTileTop}>
+                    <MaterialCommunityIcons name="cash-minus" size={20} color="#0891b2" />
+                    <View style={[styles.menuGridKeyPill, { backgroundColor: "#cffafe" }]}>
+                      <Text style={[styles.menuGridKeyPillText, { color: "#0e7490" }]}>Ctrl+E</Text>
+                    </View>
+                  </View>
+                  <Text style={[styles.menuGridTileLabel, { color: "#164e63" }]}>Expenses</Text>
                 </TouchableOpacity>
 
                 {/* F5 Discount */}
                 <TouchableOpacity
-                  style={styles.menuGridTile}
+                  style={[styles.menuGridTile, styles.tileAmber]}
                   onPress={() => {
                     setShowMoreMenuModal(false);
                     if (cart.length === 0) {
@@ -7857,27 +7934,35 @@ export default function PosBillingScreen({
                   }}
                   activeOpacity={0.8}
                 >
-                  <Text style={styles.menuGridTileKey}>F5</Text>
-                  <Text style={styles.menuGridTileLabel}>Discount</Text>
+                  <View style={styles.menuGridTileTop}>
+                    <MaterialCommunityIcons name="percent-outline" size={20} color="#d97706" />
+                    <View style={[styles.menuGridKeyPill, { backgroundColor: "#fef3c7" }]}>
+                      <Text style={[styles.menuGridKeyPillText, { color: "#b45309" }]}>F5</Text>
+                    </View>
+                  </View>
+                  <Text style={[styles.menuGridTileLabel, { color: "#78350f" }]}>Discount</Text>
                 </TouchableOpacity>
 
                 {/* Denomination Check */}
                 <TouchableOpacity
-                  style={styles.menuGridTile}
+                  style={[styles.menuGridTile, styles.tileBlue]}
                   onPress={() => {
                     setShowMoreMenuModal(false);
                     setShowDenominationModal(true);
                   }}
                   activeOpacity={0.8}
                 >
-                  <Text style={styles.menuGridTileLabel}>Denomination</Text>
-                  <Text style={styles.menuGridTileLabel}>Check</Text>
+                  <View style={styles.menuGridTileTop}>
+                    <MaterialCommunityIcons name="cash-multiple" size={20} color="#2563eb" />
+                  </View>
+                  <Text style={[styles.menuGridTileLabel, { color: "#1e3a8a" }]}>Denomination</Text>
                 </TouchableOpacity>
 
                 {/* F12 Auto / Manual Toggle */}
                 <TouchableOpacity
                   style={[
                     styles.menuGridTile,
+                    styles.tileEmerald,
                     isAutoMode
                       ? styles.menuGridTileActiveBorder
                       : {
@@ -7892,32 +7977,34 @@ export default function PosBillingScreen({
                   }}
                   activeOpacity={0.8}
                 >
-                  <Text
-                    style={[
-                      styles.menuGridTileKey,
-                      !isAutoMode && { color: "#d97706" },
-                    ]}
-                  >
-                    F12
-                  </Text>
-                  <Text
-                    style={[
-                      styles.menuGridTileLabel,
-                      !isAutoMode && { color: "#b45309", fontWeight: "900" },
-                    ]}
-                  >
-                    {isAutoMode ? "Auto" : "Manual"}
+                  <View style={styles.menuGridTileTop}>
+                    <MaterialCommunityIcons
+                      name={isAutoMode ? "lightning-bolt" : "hand-back-right-outline"}
+                      size={20}
+                      color={isAutoMode ? "#059669" : "#d97706"}
+                    />
+                    <View style={[styles.menuGridKeyPill, { backgroundColor: isAutoMode ? "#d1fae5" : "#fef3c7" }]}>
+                      <Text style={[styles.menuGridKeyPillText, { color: isAutoMode ? "#047857" : "#b45309" }]}>F12</Text>
+                    </View>
+                  </View>
+                  <Text style={[styles.menuGridTileLabel, { color: isAutoMode ? "#064e3b" : "#92400e" }]}>
+                    {isAutoMode ? "Auto Mode" : "Manual"}
                   </Text>
                 </TouchableOpacity>
 
                 {/* Cash Drawer (PgUp) */}
                 <TouchableOpacity
-                  style={styles.menuGridTile}
+                  style={[styles.menuGridTile, styles.tileEmerald]}
                   onPress={handleCashDrawerClick}
                   activeOpacity={0.8}
                 >
-                  <Text style={styles.menuGridTileKey}>PgUp</Text>
-                  <Text style={styles.menuGridTileLabel}>Cash Drawer</Text>
+                  <View style={styles.menuGridTileTop}>
+                    <MaterialCommunityIcons name="inbox-arrow-up-outline" size={20} color="#059669" />
+                    <View style={[styles.menuGridKeyPill, { backgroundColor: "#d1fae5" }]}>
+                      <Text style={[styles.menuGridKeyPillText, { color: "#047857" }]}>PgUp</Text>
+                    </View>
+                  </View>
+                  <Text style={[styles.menuGridTileLabel, { color: "#064e3b" }]}>Cash Drawer</Text>
                 </TouchableOpacity>
               </View>
 
@@ -7925,7 +8012,7 @@ export default function PosBillingScreen({
               <View style={styles.menuGridRow}>
                 {/* Day End */}
                 <TouchableOpacity
-                  style={styles.menuGridTile}
+                  style={[styles.menuGridTile, styles.tileBlue]}
                   onPress={async () => {
                     setShowMoreMenuModal(false);
 
@@ -7993,12 +8080,15 @@ export default function PosBillingScreen({
                   }}
                   activeOpacity={0.8}
                 >
-                  <Text style={styles.menuGridTileLabelSingle}>Day End</Text>
+                  <View style={styles.menuGridTileTop}>
+                    <MaterialCommunityIcons name="calendar-check-outline" size={20} color="#2563eb" />
+                  </View>
+                  <Text style={[styles.menuGridTileLabel, { color: "#1e3a8a" }]}>Day End</Text>
                 </TouchableOpacity>
 
                 {/* Reset */}
                 <TouchableOpacity
-                  style={styles.menuGridTile}
+                  style={[styles.menuGridTile, styles.tileRed]}
                   onPress={() => {
                     setShowMoreMenuModal(false);
                     setSkuCode("");
@@ -8013,45 +8103,59 @@ export default function PosBillingScreen({
                   }}
                   activeOpacity={0.8}
                 >
-                  <Text style={styles.menuGridTileLabelSingle}>Reset</Text>
+                  <View style={styles.menuGridTileTop}>
+                    <MaterialCommunityIcons name="refresh" size={20} color="#dc2626" />
+                  </View>
+                  <Text style={[styles.menuGridTileLabel, { color: "#7f1d1d" }]}>Reset</Text>
                 </TouchableOpacity>
 
                 {/* Refund */}
                 <TouchableOpacity
                   style={[
                     styles.menuGridTile,
+                    styles.tileRed,
                     isRefundMode && styles.menuGridTileActiveBorder,
                   ]}
                   onPress={handleRefundClick}
                   activeOpacity={0.8}
                 >
-                  <Text style={styles.menuGridTileLabelSingle}>Refund</Text>
+                  <View style={styles.menuGridTileTop}>
+                    <MaterialCommunityIcons name="cash-refund" size={20} color="#dc2626" />
+                  </View>
+                  <Text style={[styles.menuGridTileLabel, { color: "#7f1d1d" }]}>Refund</Text>
                 </TouchableOpacity>
 
                 {/* Customer Receipts */}
                 <TouchableOpacity
-                  style={styles.menuGridTile}
+                  style={[styles.menuGridTile, styles.tileViolet]}
                   onPress={() => {
                     setShowMoreMenuModal(false);
                     setShowCustomerReceiptsModal(true);
                   }}
                   activeOpacity={0.8}
                 >
-                  <Text style={styles.menuGridTileLabel}>Customer</Text>
-                  <Text style={styles.menuGridTileLabel}>Receipts</Text>
+                  <View style={styles.menuGridTileTop}>
+                    <MaterialCommunityIcons name="receipt-text-outline" size={20} color="#7c3aed" />
+                  </View>
+                  <Text style={[styles.menuGridTileLabel, { color: "#4c1d95" }]}>Cust Receipts</Text>
                 </TouchableOpacity>
 
                 {/* F8 Member */}
                 <TouchableOpacity
-                  style={styles.menuGridTile}
+                  style={[styles.menuGridTile, styles.tileViolet]}
                   onPress={() => {
                     setShowMoreMenuModal(false);
                     setShowFindMemberModal(true);
                   }}
                   activeOpacity={0.8}
                 >
-                  <Text style={styles.menuGridTileKey}>F8</Text>
-                  <Text style={styles.menuGridTileLabel}>Member</Text>
+                  <View style={styles.menuGridTileTop}>
+                    <MaterialCommunityIcons name="account-star-outline" size={20} color="#7c3aed" />
+                    <View style={[styles.menuGridKeyPill, { backgroundColor: "#ede9fe" }]}>
+                      <Text style={[styles.menuGridKeyPillText, { color: "#6d28d9" }]}>F8</Text>
+                    </View>
+                  </View>
+                  <Text style={[styles.menuGridTileLabel, { color: "#4c1d95" }]}>Member</Text>
                 </TouchableOpacity>
               </View>
 
@@ -8059,7 +8163,7 @@ export default function PosBillingScreen({
               <View style={styles.menuGridRow}>
                 {/* Upload Offline Transaction */}
                 <TouchableOpacity
-                  style={styles.menuGridTile}
+                  style={[styles.menuGridTile, styles.tileCyan]}
                   onPress={() => {
                     showAlert(
                       "Upload Offline Transaction",
@@ -8069,36 +8173,45 @@ export default function PosBillingScreen({
                   }}
                   activeOpacity={0.8}
                 >
-                  <Text style={styles.menuGridTileLabelSmall}>Upload</Text>
-                  <Text style={styles.menuGridTileLabelSmall}>Offline</Text>
-                  <Text style={styles.menuGridTileLabelSmall}>Transaction</Text>
+                  <View style={styles.menuGridTileTop}>
+                    <MaterialCommunityIcons name="cloud-upload-outline" size={20} color="#0891b2" />
+                  </View>
+                  <Text style={[styles.menuGridTileLabelSmall, { color: "#164e63" }]}>
+                    Upload Offline
+                  </Text>
                 </TouchableOpacity>
 
                 {/* Price Check / Search */}
                 <TouchableOpacity
-                  style={styles.menuGridTile}
+                  style={[styles.menuGridTile, styles.tileAmber]}
                   onPress={() => {
                     setShowMoreMenuModal(false);
                     setShowPriceCheckModal(true);
                   }}
                   activeOpacity={0.8}
                 >
-                  <Text style={styles.menuGridTileLabel}>Price</Text>
-                  <Text style={styles.menuGridTileLabel}>Check</Text>
+                  <View style={styles.menuGridTileTop}>
+                    <MaterialCommunityIcons name="barcode-scan" size={20} color="#d97706" />
+                  </View>
+                  <Text style={[styles.menuGridTileLabel, { color: "#78350f" }]}>Price Check</Text>
                 </TouchableOpacity>
 
                 {/* Repeat Item (Ctrl + X / subRepeatItem) */}
                 <TouchableOpacity
-                  style={styles.menuGridTile}
+                  style={[styles.menuGridTile, styles.tileCyan]}
                   onPress={() => {
                     setShowMoreMenuModal(false);
                     handleRepeatLastItem();
                   }}
                   activeOpacity={0.8}
                 >
-                  <Text style={styles.menuGridTileKey}>Ctrl+X</Text>
-                  <Text style={styles.menuGridTileLabel}>Repeat</Text>
-                  <Text style={styles.menuGridTileLabel}>Item</Text>
+                  <View style={styles.menuGridTileTop}>
+                    <MaterialCommunityIcons name="repeat" size={20} color="#0891b2" />
+                    <View style={[styles.menuGridKeyPill, { backgroundColor: "#cffafe" }]}>
+                      <Text style={[styles.menuGridKeyPillText, { color: "#0e7490" }]}>Ctrl+X</Text>
+                    </View>
+                  </View>
+                  <Text style={[styles.menuGridTileLabel, { color: "#164e63" }]}>Repeat Item</Text>
                 </TouchableOpacity>
 
                 {/* Close (Red/Rose Button) */}
@@ -8107,6 +8220,7 @@ export default function PosBillingScreen({
                   onPress={() => setShowMoreMenuModal(false)}
                   activeOpacity={0.8}
                 >
+                  <MaterialCommunityIcons name="close-circle-outline" size={20} color="#ffffff" />
                   <Text style={styles.menuGridTileCloseText}>Close</Text>
                 </TouchableOpacity>
 
@@ -8245,19 +8359,60 @@ const styles = StyleSheet.create({
   },
   menuGridTile: {
     flex: 1,
-    height: 64,
+    height: 68,
     backgroundColor: "#f8fafc",
-    borderRadius: 10,
+    borderRadius: 12,
     borderWidth: 1,
     borderColor: "#e2e8f0",
-    justifyContent: "center",
+    justifyContent: "space-between",
     alignItems: "center",
-    paddingHorizontal: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 9,
     shadowColor: "#64748b",
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.08,
     shadowRadius: 4,
     elevation: 2,
+  },
+  // JAVITH 04-12-2026,SuMu: Restrained neutral tile surfaces with subtle semantic borders (avoiding rainbow clutter)
+  tileRed: {
+    backgroundColor: "#fff5f5",
+    borderColor: "#fecaca",
+  },
+  tileBlue: {
+    backgroundColor: "#f8fafc",
+    borderColor: "#e2e8f0",
+  },
+  tileAmber: {
+    backgroundColor: "#f8fafc",
+    borderColor: "#e2e8f0",
+  },
+  tileViolet: {
+    backgroundColor: "#f8fafc",
+    borderColor: "#e2e8f0",
+  },
+  tileEmerald: {
+    backgroundColor: "#f8fafc",
+    borderColor: "#e2e8f0",
+  },
+  tileCyan: {
+    backgroundColor: "#f8fafc",
+    borderColor: "#e2e8f0",
+  },
+  menuGridTileTop: {
+    width: "100%",
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  menuGridKeyPill: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  menuGridKeyPillText: {
+    fontSize: 10,
+    fontWeight: "800",
   },
   menuGridTileActiveBorder: {
     borderWidth: 2,

@@ -17,10 +17,36 @@ import {
   StyleSheet,
   ScrollView,
   Platform,
+  Image,
+  Animated,
+  Easing,
 } from "react-native";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { getBackendBaseUrl } from "../config/appConfig";
-import { getSavedTheme, THEMES, ThemeConfig } from "../utils/theme";
+
+// JAVITH 04-12-2026,SuMu: Organic Editorial customer-facing palette (Warm Oatmeal Linen,
+// Deep Forest Ink, Muted Sage, & hairline dividers — clean, airy, zero heavy card clutter).
+const DISPLAY_PALETTE = {
+  bg: "#F5F1EA",
+  headerBg: "#F5F1EA",
+  surface: "#FFFFFF",
+  surfaceWarm: "#EDE7DC",
+  surfaceAlt: "#FAF8F4",
+  border: "#E2DBD0",
+  primary: "#1A2E22",
+  primarySoft: "#E7EFEA",
+  primaryBorder: "#C5D8CC",
+  accent: "#3A6B4C",
+  amber: "#B45309",
+  textDark: "#16241B",
+  textMuted: "#6E776F",
+  promoStageBg: "#EAE3D5",
+};
+
+const EDITORIAL_SERIF = Platform.select({
+  web: 'Georgia, "Playfair Display", "Times New Roman", serif',
+  default: undefined,
+});
 
 const API_URL = getBackendBaseUrl();
 
@@ -38,6 +64,8 @@ export interface CustomerDisplayItem {
 export interface CustomerDisplayState {
   terminalCode: string;
   companyName: string;
+  displayMessage1?: string;
+  displayMessage2?: string;
   status: "IDLE" | "CART" | "PAYMENT" | "PAYNOW_QR" | "COMPLETED";
   items: CustomerDisplayItem[];
   summary: {
@@ -98,24 +126,23 @@ export default function CustomerDisplayScreen({
   terminalCode,
 }: CustomerDisplayScreenProps) {
   const normalizedTerminal = String(terminalCode || "").trim().toUpperCase();
-  const [theme, setTheme] = useState<ThemeConfig>(THEMES[0]);
   const [display, setDisplay] = useState<CustomerDisplayState>({
     ...EMPTY_DISPLAY,
     terminalCode: normalizedTerminal,
   });
   const [clockStr, setClockStr] = useState<string>("");
+  const [dateStr, setDateStr] = useState<string>("");
   const [isConnected, setIsConnected] = useState<boolean>(true);
+  // JAVITH 04-12-2026,SuMu: Idle promo slideshow state (DisplayNew.vb Timer2_Tick / ImagePath parity)
+  const [promoImages, setPromoImages] = useState<string[]>([]);
+  const [promoIntervalSec, setPromoIntervalSec] = useState<number>(5);
+  const [promoIndex, setPromoIndex] = useState<number>(0);
+  const [prevPromoIndex, setPrevPromoIndex] = useState<number>(0);
+  const promoSlideAnim = useRef(new Animated.Value(1)).current;
   const scrollRef = useRef<any>(null);
   const lastBroadcastAtRef = useRef<number>(0);
 
-  // Load saved POS theme
-  useEffect(() => {
-    getSavedTheme().then((saved) => {
-      if (saved) setTheme(saved);
-    });
-  }, []);
-
-  // Live clock tick
+  // Live clock & date tick
   useEffect(() => {
     const updateClock = () => {
       const now = new Date();
@@ -126,11 +153,58 @@ export default function CustomerDisplayScreen({
           second: "2-digit",
         })
       );
+      setDateStr(
+        now.toLocaleDateString([], {
+          weekday: "short",
+          day: "2-digit",
+          month: "short",
+          year: "numeric",
+        })
+      );
     };
     updateClock();
     const timer = setInterval(updateClock, 1000);
     return () => clearInterval(timer);
   }, []);
+
+  // JAVITH 04-12-2026,SuMu: Load promo slideshow images from ImagePath & cycle every TimerInterval seconds when IDLE
+  useEffect(() => {
+    let active = true;
+    fetch(`${API_URL}/api/display/promo-images/list`)
+      .then((r) => r.json())
+      .then((data) => {
+        if (!active || !data?.success) return;
+        if (Array.isArray(data.images)) {
+          setPromoImages(data.images);
+        }
+        if (Number(data.intervalSeconds) > 0) {
+          setPromoIntervalSec(Number(data.intervalSeconds));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (promoImages.length <= 1 || display.items.length > 0) return;
+    const timer = setInterval(() => {
+      setPromoIndex((curr) => {
+        const next = (curr + 1) % promoImages.length;
+        setPrevPromoIndex(curr);
+        promoSlideAnim.setValue(0);
+        Animated.timing(promoSlideAnim, {
+          toValue: 1,
+          duration: 550,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }).start();
+        return next;
+      });
+    }, promoIntervalSec * 1000);
+    return () => clearInterval(timer);
+  }, [promoImages.length, promoIntervalSec, display.items.length]);
 
   // 1. Instant same-machine sync via BroadcastChannel
   useEffect(() => {
@@ -201,29 +275,27 @@ export default function CustomerDisplayScreen({
     display.items.length > 0 ? display.items[display.items.length - 1] : null;
   const isCompleted = display.status === "COMPLETED";
   const isPayNowQr = display.status === "PAYNOW_QR";
+  // JAVITH 04-12-2026,SuMu: Hide Transaction Summary panel while IDLE so promo/welcome fills full screen
+  const isIdle = display.items.length === 0 && !isCompleted && !isPayNowQr;
 
   return (
-    <View style={[styles.root, { backgroundColor: theme.bg }]}>
-      {/* Store Header */}
-      <View style={[styles.header, { backgroundColor: theme.primary }]}>
+    <View style={[styles.root, { backgroundColor: DISPLAY_PALETTE.bg }]}>
+      {/* Minimalist Organic Editorial Header */}
+      <View style={styles.header}>
         <View style={styles.headerLeft}>
-          <View style={styles.storeIconWrap}>
-            <MaterialCommunityIcons name="storefront-outline" size={26} color={theme.primary} />
-          </View>
-          <View>
-            <Text style={styles.companyName}>
-              {display.companyName || "RETAIL SUPERMARKET"}
-            </Text>
-            <Text style={styles.headerSub}>
-              Customer Display • Terminal {normalizedTerminal || "POS"}
-            </Text>
-          </View>
+          <Text style={styles.companyName}>
+            {(display.companyName || "RETAIL SUPERMARKET").toUpperCase()}
+          </Text>
+          <Text style={styles.headerSep}>•</Text>
+          <Text style={styles.headerSub}>
+            TERMINAL {normalizedTerminal || "POS"}
+          </Text>
         </View>
 
         <View style={styles.headerRight}>
           {display.member && display.member.memberName ? (
             <View style={styles.memberBadge}>
-              <MaterialCommunityIcons name="account-star" size={16} color="#fef08a" />
+              <MaterialCommunityIcons name="crown" size={14} color={DISPLAY_PALETTE.amber} />
               <Text style={styles.memberBadgeText}>
                 {display.member.memberName} ({Number(display.member.memberPoints || 0)} pts)
               </Text>
@@ -234,126 +306,218 @@ export default function CustomerDisplayScreen({
             <View
               style={[
                 styles.statusDot,
-                { backgroundColor: isConnected ? "#22c55e" : "#f59e0b" },
+                { backgroundColor: isConnected ? DISPLAY_PALETTE.accent : DISPLAY_PALETTE.amber },
               ]}
             />
-            <Text style={styles.clockText}>{clockStr}</Text>
+            <Text style={styles.clockText}>
+              {dateStr ? `${dateStr.toUpperCase()}  —  ` : ""}{clockStr}
+            </Text>
           </View>
         </View>
       </View>
 
-      {/* Main Split Content */}
-      <View style={styles.body}>
-        {/* Left: Live Itemized Receipt Feed */}
-        <View
-          style={[
-            styles.leftPanel,
-            { backgroundColor: theme.surface, borderColor: theme.borderColor },
-          ]}
-        >
-          {display.items.length === 0 && !isCompleted ? (
-            <View style={styles.welcomeBox}>
-              <View style={[styles.welcomeIconCircle, { backgroundColor: theme.bg }]}>
-                <MaterialCommunityIcons
-                  name="cart-outline"
-                  size={64}
-                  color={theme.primary}
+      {/* Main Content */}
+      <View style={[styles.body, isIdle && styles.bodyIdle]}>
+        {isIdle ? (
+          <View style={styles.editorialIdleContainer}>
+            <View style={styles.editorialMainRow}>
+              {/* Left: Open Editorial Typography */}
+              <View style={styles.editorialTextCol}>
+                <Text style={styles.editorialKicker}>
+                  Y O U R   L O C A L   M A R K E T
+                </Text>
+
+                <Text style={styles.editorialHeadline}>
+                  {display.displayMessage1 || display.companyName || "Good food.\nGood mood."}
+                </Text>
+                <Text style={styles.editorialHeadlineItalic}>
+                  {display.displayMessage2
+                    ? display.displayMessage2.replace(/^\*+|\*+$/g, "").trim()
+                    : "Every day."}
+                </Text>
+
+                <Text style={styles.editorialBodyCopy}>
+                  Good food. Good mood. A little freshness goes a long way.
+                </Text>
+
+                <View style={styles.editorialReadyRow}>
+                  <View style={styles.readyDot} />
+                  <Text style={styles.editorialReadyText}>
+                    {!normalizedTerminal
+                      ? "Terminal code missing (?mode=customer-display&terminal=CODE)"
+                      : "Ready for the next customer"}
+                  </Text>
+                </View>
+              </View>
+
+              {/* Right: Clean Gallery-Framed Promo Slideshow */}
+              {promoImages.length > 0 && normalizedTerminal ? (
+                <View style={styles.editorialPhotoStage}>
+                  <Image
+                    source={{ uri: `${API_URL}${promoImages[promoIndex % promoImages.length]}` }}
+                    style={styles.promoBackdropBlur}
+                    resizeMode="cover"
+                    blurRadius={24}
+                  />
+                  <View style={styles.promoBackdropTint} />
+                  {promoImages.length > 1 ? (
+                    <Animated.Image
+                      source={{ uri: `${API_URL}${promoImages[prevPromoIndex % promoImages.length]}` }}
+                      style={[
+                        styles.promoSlideImgLayer,
+                        {
+                          opacity: promoSlideAnim.interpolate({
+                            inputRange: [0, 1],
+                            outputRange: [1, 0],
+                          }),
+                          transform: [
+                            {
+                              translateX: promoSlideAnim.interpolate({
+                                inputRange: [0, 1],
+                                outputRange: [0, -24],
+                              }),
+                            },
+                          ],
+                        },
+                      ]}
+                      resizeMode="contain"
+                    />
+                  ) : null}
+                  <Animated.Image
+                    source={{ uri: `${API_URL}${promoImages[promoIndex % promoImages.length]}` }}
+                    style={[
+                      styles.promoSlideImgLayer,
+                      {
+                        opacity: promoSlideAnim,
+                        transform: [
+                          {
+                            translateX: promoSlideAnim.interpolate({
+                              inputRange: [0, 1],
+                              outputRange: [24, 0],
+                            }),
+                          },
+                        ],
+                      },
+                    ]}
+                    resizeMode="contain"
+                  />
+                  {promoImages.length > 1 ? (
+                    <View style={styles.promoDotsFloat}>
+                      {promoImages.map((_, i) => {
+                        const activeDot = i === promoIndex % promoImages.length;
+                        return (
+                          <View
+                            key={`dot_${i}`}
+                            style={[
+                              styles.promoDot,
+                              {
+                                backgroundColor: activeDot ? "#ffffff" : "rgba(255,255,255,0.45)",
+                                width: activeDot ? 20 : 7,
+                              },
+                            ]}
+                          />
+                        );
+                      })}
+                    </View>
+                  ) : null}
+                </View>
+              ) : (
+                <View style={styles.editorialEmptyPhoto}>
+                  <MaterialCommunityIcons
+                    name="basket-outline"
+                    size={64}
+                    color={DISPLAY_PALETTE.accent}
+                  />
+                  <Text style={styles.editorialEmptyLabel}>
+                    {display.displayMessage1 || display.companyName || "WELCOME"}
+                  </Text>
+                </View>
+              )}
+            </View>
+
+            {/* Minimalist Hairline Footer */}
+            <View style={styles.editorialFooter}>
+              <Text style={styles.editorialFooterLeft}>
+                SHOP FRESH. LIVE WELL.
+              </Text>
+              <View style={styles.editorialFooterRight}>
+                <Image
+                  source={require("../../assets/unipro_powered_by.jpg")}
+                  style={styles.editorialFooterLogo}
+                  resizeMode="contain"
                 />
               </View>
-              <Text style={[styles.welcomeTitle, { color: theme.textDark }]}>
-                Welcome to {display.companyName || "Our Store"}
-              </Text>
-              <Text style={[styles.welcomeSub, { color: theme.textMuted }]}>
-                Your scanned items and running total will appear here automatically.
-              </Text>
             </View>
-          ) : (
-            <>
-              {/* Last Scanned Item Spotlight */}
+          </View>
+        ) : (
+          <>
+            {/* Active Billing: Left Itemized Receipt Feed */}
+            <View
+              style={[
+                styles.leftPanel,
+                { backgroundColor: DISPLAY_PALETTE.surface, borderColor: DISPLAY_PALETTE.border },
+              ]}
+            >
+              {/* Compact Single-Line Last Scanned Strip */}
               {latestItem ? (
-                <View
-                  style={[
-                    styles.spotlightCard,
-                    { backgroundColor: theme.bg, borderColor: theme.borderColor },
-                  ]}
-                >
-                  <View style={{ flex: 1 }}>
-                    <Text style={[styles.spotlightLabel, { color: theme.textMuted }]}>
-                      LAST SCANNED ITEM
-                    </Text>
-                    <Text
-                      style={[styles.spotlightTitle, { color: theme.textDark }]}
-                      numberOfLines={1}
-                    >
-                      {latestItem.description}
-                    </Text>
+                <View style={styles.spotlightCard}>
+                  <View style={styles.spotlightBadge}>
+                    <Text style={styles.spotlightBadgeText}>LAST SCANNED</Text>
                   </View>
-                  <View style={styles.spotlightRight}>
-                    <Text style={[styles.spotlightQty, { color: theme.textMuted }]}>
-                      {latestItem.qty} × {fmtMoney(latestItem.price)}
-                    </Text>
-                    <Text style={[styles.spotlightAmt, { color: theme.primary }]}>
-                      {fmtMoney(latestItem.amount)}
-                    </Text>
-                  </View>
+                  <Text style={styles.spotlightTitle} numberOfLines={1}>
+                    {latestItem.description}
+                  </Text>
+                  <Text style={styles.spotlightQty}>
+                    {latestItem.qty % 1 === 0 ? latestItem.qty : latestItem.qty.toFixed(2)} ×{" "}
+                    {fmtMoney(latestItem.price)}
+                  </Text>
+                  <Text style={styles.spotlightAmt}>{fmtMoney(latestItem.amount)}</Text>
                 </View>
               ) : null}
 
               {/* Table Header */}
-              <View
-                style={[
-                  styles.tableHeader,
-                  { backgroundColor: theme.tableHeaderBg || theme.primary },
-                ]}
-              >
-                <Text style={[styles.th, { flex: 1, minWidth: 110, color: theme.tableHeaderColor || "#fff" }]}>
+              <View style={styles.tableHeader}>
+                <Text style={[styles.th, { width: 28 }]}>#</Text>
+                <Text style={[styles.th, { flex: 1, minWidth: 110 }]}>
                   ITEM DESCRIPTION
                 </Text>
-                <Text
-                  style={[
-                    styles.th,
-                    { width: 52, textAlign: "right", color: theme.tableHeaderColor || "#fff" },
-                  ]}
-                >
-                  QTY
-                </Text>
-                <Text
-                  style={[
-                    styles.th,
-                    { width: 82, textAlign: "right", color: theme.tableHeaderColor || "#fff" },
-                  ]}
-                >
-                  PRICE
-                </Text>
-                <Text
-                  style={[
-                    styles.th,
-                    { width: 90, textAlign: "right", color: theme.tableHeaderColor || "#fff" },
-                  ]}
-                >
-                  TOTAL
-                </Text>
+                <Text style={[styles.th, { width: 48, textAlign: "right" }]}>QTY</Text>
+                <Text style={[styles.th, { width: 76, textAlign: "right" }]}>PRICE</Text>
+                <Text style={[styles.th, { width: 84, textAlign: "right" }]}>TOTAL</Text>
               </View>
 
               {/* Scrollable Items */}
               <ScrollView ref={scrollRef} style={styles.itemsScroll}>
                 {display.items.map((item, idx) => {
                   const isLast = idx === display.items.length - 1;
+                  const zebraBg =
+                    !isLast && idx % 2 === 1 ? DISPLAY_PALETTE.surfaceAlt : undefined;
                   return (
                     <View
                       key={`${item.id}_${idx}`}
                       style={[
                         styles.itemRow,
-                        { borderBottomColor: theme.borderColor },
-                        isLast && { backgroundColor: theme.bg },
+                        zebraBg ? { backgroundColor: zebraBg } : null,
+                        isLast && { backgroundColor: DISPLAY_PALETTE.primarySoft },
                       ]}
                     >
+                      <Text
+                        style={[
+                          styles.itemIndex,
+                          {
+                            color: isLast
+                              ? DISPLAY_PALETTE.primary
+                              : DISPLAY_PALETTE.textMuted,
+                          },
+                        ]}
+                      >
+                        {idx + 1}
+                      </Text>
                       <View style={{ flex: 1, minWidth: 110, paddingRight: 8 }}>
                         <Text
                           style={[
                             styles.itemDesc,
-                            { color: theme.textDark },
-                            isLast && { fontWeight: "800" },
+                            isLast && { fontWeight: "800", color: DISPLAY_PALETTE.primary },
                           ]}
                           numberOfLines={1}
                         >
@@ -361,20 +525,32 @@ export default function CustomerDisplayScreen({
                         </Text>
                         {item.discount && item.discount > 0 ? (
                           <Text style={styles.itemPromo}>
-                            Discount: -{fmtMoney(item.discount)}
+                            Saved: -{fmtMoney(item.discount)}
                           </Text>
                         ) : null}
                       </View>
-                      <Text style={[styles.itemCell, { width: 52, textAlign: "right", color: theme.textDark }]}>
+                      <Text style={[styles.itemCell, { width: 48, textAlign: "right" }]}>
                         {item.qty % 1 === 0 ? item.qty : item.qty.toFixed(2)}
                       </Text>
-                      <Text style={[styles.itemCell, { width: 82, textAlign: "right", color: theme.textMuted }]}>
+                      <Text
+                        style={[
+                          styles.itemCell,
+                          { width: 76, textAlign: "right", color: DISPLAY_PALETTE.textMuted },
+                        ]}
+                      >
                         {fmtMoney(item.price)}
                       </Text>
                       <Text
                         style={[
                           styles.itemCell,
-                          { width: 90, textAlign: "right", fontWeight: "700", color: theme.textDark },
+                          {
+                            width: 84,
+                            textAlign: "right",
+                            fontWeight: "700",
+                            color: isLast
+                              ? DISPLAY_PALETTE.primary
+                              : DISPLAY_PALETTE.textDark,
+                          },
                         ]}
                       >
                         {fmtMoney(item.amount)}
@@ -383,123 +559,120 @@ export default function CustomerDisplayScreen({
                   );
                 })}
               </ScrollView>
-            </>
-          )}
-        </View>
+            </View>
 
-        {/* Right: Summary, Payment Tender/Change & PayNow QR */}
-        <View style={styles.rightPanel}>
-          {isCompleted ? (
-            <View
-              style={[
-                styles.completionCard,
-                { backgroundColor: theme.surface, borderColor: "#16a34a" },
-              ]}
-            >
-              <View style={styles.checkBadge}>
-                <MaterialCommunityIcons name="check-circle" size={44} color="#16a34a" />
-              </View>
-              <Text style={styles.thankYouTitle}>Thank You!</Text>
-              <Text style={[styles.thankYouSub, { color: theme.textMuted }]}>
-                Payment Completed ({display.payment.payMode || "PAID"})
-              </Text>
+            {/* Right: Summary, Payment Tender/Change & PayNow QR */}
+            <View style={styles.rightPanel}>
+              {isCompleted ? (
+                <View style={styles.completionCard}>
+                  <View style={styles.checkBadge}>
+                    <MaterialCommunityIcons
+                      name="check-circle"
+                      size={44}
+                      color="#16a34a"
+                    />
+                  </View>
+                  <Text style={styles.thankYouTitle}>Thank You!</Text>
+                  <Text style={styles.thankYouSub}>
+                    Payment Completed ({display.payment.payMode || "PAID"})
+                  </Text>
 
-              <View style={[styles.payRow, { borderColor: theme.borderColor }]}>
-                <Text style={[styles.payLabel, { color: theme.textMuted }]}>Total Paid</Text>
-                <Text style={[styles.payValue, { color: theme.textDark }]}>
-                  {fmtMoney(display.summary.netTotal)}
-                </Text>
-              </View>
+                  <View style={styles.payRow}>
+                    <Text style={styles.payLabel}>Total Paid</Text>
+                    <Text style={styles.payValue}>
+                      {fmtMoney(display.summary.netTotal)}
+                    </Text>
+                  </View>
 
-              <View style={[styles.payRow, { borderColor: theme.borderColor }]}>
-                <Text style={[styles.payLabel, { color: theme.textMuted }]}>Tendered</Text>
-                <Text style={[styles.payValue, { color: theme.textDark }]}>
-                  {fmtMoney(display.payment.tenderAmount)}
-                </Text>
-              </View>
+                  <View style={styles.payRow}>
+                    <Text style={styles.payLabel}>Tendered</Text>
+                    <Text style={styles.payValue}>
+                      {fmtMoney(display.payment.tenderAmount)}
+                    </Text>
+                  </View>
 
-              <View style={styles.changeBox}>
-                <Text style={styles.changeLabel}>CHANGE DUE</Text>
-                <Text style={styles.changeAmount}>
-                  {fmtMoney(display.payment.balanceAmount)}
-                </Text>
+                  <View style={styles.changeBox}>
+                    <Text style={styles.changeLabel}>CHANGE DUE</Text>
+                    <Text style={styles.changeAmount}>
+                      {fmtMoney(display.payment.balanceAmount)}
+                    </Text>
+                  </View>
+                </View>
+              ) : isPayNowQr ? (
+                <View style={styles.qrCard}>
+                  <MaterialCommunityIcons
+                    name="qrcode-scan"
+                    size={56}
+                    color={DISPLAY_PALETTE.primary}
+                  />
+                  <Text style={styles.qrTitle}>Scan PayNow QR to Pay</Text>
+                  <Text style={styles.qrAmount}>
+                    {fmtMoney(display.summary.netTotal)}
+                  </Text>
+                  <Text style={styles.qrHint}>
+                    Please scan the QR code on the payment terminal or cashier screen.
+                  </Text>
+                </View>
+              ) : (
+                <View style={styles.summaryCard}>
+                  <Text style={styles.summaryHeading}>TRANSACTION SUMMARY</Text>
+
+                  <View style={styles.summaryRow}>
+                    <Text style={styles.sumLabel}>Items</Text>
+                    <Text style={styles.sumValue}>
+                      {Number(display.summary.totalQty || 0).toFixed(
+                        Number(display.summary.totalQty || 0) % 1 === 0 ? 0 : 2
+                      )}
+                    </Text>
+                  </View>
+
+                  <View style={styles.summaryRow}>
+                    <Text style={styles.sumLabel}>Subtotal</Text>
+                    <Text style={styles.sumValue}>
+                      {fmtMoney(display.summary.subTotal)}
+                    </Text>
+                  </View>
+
+                  <View style={styles.summaryRow}>
+                    <Text style={styles.sumLabel}>Discount</Text>
+                    <Text style={[styles.sumValue, { color: "#16a34a" }]}>
+                      -{fmtMoney(display.summary.discount)}
+                    </Text>
+                  </View>
+
+                  <View style={styles.summaryRow}>
+                    <Text style={styles.sumLabel}>GST / Tax</Text>
+                    <Text style={styles.sumValue}>
+                      {fmtMoney(display.summary.tax)}
+                    </Text>
+                  </View>
+
+                  <View style={styles.summaryRow}>
+                    <Text style={styles.sumLabel}>Rounding</Text>
+                    <Text style={styles.sumValue}>
+                      {fmtMoney(display.summary.roundOff)}
+                    </Text>
+                  </View>
+
+                  <View style={styles.netTotalBox}>
+                    <Text style={styles.netTotalLabel}>NET TOTAL</Text>
+                    <Text style={styles.netTotalAmount}>
+                      {fmtMoney(display.summary.netTotal)}
+                    </Text>
+                  </View>
+                </View>
+              )}
+
+              <View style={styles.poweredByCard}>
+                <Image
+                  source={require("../../assets/unipro_powered_by.jpg")}
+                  style={styles.poweredByLogo}
+                  resizeMode="contain"
+                />
               </View>
             </View>
-          ) : isPayNowQr ? (
-            <View
-              style={[
-                styles.qrCard,
-                { backgroundColor: theme.surface, borderColor: theme.primary },
-              ]}
-            >
-              <MaterialCommunityIcons name="qrcode-scan" size={56} color={theme.primary} />
-              <Text style={[styles.qrTitle, { color: theme.textDark }]}>
-                Scan PayNow QR to Pay
-              </Text>
-              <Text style={[styles.qrAmount, { color: theme.primary }]}>
-                {fmtMoney(display.summary.netTotal)}
-              </Text>
-              <Text style={[styles.qrHint, { color: theme.textMuted }]}>
-                Please scan the QR code on the payment terminal or cashier screen.
-              </Text>
-            </View>
-          ) : (
-            <View
-              style={[
-                styles.summaryCard,
-                { backgroundColor: theme.surface, borderColor: theme.borderColor },
-              ]}
-            >
-              <Text style={[styles.summaryHeading, { color: theme.textMuted }]}>
-                TRANSACTION SUMMARY
-              </Text>
-
-              <View style={styles.summaryRow}>
-                <Text style={[styles.sumLabel, { color: theme.textMuted }]}>Items</Text>
-                <Text style={[styles.sumValue, { color: theme.textDark }]}>
-                  {Number(display.summary.totalQty || 0).toFixed(
-                    Number(display.summary.totalQty || 0) % 1 === 0 ? 0 : 2
-                  )}
-                </Text>
-              </View>
-
-              <View style={styles.summaryRow}>
-                <Text style={[styles.sumLabel, { color: theme.textMuted }]}>Subtotal</Text>
-                <Text style={[styles.sumValue, { color: theme.textDark }]}>
-                  {fmtMoney(display.summary.subTotal)}
-                </Text>
-              </View>
-
-              <View style={styles.summaryRow}>
-                <Text style={[styles.sumLabel, { color: theme.textMuted }]}>Discount</Text>
-                <Text style={[styles.sumValue, { color: "#dc2626" }]}>
-                  -{fmtMoney(display.summary.discount)}
-                </Text>
-              </View>
-
-              <View style={styles.summaryRow}>
-                <Text style={[styles.sumLabel, { color: theme.textMuted }]}>GST / Tax</Text>
-                <Text style={[styles.sumValue, { color: theme.textDark }]}>
-                  {fmtMoney(display.summary.tax)}
-                </Text>
-              </View>
-
-              <View style={styles.summaryRow}>
-                <Text style={[styles.sumLabel, { color: theme.textMuted }]}>Rounding</Text>
-                <Text style={[styles.sumValue, { color: theme.textDark }]}>
-                  {fmtMoney(display.summary.roundOff)}
-                </Text>
-              </View>
-
-              <View style={[styles.netTotalBox, { backgroundColor: theme.primary }]}>
-                <Text style={styles.netTotalLabel}>NET TOTAL</Text>
-                <Text style={styles.netTotalAmount}>
-                  {fmtMoney(display.summary.netTotal)}
-                </Text>
-              </View>
-            </View>
-          )}
-        </View>
+          </>
+        )}
       </View>
     </View>
   );
@@ -510,7 +683,8 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   header: {
-    paddingHorizontal: 24,
+    backgroundColor: DISPLAY_PALETTE.headerBg,
+    paddingHorizontal: 32,
     paddingVertical: 14,
     flexDirection: "row",
     alignItems: "center",
@@ -519,26 +693,23 @@ const styles = StyleSheet.create({
   headerLeft: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 14,
-  },
-  storeIconWrap: {
-    width: 44,
-    height: 44,
-    borderRadius: 12,
-    backgroundColor: "#ffffff",
-    alignItems: "center",
-    justifyContent: "center",
+    gap: 10,
   },
   companyName: {
-    color: "#ffffff",
-    fontSize: 22,
-    fontWeight: "800",
-    letterSpacing: 0.4,
+    color: DISPLAY_PALETTE.textDark,
+    fontSize: 15,
+    fontWeight: "900",
+    letterSpacing: 1.4,
+  },
+  headerSep: {
+    color: DISPLAY_PALETTE.textMuted,
+    fontSize: 13,
   },
   headerSub: {
-    color: "rgba(255,255,255,0.82)",
-    fontSize: 13,
-    fontWeight: "600",
+    color: DISPLAY_PALETTE.textMuted,
+    fontSize: 11,
+    fontWeight: "700",
+    letterSpacing: 1.2,
   },
   headerRight: {
     flexDirection: "row",
@@ -549,47 +720,160 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
-    backgroundColor: "rgba(255,255,255,0.16)",
-    paddingHorizontal: 12,
-    paddingVertical: 6,
+    backgroundColor: "#FEF3C7",
+    borderWidth: 1,
+    borderColor: "#FDE68A",
+    paddingHorizontal: 10,
+    paddingVertical: 4,
     borderRadius: 999,
   },
   memberBadgeText: {
-    color: "#ffffff",
-    fontSize: 13,
+    color: "#92400E",
+    fontSize: 12,
     fontWeight: "700",
   },
   statusPill: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 8,
-    backgroundColor: "rgba(0,0,0,0.22)",
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-    borderRadius: 999,
+    gap: 7,
   },
   statusDot: {
-    width: 9,
-    height: 9,
-    borderRadius: 5,
+    width: 7,
+    height: 7,
+    borderRadius: 4,
   },
   clockText: {
-    color: "#ffffff",
-    fontSize: 15,
-    fontWeight: "700",
+    color: DISPLAY_PALETTE.textMuted,
+    fontSize: 12,
+    fontWeight: "600",
+    letterSpacing: 1,
   },
   body: {
     flex: 1,
     flexDirection: "row",
-    padding: 18,
-    gap: 18,
+    padding: 12,
+    gap: 14,
+  },
+  bodyIdle: {
+    paddingHorizontal: 32,
+    paddingTop: 6,
+    paddingBottom: 16,
+  },
+  editorialIdleContainer: {
+    flex: 1,
+    justifyContent: "space-between",
+  },
+  editorialMainRow: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 40,
+    paddingVertical: 8,
+  },
+  editorialTextCol: {
+    flex: 1.05,
+    justifyContent: "center",
+    paddingRight: 12,
+  },
+  editorialKicker: {
+    color: DISPLAY_PALETTE.textMuted,
+    fontSize: 11,
+    fontWeight: "700",
+    letterSpacing: 3,
+    marginBottom: 18,
+  },
+  editorialHeadline: {
+    color: DISPLAY_PALETTE.textDark,
+    fontFamily: EDITORIAL_SERIF,
+    fontSize: 54,
+    fontWeight: "400",
+    lineHeight: 60,
+    letterSpacing: -0.5,
+  },
+  editorialHeadlineItalic: {
+    color: DISPLAY_PALETTE.accent,
+    fontFamily: EDITORIAL_SERIF,
+    fontStyle: "italic",
+    fontSize: 52,
+    fontWeight: "400",
+    lineHeight: 60,
+    marginBottom: 22,
+  },
+  editorialBodyCopy: {
+    color: DISPLAY_PALETTE.textMuted,
+    fontSize: 16,
+    fontWeight: "400",
+    lineHeight: 24,
+    maxWidth: 420,
+    marginBottom: 22,
+  },
+  editorialReadyRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  editorialReadyText: {
+    color: DISPLAY_PALETTE.textMuted,
+    fontSize: 13,
+    fontWeight: "500",
+  },
+  editorialPhotoStage: {
+    flex: 0.95,
+    height: "94%",
+    backgroundColor: DISPLAY_PALETTE.promoStageBg,
+    borderRadius: 16,
+    overflow: "hidden",
+    position: "relative",
+  },
+  editorialEmptyPhoto: {
+    flex: 0.95,
+    height: "88%",
+    backgroundColor: DISPLAY_PALETTE.surfaceWarm,
+    borderRadius: 16,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 14,
+  },
+  editorialEmptyLabel: {
+    color: DISPLAY_PALETTE.textDark,
+    fontFamily: EDITORIAL_SERIF,
+    fontSize: 22,
+  },
+  editorialFooter: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    borderTopWidth: 1,
+    borderTopColor: DISPLAY_PALETTE.border,
+    paddingTop: 10,
+    marginTop: 4,
+  },
+  editorialFooterLeft: {
+    color: DISPLAY_PALETTE.textMuted,
+    fontSize: 11,
+    fontWeight: "600",
+    letterSpacing: 2,
+  },
+  editorialFooterRight: {
+    backgroundColor: "#ffffff",
+    borderRadius: 10,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderWidth: 1,
+    borderColor: DISPLAY_PALETTE.border,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  editorialFooterLogo: {
+    width: 195,
+    height: 50,
   },
   leftPanel: {
-    flex: 1.65,
-    borderRadius: 18,
+    flex: 1.75,
+    borderRadius: 16,
     borderWidth: 1,
     overflow: "hidden",
-    padding: 16,
+    padding: 12,
   },
   welcomeBox: {
     flex: 1,
@@ -597,21 +881,200 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     padding: 32,
   },
+  promoSplitWrap: {
+    flex: 1,
+    flexDirection: "row",
+    gap: 16,
+    alignItems: "stretch",
+  },
+  promoStage: {
+    flex: 0.9,
+    backgroundColor: DISPLAY_PALETTE.promoStageBg,
+    borderRadius: 18,
+    overflow: "hidden",
+    position: "relative",
+  },
+  promoSlideImg: {
+    width: "100%",
+    height: "100%",
+  },
+  promoSlideImgLayer: {
+    position: "absolute",
+    top: 10,
+    left: 10,
+    right: 10,
+    bottom: 10,
+  },
+  promoBackdropBlur: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    width: "100%",
+    height: "100%",
+    opacity: 0.38,
+  },
+  promoBackdropTint: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: "rgba(250, 247, 242, 0.45)",
+  },
+  promoDotsFloat: {
+    position: "absolute",
+    bottom: 12,
+    alignSelf: "center",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    backgroundColor: "rgba(15, 23, 42, 0.55)",
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+  },
+  promoDot: {
+    height: 7,
+    borderRadius: 4,
+  },
+  promoSideColumn: {
+    flex: 1.25,
+    gap: 14,
+  },
+  promoHeroCard: {
+    flex: 1,
+    backgroundColor: DISPLAY_PALETTE.surfaceWarm,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: DISPLAY_PALETTE.border,
+    paddingHorizontal: 28,
+    paddingVertical: 24,
+    justifyContent: "center",
+    alignItems: "flex-start",
+    gap: 12,
+  },
+  editorialRule: {
+    width: 48,
+    height: 3,
+    borderRadius: 2,
+    backgroundColor: DISPLAY_PALETTE.accent,
+  },
+  perksRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 8,
+    marginTop: 8,
+  },
+  perkChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    backgroundColor: "#ffffff",
+    borderWidth: 1,
+    borderColor: DISPLAY_PALETTE.border,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 999,
+  },
+  perkChipText: {
+    color: DISPLAY_PALETTE.textDark,
+    fontSize: 12,
+    fontWeight: "700",
+  },
+  promoBottomRow: {
+    flexDirection: "row",
+    gap: 12,
+    alignItems: "stretch",
+  },
+  promoTagPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    backgroundColor: DISPLAY_PALETTE.primarySoft,
+    borderColor: DISPLAY_PALETTE.primaryBorder,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  promoTagText: {
+    color: DISPLAY_PALETTE.primary,
+    fontSize: 11,
+    fontWeight: "800",
+    letterSpacing: 0.8,
+  },
+  promoSideTitle: {
+    color: DISPLAY_PALETTE.textDark,
+    fontSize: 32,
+    fontWeight: "900",
+    lineHeight: 38,
+  },
+  promoSideSub: {
+    color: DISPLAY_PALETTE.textMuted,
+    fontSize: 17,
+    fontWeight: "600",
+    lineHeight: 24,
+  },
+  promoReadyBox: {
+    flex: 1.2,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    backgroundColor: DISPLAY_PALETTE.primary,
+    paddingHorizontal: 18,
+    paddingVertical: 14,
+    borderRadius: 16,
+  },
+  readyDot: {
+    width: 9,
+    height: 9,
+    borderRadius: 5,
+    backgroundColor: "#4ADE80",
+  },
+  promoReadyTitle: {
+    color: "#ffffff",
+    fontSize: 14,
+    fontWeight: "800",
+  },
+  promoReadySub: {
+    color: "rgba(255,255,255,0.8)",
+    fontSize: 12,
+    fontWeight: "600",
+  },
+  idlePoweredWrap: {
+    backgroundColor: "#ffffff",
+    borderColor: DISPLAY_PALETTE.border,
+    borderRadius: 16,
+    borderWidth: 1,
+    paddingVertical: 4,
+    paddingHorizontal: 10,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  poweredByLogoSmall: {
+    width: 205,
+    height: 56,
+  },
   welcomeIconCircle: {
     width: 112,
     height: 112,
     borderRadius: 56,
+    backgroundColor: DISPLAY_PALETTE.primarySoft,
     alignItems: "center",
     justifyContent: "center",
     marginBottom: 20,
   },
   welcomeTitle: {
+    color: DISPLAY_PALETTE.textDark,
     fontSize: 30,
     fontWeight: "800",
     textAlign: "center",
     marginBottom: 10,
   },
   welcomeSub: {
+    color: DISPLAY_PALETTE.textMuted,
     fontSize: 16,
     textAlign: "center",
     maxWidth: 460,
@@ -620,42 +1083,57 @@ const styles = StyleSheet.create({
   spotlightCard: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
-    padding: 16,
-    borderRadius: 14,
+    backgroundColor: DISPLAY_PALETTE.primarySoft,
+    borderColor: DISPLAY_PALETTE.primaryBorder,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 10,
     borderWidth: 1,
-    marginBottom: 14,
+    marginBottom: 8,
+    gap: 10,
   },
-  spotlightLabel: {
-    fontSize: 11,
+  spotlightBadge: {
+    backgroundColor: DISPLAY_PALETTE.primary,
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  spotlightBadgeText: {
+    color: "#ffffff",
+    fontSize: 10,
     fontWeight: "800",
-    letterSpacing: 1,
-    marginBottom: 4,
+    letterSpacing: 0.6,
   },
   spotlightTitle: {
-    fontSize: 22,
-    fontWeight: "800",
-  },
-  spotlightRight: {
-    alignItems: "flex-end",
+    flex: 1,
+    color: DISPLAY_PALETTE.textDark,
+    fontSize: 14,
+    fontWeight: "700",
   },
   spotlightQty: {
-    fontSize: 14,
+    color: DISPLAY_PALETTE.textMuted,
+    fontSize: 12,
     fontWeight: "600",
   },
   spotlightAmt: {
-    fontSize: 26,
+    color: DISPLAY_PALETTE.primary,
+    fontSize: 16,
     fontWeight: "900",
+    minWidth: 66,
+    textAlign: "right",
   },
   tableHeader: {
     flexDirection: "row",
-    paddingHorizontal: 14,
-    paddingVertical: 11,
+    alignItems: "center",
+    backgroundColor: DISPLAY_PALETTE.primary,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
     borderRadius: 10,
-    marginBottom: 4,
+    marginBottom: 2,
   },
   th: {
-    fontSize: 13,
+    color: "#ffffff",
+    fontSize: 11,
     fontWeight: "800",
     letterSpacing: 0.5,
   },
@@ -665,37 +1143,63 @@ const styles = StyleSheet.create({
   itemRow: {
     flexDirection: "row",
     alignItems: "center",
-    paddingHorizontal: 14,
-    paddingVertical: 13,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
     borderBottomWidth: 1,
+    borderBottomColor: DISPLAY_PALETTE.border,
+  },
+  itemIndex: {
+    width: 28,
+    fontSize: 12,
+    fontWeight: "700",
   },
   itemDesc: {
-    fontSize: 18,
+    color: DISPLAY_PALETTE.textDark,
+    fontSize: 14,
     fontWeight: "600",
   },
   itemPromo: {
-    fontSize: 12,
+    fontSize: 11,
     color: "#16a34a",
     fontWeight: "700",
-    marginTop: 2,
+    marginTop: 1,
   },
   itemCell: {
-    fontSize: 18,
+    color: DISPLAY_PALETTE.textDark,
+    fontSize: 14,
     fontWeight: "600",
   },
   rightPanel: {
     flex: 1,
     minWidth: 320,
     maxWidth: 440,
+    gap: 10,
+  },
+  poweredByCard: {
+    backgroundColor: "#ffffff",
+    borderColor: DISPLAY_PALETTE.border,
+    borderRadius: 14,
+    borderWidth: 1,
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  poweredByLogo: {
+    width: 265,
+    height: 72,
   },
   summaryCard: {
     flex: 1,
-    borderRadius: 18,
+    backgroundColor: DISPLAY_PALETTE.surface,
+    borderColor: DISPLAY_PALETTE.border,
+    borderRadius: 16,
     borderWidth: 1,
-    padding: 22,
+    padding: 18,
     justifyContent: "space-between",
   },
   summaryHeading: {
+    color: DISPLAY_PALETTE.textMuted,
     fontSize: 13,
     fontWeight: "800",
     letterSpacing: 1.1,
@@ -708,17 +1212,20 @@ const styles = StyleSheet.create({
     paddingVertical: 9,
   },
   sumLabel: {
+    color: DISPLAY_PALETTE.textMuted,
     fontSize: 18,
     fontWeight: "600",
   },
   sumValue: {
+    color: DISPLAY_PALETTE.textDark,
     fontSize: 20,
     fontWeight: "700",
   },
   netTotalBox: {
-    marginTop: 14,
-    borderRadius: 16,
-    padding: 22,
+    marginTop: 10,
+    backgroundColor: DISPLAY_PALETTE.primary,
+    borderRadius: 14,
+    padding: 18,
     alignItems: "center",
   },
   netTotalLabel: {
@@ -735,6 +1242,8 @@ const styles = StyleSheet.create({
   },
   completionCard: {
     flex: 1,
+    backgroundColor: DISPLAY_PALETTE.surface,
+    borderColor: "#16a34a",
     borderRadius: 18,
     borderWidth: 2,
     padding: 24,
@@ -757,6 +1266,7 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   thankYouSub: {
+    color: DISPLAY_PALETTE.textMuted,
     fontSize: 15,
     fontWeight: "600",
     marginBottom: 22,
@@ -767,12 +1277,15 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     paddingVertical: 12,
     borderBottomWidth: 1,
+    borderBottomColor: DISPLAY_PALETTE.border,
   },
   payLabel: {
+    color: DISPLAY_PALETTE.textMuted,
     fontSize: 18,
     fontWeight: "600",
   },
   payValue: {
+    color: DISPLAY_PALETTE.textDark,
     fontSize: 20,
     fontWeight: "800",
   },
@@ -798,6 +1311,8 @@ const styles = StyleSheet.create({
   },
   qrCard: {
     flex: 1,
+    backgroundColor: DISPLAY_PALETTE.surface,
+    borderColor: DISPLAY_PALETTE.primary,
     borderRadius: 18,
     borderWidth: 2,
     padding: 28,
@@ -805,16 +1320,19 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   qrTitle: {
+    color: DISPLAY_PALETTE.textDark,
     fontSize: 22,
     fontWeight: "800",
     marginTop: 14,
   },
   qrAmount: {
+    color: DISPLAY_PALETTE.primary,
     fontSize: 42,
     fontWeight: "900",
     marginVertical: 12,
   },
   qrHint: {
+    color: DISPLAY_PALETTE.textMuted,
     fontSize: 14,
     textAlign: "center",
     lineHeight: 21,

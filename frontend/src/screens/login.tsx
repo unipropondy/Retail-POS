@@ -683,7 +683,12 @@ export default function LoginScreen({
           <Animated.View
             style={[
               styles.topToastCard,
+              // JAVITH 04-12-2026,SuMu: Align login top toast with active POS theme matching CustomAlertModal.tsx
               {
+                backgroundColor: currentTheme.surface || "#ffffff",
+                borderColor: currentTheme.borderColor || "#fecdd3",
+                borderLeftWidth: 4,
+                borderLeftColor: currentTheme.primary,
                 opacity: toastAnim,
                 transform: [
                   {
@@ -705,31 +710,55 @@ export default function LoginScreen({
             <View
               style={[
                 styles.topToastIconWrap,
-                logoutNotice.type === "info"
-                  ? styles.topToastIconInfo
-                  : styles.topToastIconSuccess,
+                {
+                  backgroundColor:
+                    logoutNotice.type === "info" ? "#dbeafe" : "#dcfce7",
+                },
               ]}
             >
               <MaterialCommunityIcons
-                name={logoutNotice.type === "info" ? "information-variant" : "check-bold"}
-                size={18}
-                color="#ffffff"
+                name={logoutNotice.type === "info" ? "information-outline" : "check-circle"}
+                size={19}
+                color={logoutNotice.type === "info" ? "#2563eb" : "#16a34a"}
               />
             </View>
             <View style={{ flex: 1 }}>
-              <Text style={[styles.topToastTitle, { fontFamily: activeFontFamily }]}>
+              <Text
+                style={[
+                  styles.topToastTitle,
+                  {
+                    color: currentTheme.textDark || "#4c0519",
+                    fontFamily: activeFontFamily,
+                  },
+                ]}
+              >
                 {logoutNotice.type === "info" ? "Session Notice" : "Signed Out"}
               </Text>
-              <Text style={[styles.topToastMsg, { fontFamily: activeFontFamily }]}>
+              <Text
+                style={[
+                  styles.topToastMsg,
+                  {
+                    color: currentTheme.textMuted || "#64748b",
+                    fontFamily: activeFontFamily,
+                  },
+                ]}
+              >
                 {logoutNotice.message}
               </Text>
             </View>
             <TouchableOpacity
               onPress={dismissTopToast}
               hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-              style={styles.topToastCloseBtn}
+              style={[
+                styles.topToastCloseBtn,
+                { backgroundColor: currentTheme.bg || "#fff1f2" },
+              ]}
             >
-              <MaterialCommunityIcons name="close" size={16} color="#94a3b8" />
+              <MaterialCommunityIcons
+                name="close"
+                size={16}
+                color={currentTheme.textMuted || "#9f1239"}
+              />
             </TouchableOpacity>
           </Animated.View>
         </View>

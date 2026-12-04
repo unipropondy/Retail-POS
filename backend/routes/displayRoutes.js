@@ -10,9 +10,57 @@
 // ==============================================================================
 
 const express = require('express');
+const fs = require('fs');
+const path = require('path');
 const router = express.Router();
 const { getPool } = require('../config/db');
+const configService = require('../config/configService');
 const displayService = require('../services/displayService');
+
+// JAVITH 04-12-2026,SuMu: Resolve ImagePath folder for Idle promo slideshow (DisplayNew.vb Timer2_Tick parity)
+function resolvePromoImageDir() {
+  const rawPath = String(configService.config?.ImagePath || './images').trim();
+  const baseDir = path.isAbsolute(rawPath)
+    ? rawPath
+    : path.resolve(__dirname, '..', rawPath);
+  const displaySubDir = path.join(baseDir, 'Display');
+  if (fs.existsSync(displaySubDir) && fs.statSync(displaySubDir).isDirectory()) {
+    return displaySubDir;
+  }
+  return baseDir;
+}
+
+// GET /api/display/promo-images/list
+router.get('/promo-images/list', (req, res) => {
+  try {
+    const dir = resolvePromoImageDir();
+    const intervalSeconds = Math.max(2, configService.getNumber('TimerInterval', 5));
+    if (!fs.existsSync(dir)) {
+      return res.status(200).json({ success: true, intervalSeconds, images: [], directory: dir });
+    }
+    const allowed = /\.(png|jpe?g|gif|webp|bmp)$/i;
+    const files = fs
+      .readdirSync(dir, { withFileTypes: true })
+      .filter((e) => e.isFile() && allowed.test(e.name))
+      .map((e) => `/api/display/promo-images/file/${encodeURIComponent(e.name)}`);
+    return res.status(200).json({ success: true, intervalSeconds, images: files, directory: dir });
+  } catch (err) {
+    return res.status(200).json({ success: true, intervalSeconds: 5, images: [] });
+  }
+});
+
+// GET /api/display/promo-images/file/:filename
+router.get('/promo-images/file/:filename', (req, res) => {
+  try {
+    const safeName = path.basename(String(req.params.filename || ''));
+    if (!safeName) return res.status(400).end();
+    const filePath = path.join(resolvePromoImageDir(), safeName);
+    if (!fs.existsSync(filePath)) return res.status(404).end();
+    return res.sendFile(filePath);
+  } catch {
+    return res.status(404).end();
+  }
+});
 
 // GET /api/display/:terminalCode
 router.get('/:terminalCode', async (req, res) => {

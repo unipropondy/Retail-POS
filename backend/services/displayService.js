@@ -28,10 +28,14 @@ function normalizeTerminal(terminalCode) {
   return String(terminalCode || '').trim().toUpperCase();
 }
 
-function createEmptyDisplayState(terminalCode, companyName = '') {
+function createEmptyDisplayState(terminalCode, companyInfo = {}) {
   return {
     terminalCode: normalizeTerminal(terminalCode),
-    companyName: String(companyName || '').trim(),
+    companyName: String(companyInfo.companyName || '').trim(),
+    // JAVITH 04-12-2026,SuMu: Load DisplayMessage1 / DisplayMessage2 from tblMaCompany
+    // matching frmSignOn.vb L305-306 (gsDisplayMsg1 / gsDisplayMsg2).
+    displayMessage1: String(companyInfo.displayMessage1 || '').trim(),
+    displayMessage2: String(companyInfo.displayMessage2 || '').trim(),
     status: 'IDLE',
     items: [],
     summary: {
@@ -53,20 +57,28 @@ function createEmptyDisplayState(terminalCode, companyName = '') {
   };
 }
 
-async function resolveCompanyName(pool) {
-  if (!pool) return '';
+async function resolveCompanyInfo(pool) {
+  if (!pool) return { companyName: '', displayMessage1: '', displayMessage2: '' };
   try {
     const res = await pool.request().query(`
-      SELECT TOP 1 RTRIM(LTRIM(ISNULL(CompanyName, ''))) AS CompanyName
+      SELECT TOP 1
+        RTRIM(LTRIM(ISNULL(CompanyName, ''))) AS CompanyName,
+        RTRIM(LTRIM(ISNULL(DisplayMessage1, ''))) AS DisplayMessage1,
+        RTRIM(LTRIM(ISNULL(DisplayMessage2, ''))) AS DisplayMessage2
       FROM tblMaCompany
     `);
     if (res.recordset && res.recordset.length > 0) {
-      return String(res.recordset[0].CompanyName || '').trim();
+      const row = res.recordset[0];
+      return {
+        companyName: String(row.CompanyName || '').trim(),
+        displayMessage1: String(row.DisplayMessage1 || '').trim(),
+        displayMessage2: String(row.DisplayMessage2 || '').trim(),
+      };
     }
   } catch (err) {
     // Non-fatal
   }
-  return '';
+  return { companyName: '', displayMessage1: '', displayMessage2: '' };
 }
 
 function pad20(str) {
@@ -176,8 +188,8 @@ async function updatePoleFromState(state, poleConfig = {}) {
     return { sent: false, reason: 'pole_disabled' };
   }
 
-  let line1 = state.companyName || 'RETAIL POS';
-  let line2 = 'WELCOME';
+  let line1 = state.displayMessage1 || state.companyName || 'RETAIL POS';
+  let line2 = state.displayMessage2 || 'WELCOME';
 
   if (state.status === 'COMPLETED' && state.payment) {
     line1 = `Tender => ${Number(state.payment.tenderAmount || 0).toFixed(2)}`;
@@ -211,8 +223,13 @@ async function syncDisplayState(pool, payload = {}) {
 
   const existing = displayStates.get(term);
   let companyName = String(payload.companyName || existing?.companyName || '').trim();
-  if (!companyName && pool) {
-    companyName = await resolveCompanyName(pool);
+  let displayMessage1 = String(payload.displayMessage1 || existing?.displayMessage1 || '').trim();
+  let displayMessage2 = String(payload.displayMessage2 || existing?.displayMessage2 || '').trim();
+  if ((!companyName || (!displayMessage1 && !displayMessage2)) && pool) {
+    const compInfo = await resolveCompanyInfo(pool);
+    if (!companyName) companyName = compInfo.companyName;
+    if (!displayMessage1) displayMessage1 = compInfo.displayMessage1;
+    if (!displayMessage2) displayMessage2 = compInfo.displayMessage2;
   }
 
   const items = Array.isArray(payload.items) ? payload.items : [];
@@ -237,6 +254,8 @@ async function syncDisplayState(pool, payload = {}) {
   const nextState = {
     terminalCode: term,
     companyName,
+    displayMessage1,
+    displayMessage2,
     status,
     items: items.map((it) => ({
       id: it.id || it.TempID || `${it.code || ''}`,
@@ -289,8 +308,8 @@ async function getDisplayState(pool, terminalCode) {
     return displayStates.get(term);
   }
 
-  const companyName = await resolveCompanyName(pool);
-  const state = createEmptyDisplayState(term, companyName);
+  const companyInfo = await resolveCompanyInfo(pool);
+  const state = createEmptyDisplayState(term, companyInfo);
 
   if (pool) {
     try {
@@ -368,8 +387,15 @@ async function clearDisplayState(pool, terminalCode, poleConfig = null) {
   if (!term) return createEmptyDisplayState('', '');
 
   const existing = displayStates.get(term);
-  const companyName = existing?.companyName || (await resolveCompanyName(pool));
-  const cleared = createEmptyDisplayState(term, companyName);
+  const companyInfo =
+    existing?.companyName
+      ? {
+          companyName: existing.companyName,
+          displayMessage1: existing.displayMessage1 || '',
+          displayMessage2: existing.displayMessage2 || '',
+        }
+      : await resolveCompanyInfo(pool);
+  const cleared = createEmptyDisplayState(term, companyInfo);
   displayStates.set(term, cleared);
 
   if (pool) {

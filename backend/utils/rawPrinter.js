@@ -67,6 +67,113 @@ function getDefaultPrinter() {
   }
 }
 
+// JAVITH 04-12-2026,SuMu: Strip ESC/POS control sequences so virtual GDI/PDF printers
+// (e.g. Microsoft Print to PDF) render clean readable receipt text instead of 0-byte RAW jobs.
+function extractPrintableTextFromEscPos(buffer) {
+  const bytes = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
+  const out = [];
+  for (let i = 0; i < bytes.length; i++) {
+    const b = bytes[i];
+    if (b === 0x1b) {
+      // ESC sequence: skip ESC + command + parameter bytes
+      const next = bytes[i + 1];
+      if (next === 0x70) {
+        i += 4; // ESC p m t1 t2 (cash drawer kick)
+      } else if (next === 0x64 || next === 0x61 || next === 0x45 || next === 0x4d || next === 0x21 || next === 0x74 || next === 0x52) {
+        i += 2; // 1-arg ESC commands
+      } else {
+        i += 1;
+      }
+      continue;
+    }
+    if (b === 0x1d) {
+      // GS sequence (e.g. GS V cut paper, GS ! size)
+      const next = bytes[i + 1];
+      if (next === 0x56 && bytes[i + 2] === 66) {
+        i += 3;
+      } else {
+        i += 2;
+      }
+      continue;
+    }
+    if (b === 0x0a || b === 0x0d || (b >= 0x20 && b <= 0x7e)) {
+      out.push(String.fromCharCode(b));
+    }
+  }
+  return out.join('').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+}
+
+function sendGdiTextToPrinter(printerName, buffer) {
+  const cleanText = extractPrintableTextFromEscPos(buffer);
+  const tempId = `pos_gdi_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
+  const tempTxtFile = path.join(os.tmpdir(), `${tempId}.txt`);
+  const tempPsFile = path.join(os.tmpdir(), `${tempId}.ps1`);
+  const isPdfPrinter = /pdf/i.test(String(printerName));
+  const docsDir = path.join(os.homedir(), 'Documents');
+  const pdfOutPath = path.join(
+    fs.existsSync(docsDir) ? docsDir : os.tmpdir(),
+    `Retail_POS_Print_${Date.now()}.pdf`
+  );
+
+  fs.writeFileSync(tempTxtFile, cleanText, 'utf8');
+
+  const pdfSettings = isPdfPrinter
+    ? `
+$doc.PrinterSettings.PrintToFile = $true
+$doc.PrinterSettings.PrintFileName = '${pdfOutPath.replace(/'/g, "''")}'
+`
+    : '';
+
+  const psScript = `
+Add-Type -AssemblyName System.Drawing
+$lines = Get-Content -Path '${tempTxtFile.replace(/'/g, "''")}' -Encoding UTF8
+$script:lineIndex = 0
+$doc = New-Object System.Drawing.Printing.PrintDocument
+$doc.DocumentName = "Retail POS Print Job"
+$doc.PrinterSettings.PrinterName = '${printerName.replace(/'/g, "''")}'
+${pdfSettings}
+$font = New-Object System.Drawing.Font("Consolas", 10)
+$brush = [System.Drawing.Brushes]::Black
+$doc.add_PrintPage({
+  param($sender, $ev)
+  $y = [float]$ev.MarginBounds.Top
+  $x = [float]$ev.MarginBounds.Left
+  $lineHeight = $font.GetHeight($ev.Graphics)
+  while ($script:lineIndex -lt $lines.Count) {
+    if ($y + $lineHeight -gt $ev.MarginBounds.Bottom) {
+      $ev.HasMorePages = $true
+      return
+    }
+    $ev.Graphics.DrawString($lines[$script:lineIndex], $font, $brush, $x, $y)
+    $y += $lineHeight
+    $script:lineIndex++
+  }
+  $ev.HasMorePages = $false
+})
+$doc.Print()
+Write-Output "STATUS:True"
+`;
+
+  fs.writeFileSync(tempPsFile, psScript, 'utf8');
+
+  try {
+    const output = execSync(`powershell -NoProfile -ExecutionPolicy Bypass -File "${tempPsFile}"`, {
+      encoding: 'utf8',
+      timeout: 30000,
+    });
+    if (isPdfPrinter && fs.existsSync(pdfOutPath)) {
+      console.log(`📄 [PDF RECEIPT SAVED] ${pdfOutPath}`);
+    }
+    return output.includes('STATUS:True');
+  } catch (err) {
+    console.error(`❌ [GDI PRINTER ERROR on ${printerName}]:`, err.message);
+    return false;
+  } finally {
+    try { fs.unlinkSync(tempTxtFile); } catch {}
+    try { fs.unlinkSync(tempPsFile); } catch {}
+  }
+}
+
 /**
  * Sends raw bytes directly to a Windows printer using winspool.Drv StartDocPrinter/WritePrinter
  * @param {string} printerName - Name of the Windows printer
@@ -76,6 +183,12 @@ function getDefaultPrinter() {
 function sendRawToPrinter(printerName, data) {
   if (!printerName) {
     throw new Error('Printer name is required');
+  }
+
+  // JAVITH 04-12-2026,SuMu: Kept existing winspool RAW path for physical thermal printers;
+  // route virtual GDI printers (Microsoft Print to PDF, XPS, OneNote) through PrintDocument GDI.
+  if (/microsoft print to pdf|microsoft xps|onenote|pdf|xps/i.test(String(printerName))) {
+    return sendGdiTextToPrinter(printerName, data);
   }
 
   const buffer = Buffer.isBuffer(data) ? data : Buffer.from(data);
