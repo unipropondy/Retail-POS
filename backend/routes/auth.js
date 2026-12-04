@@ -49,6 +49,10 @@ module.exports = function (jwtSecret) {
           RTRIM(LTRIM(ComputerName)) AS ComputerName,
           TillAmount,
           CustDisplayRequired,
+          -- JAVITH 04-12-2026,SuMu: Kept existing terminal columns; added CusDisplayPortNo and CustomerDisplayType
+          -- matching frmPos1.vb SubGetTerminal() for serial pole customer display setup.
+          RTRIM(LTRIM(ISNULL(CusDisplayPortNo, ''))) AS CusDisplayPortNo,
+          RTRIM(LTRIM(ISNULL(CustomerDisplayType, ''))) AS CustomerDisplayType,
           BarCodeRequired,
           PrinterRequired,
           RTRIM(LTRIM(PrinterType)) AS PrinterType,
@@ -573,6 +577,11 @@ module.exports = function (jwtSecret) {
           computerName: terminal.ComputerName,
           printerName: terminal.PrinterName,
           printerType: terminal.PrinterType,
+          // JAVITH 04-12-2026,SuMu: Kept existing terminal response fields; exposed customer display flags
+          // from tblmaTerminal (CustDisplayRequired, CusDisplayPortNo, CustomerDisplayType).
+          custDisplayRequired: Boolean(terminal.CustDisplayRequired),
+          cusDisplayPortNo: terminal.CusDisplayPortNo || "",
+          customerDisplayType: terminal.CustomerDisplayType || "",
         },
         user: {
           unid: user.unid,

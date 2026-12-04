@@ -70,6 +70,11 @@ export interface TerminalProfile {
   computerName: string;
   printerName?: string;
   printerType?: string;
+  // JAVITH 04-12-2026,SuMu: Kept existing terminal profile fields; added pole display metadata
+  // returned by /api/auth/login from tblmaTerminal.
+  custDisplayRequired?: boolean;
+  cusDisplayPortNo?: string;
+  customerDisplayType?: string;
 }
 
 interface LoginScreenProps {

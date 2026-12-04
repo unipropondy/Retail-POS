@@ -15,13 +15,16 @@
 
 import React, { useState, useEffect } from "react";
 import { StatusBar } from "expo-status-bar";
-import { StyleSheet, View, ActivityIndicator } from "react-native";
+import { StyleSheet, View, ActivityIndicator, Platform } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import LoginScreen, {
   CashierProfile,
   TerminalProfile,
 } from "./src/screens/login";
 import PosBillingScreen from "./src/screens/pos_billing";
+// JAVITH 04-12-2026,SuMu: Kept existing root session flow; added dedicated CustomerDisplayScreen
+// for ?mode=customer-display second-monitor / external customer display URL.
+import CustomerDisplayScreen from "./src/screens/CustomerDisplayScreen";
 import { ConfigProvider } from "./src/config/ConfigProvider";
 import { getBackendBaseUrl } from "./src/config/appConfig";
 
@@ -148,12 +151,37 @@ export default function App() {
     }
   };
 
+  // JAVITH 04-12-2026,SuMu: Render dedicated Second Display screen on Web when ?mode=customer-display is set
+  const customerDisplayTerminal = React.useMemo(() => {
+    if (Platform.OS !== "web" || typeof window === "undefined") return null;
+    try {
+      const params = new URLSearchParams(window.location.search || "");
+      if (params.get("mode") === "customer-display") {
+        return (params.get("terminal") || currentTerminal?.terminalCode || "").trim().toUpperCase();
+      }
+    } catch {}
+    return null;
+  }, [currentTerminal?.terminalCode]);
+
   // Brief initial load while checking storage
   if (isRestoring) {
     return (
       <View style={[styles.container, styles.centerLoader]}>
         <ActivityIndicator size="large" color="#3d6c46" />
       </View>
+    );
+  }
+
+  if (customerDisplayTerminal !== null) {
+    return (
+      <ConfigProvider>
+        <View style={styles.container}>
+          <CustomerDisplayScreen
+            terminalCode={customerDisplayTerminal || currentTerminal?.terminalCode || ""}
+          />
+          <StatusBar style="light" />
+        </View>
+      </ConfigProvider>
     );
   }
 

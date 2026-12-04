@@ -35,6 +35,9 @@ import {
   Linking,
   Alert,
 } from "react-native";
+// JAVITH 04-12-2026,SuMu: Added AsyncStorage import to read DualDisplay & terminal pole display
+// configuration saved in @pos_active_session on login.
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import ThemeModal from "../components/ThemeModal";
 import HoldModals, { HoldHeaderItem } from "../components/HoldModals";
@@ -754,6 +757,22 @@ export default function PosBillingScreen({
   const qtySyncDebounceTimerRef = useRef<any>(null);
   const pendingQtyDeltaMapRef = useRef<{ [tempIdOrCode: string]: number }>({});
 
+  // JAVITH 04-12-2026,SuMu: Customer Display & Dual Display state/refs (DisplayNew.vb & pole display parity)
+  const [dualDisplayEnabled, setDualDisplayEnabled] = useState<boolean>(false);
+  const [poleDisplayConfig, setPoleDisplayConfig] = useState<{
+    custDisplayRequired: boolean;
+    cusDisplayPortNo: string;
+    customerDisplayType: string;
+  }>({
+    custDisplayRequired: false,
+    cusDisplayPortNo: "",
+    customerDisplayType: "",
+  });
+  const secondDisplayWindowRef = useRef<any>(null);
+  const displayCompletionLockUntilRef = useRef<number>(0);
+  const displayResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const autoOpenedDisplayRef = useRef<boolean>(false);
+
   // Load saved theme & typography preferences on mount
   useEffect(() => {
     loadThemePreferences();
@@ -807,6 +826,190 @@ export default function PosBillingScreen({
       }
     } catch {}
   };
+
+  // JAVITH 04-12-2026,SuMu: Broadcast & sync live cart/payment/QR state to Second Display and RS-232 pole display
+  const pushCustomerDisplay = (overrides?: {
+    status?: "IDLE" | "CART" | "PAYMENT" | "PAYNOW_QR" | "COMPLETED";
+    items?: CartItem[];
+    summary?: {
+      subTotal: number;
+      discount: number;
+      tax: number;
+      roundOff: number;
+      netTotal: number;
+      totalQty: number;
+    };
+    payment?: {
+      payMode: string;
+      tenderAmount: number;
+      balanceAmount: number;
+      qrCodeData?: string;
+    };
+  }) => {
+    const activeTerm = String(terminalCode || "").trim().toUpperCase();
+    if (!activeTerm) return;
+
+    const itemsToSend = overrides?.items ?? cart;
+    const summaryToSend = overrides?.summary ?? {
+      subTotal,
+      discount: totalDiscount,
+      tax: taxAmount,
+      roundOff,
+      netTotal: grandTotal,
+      totalQty,
+    };
+    const payModeUpper = String(
+      overrides?.payment?.payMode || selectedPayMode || ""
+    )
+      .trim()
+      .toUpperCase();
+    const statusToSend =
+      overrides?.status ??
+      (showPosPaymentModal
+        ? payModeUpper.includes("PAYNOW")
+          ? "PAYNOW_QR"
+          : "PAYMENT"
+        : itemsToSend.length > 0
+          ? "CART"
+          : "IDLE");
+
+    const payload = {
+      terminalCode: activeTerm,
+      companyName: String((billingConfig as any)?.companyName || "").trim(),
+      status: statusToSend,
+      items: itemsToSend.map((it) => ({
+        id: it.id,
+        code: it.code,
+        description: it.description,
+        qty: Number(it.qty || 0),
+        price: Number(it.price || 0),
+        amount: Number(it.amount || 0),
+        discount: Number(it.disc || 0),
+        promoName: (it as any).promoName || "",
+      })),
+      summary: summaryToSend,
+      payment: {
+        payMode: overrides?.payment?.payMode || selectedPayMode || "",
+        tenderAmount: Number(overrides?.payment?.tenderAmount || 0),
+        balanceAmount: Number(overrides?.payment?.balanceAmount || 0),
+        qrCodeData: overrides?.payment?.qrCodeData || "",
+      },
+      member: activeMember
+        ? {
+            memberCode: activeMember.memberCode,
+            memberName: activeMember.memberName,
+            memberPoints: Number(activeMember.availableRewardPoints || 0),
+          }
+        : null,
+      poleConfig: poleDisplayConfig,
+      updatedAt: new Date().toISOString(),
+    };
+
+    if (
+      Platform.OS === "web" &&
+      typeof window !== "undefined" &&
+      typeof (window as any).BroadcastChannel !== "undefined"
+    ) {
+      try {
+        const ch = new (window as any).BroadcastChannel(
+          `retail_pos_display_${activeTerm}`
+        );
+        ch.postMessage(payload);
+        ch.close();
+      } catch {}
+    }
+
+    fetch(`${API_URL}/api/display/sync`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }).catch(() => {});
+  };
+
+  // JAVITH 04-12-2026,SuMu: Open / focus Second Display window (DisplayNew.vb Screen.AllScreens(DisplayNo) parity)
+  const openSecondDisplay = async (isAutoLaunch = false) => {
+    if (Platform.OS !== "web" || typeof window === "undefined") return;
+    const activeTerm = String(terminalCode || "").trim().toUpperCase();
+    const url = `${window.location.origin}/?mode=customer-display&terminal=${encodeURIComponent(
+      activeTerm
+    )}`;
+
+    if (
+      secondDisplayWindowRef.current &&
+      !secondDisplayWindowRef.current.closed
+    ) {
+      if (!isAutoLaunch) {
+        secondDisplayWindowRef.current.focus();
+      }
+      return;
+    }
+
+    let features = "popup=yes,width=1280,height=800,left=100,top=80";
+    try {
+      const getScreenDetails = (window as any).getScreenDetails;
+      if (typeof getScreenDetails === "function") {
+        const details = await getScreenDetails();
+        const screens = details?.screens || [];
+        const displayIdx = Number(config?.DisplayNo ?? 1);
+        const targetScreen =
+          screens[displayIdx] || (screens.length > 1 ? screens[1] : null);
+        if (targetScreen) {
+          features = `popup=yes,left=${targetScreen.availLeft},top=${targetScreen.availTop},width=${targetScreen.availWidth},height=${targetScreen.availHeight}`;
+        }
+      }
+    } catch {}
+
+    const win = window.open(url, `retail_pos_display_${activeTerm}`, features);
+    if (win) {
+      secondDisplayWindowRef.current = win;
+      setTimeout(() => pushCustomerDisplay(), 500);
+    } else if (!isAutoLaunch) {
+      showAlert(
+        "Popup Blocked",
+        "Please allow popups for this POS site to open the Second Customer Display window.",
+        "warning"
+      );
+    }
+  };
+
+  // JAVITH 04-12-2026,SuMu: Initialize DualDisplay & Pole Display config from @pos_active_session on POS mount
+  useEffect(() => {
+    let active = true;
+    const initCustomerDisplaySetup = async () => {
+      try {
+        const raw = await AsyncStorage.getItem("@pos_active_session");
+        if (!raw || !active) return;
+        const session = JSON.parse(raw);
+        const paramDual = Boolean(session?.paramMaster?.params?.DualDisplay);
+        const configAnim = Boolean(config?.DinamiationDisplay);
+        const isDual = paramDual || configAnim;
+        setDualDisplayEnabled(isDual);
+
+        if (session?.terminal) {
+          setPoleDisplayConfig({
+            custDisplayRequired: Boolean(session.terminal.custDisplayRequired),
+            cusDisplayPortNo: String(session.terminal.cusDisplayPortNo || ""),
+            customerDisplayType: String(
+              session.terminal.customerDisplayType || ""
+            ),
+          });
+        }
+
+        if (
+          paramDual &&
+          !autoOpenedDisplayRef.current &&
+          Platform.OS === "web"
+        ) {
+          autoOpenedDisplayRef.current = true;
+          openSecondDisplay(true);
+        }
+      } catch {}
+    };
+    initCustomerDisplaySetup();
+    return () => {
+      active = false;
+    };
+  }, [terminalCode]);
 
   // Load Saved Cart, Groups, and Paymodes on startup & poll license status
   useEffect(() => {
@@ -1057,6 +1260,32 @@ export default function PosBillingScreen({
   const taxAmount = posSummary.taxAmount;
   const grandTotal = posSummary.grandTotal;
   const roundOff = posSummary.roundOff;
+
+  // JAVITH 04-12-2026,SuMu: Sync Customer Display whenever cart, totals, member, or payment modal changes
+  useEffect(() => {
+    if (cart.length > 0) {
+      displayCompletionLockUntilRef.current = 0;
+      if (displayResetTimerRef.current) {
+        clearTimeout(displayResetTimerRef.current);
+        displayResetTimerRef.current = null;
+      }
+    } else if (Date.now() < displayCompletionLockUntilRef.current) {
+      return;
+    }
+    pushCustomerDisplay();
+  }, [
+    cart,
+    subTotal,
+    totalDiscount,
+    taxAmount,
+    roundOff,
+    grandTotal,
+    totalQty,
+    activeMember,
+    showPosPaymentModal,
+    selectedPayMode,
+    terminalCode,
+  ]);
 
   // Current tender value from numpad or tender input
   const currentTender = numpadValue
@@ -3691,6 +3920,53 @@ export default function PosBillingScreen({
 
       // Close POS payment modal & reset cart immediately for instant cashier feedback
       setShowPosPaymentModal(false);
+      // JAVITH 04-12-2026,SuMu: Show Tender & Change on Second Display & Pole Display for 4.5s
+      // before returning to IDLE (DisplayNew.vb pnlBalance parity).
+      displayCompletionLockUntilRef.current = Date.now() + 4500;
+      if (displayResetTimerRef.current) {
+        clearTimeout(displayResetTimerRef.current);
+      }
+      pushCustomerDisplay({
+        status: "COMPLETED",
+        items: cartSnapshot,
+        summary: {
+          subTotal,
+          discount: totalDiscount,
+          tax: taxAmount,
+          roundOff,
+          netTotal: finalNet,
+          totalQty: cartSnapshot.reduce((acc, c) => acc + (Number(c.qty) || 0), 0),
+        },
+        payment: {
+          payMode: primaryPayMode,
+          tenderAmount: finalTender,
+          balanceAmount: changeDue,
+        },
+      });
+      displayResetTimerRef.current = setTimeout(() => {
+        displayCompletionLockUntilRef.current = 0;
+        fetch(`${API_URL}/api/display/clear`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            terminalCode: activeTerm,
+            poleConfig: poleDisplayConfig,
+          }),
+        }).catch(() => {});
+        pushCustomerDisplay({
+          status: "IDLE",
+          items: [],
+          summary: {
+            subTotal: 0,
+            discount: 0,
+            tax: 0,
+            roundOff: 0,
+            netTotal: 0,
+            totalQty: 0,
+          },
+          payment: { payMode: "", tenderAmount: 0, balanceAmount: 0 },
+        });
+      }, 4500);
       resetPosScreenState();
 
       // 2. Direct Spooler Print + Cash Drawer Kick (non-blocking in background)
@@ -4996,6 +5272,28 @@ export default function PosBillingScreen({
             color="#ffffff"
           />
         </TouchableOpacity>
+
+        {/* JAVITH 04-12-2026,SuMu: Second Customer Display launch/focus button */}
+        {Platform.OS === "web" ? (
+          <TouchableOpacity
+            style={[
+              styles.moreMenuBtn,
+              {
+                backgroundColor: dualDisplayEnabled
+                  ? currentTheme.primaryHover || "#9f1239"
+                  : "rgba(255,255,255,0.16)",
+              },
+            ]}
+            onPress={() => openSecondDisplay(false)}
+            activeOpacity={0.8}
+          >
+            <MaterialCommunityIcons
+              name="monitor-eye"
+              size={21}
+              color="#ffffff"
+            />
+          </TouchableOpacity>
+        ) : null}
 
         {/* Three-Dot / More Options Menu (Opens Desktop POS Quick Functions Grid) */}
         <TouchableOpacity

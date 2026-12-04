@@ -150,6 +150,10 @@ app.use("/api/cash-drawer", cashDrawerRoutes);
 const printRoutes = require("./routes/printRoutes");
 app.use("/api/print", printRoutes);
 
+// JAVITH 04-12-2026,SuMu: Mount Customer Display & Dual Display routes (DisplayNew.vb & pole display parity)
+const displayRoutes = require("./routes/displayRoutes");
+app.use("/api/display", displayRoutes);
+
 // ==============================================================================
 // 4. SERVER STARTUP (NON-BLOCKING)
 // ==============================================================================
