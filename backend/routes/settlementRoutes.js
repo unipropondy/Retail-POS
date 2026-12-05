@@ -210,6 +210,35 @@ router.get('/init', async (req, res) => {
     `);
     const depositTotal = Number(depRes.recordset[0]?.DepositAmount) || 0;
 
+    // JAVITH 05-12-2026,SuMu: Added AIS-only credit sales retrieval from tblARInvoiceHeader (gsCompanyShortCode = 'AIS') matching frmSettlement.SubGetTerminal().
+    let aisCreditTotal = 0;
+    const compShortRes = await pool.request().query('SELECT TOP 1 CompanyShortCode FROM tblMaCompany');
+    const companyShortCode = String(compShortRes.recordset[0]?.CompanyShortCode || '').trim().toUpperCase();
+    if (companyShortCode === 'AIS') {
+      const aisReq = pool.request();
+      aisReq.input('TerminalCode', sql.VarChar, termCode);
+      aisReq.input('LocationCode', sql.VarChar, locCode);
+      aisReq.input('ShiftNo', sql.VarChar, String(shift));
+      const aisSql = isExistingSettlement
+        ? `SELECT ISNULL(SUM(NetTotal), 0) AS NetTotal
+           FROM tblARInvoiceHeader
+           WHERE SalesType = 'CREDIT' AND AccFlag = 'I'
+             AND CONVERT(Varchar(10), Invoicedate, 112) = CONVERT(Varchar(10), GETDATE(), 112)
+             AND Cancelled = 0
+             AND TerminalCode = @TerminalCode
+             AND (chequeno IS NULL OR ISNULL(chequeno, '') = '' OR chequeno = @ShiftNo)
+             AND LocationCode = @LocationCode`
+        : `SELECT ISNULL(SUM(NetTotal), 0) AS NetTotal
+           FROM tblARInvoiceHeader
+           WHERE SalesType = 'CREDIT' AND AccFlag = 'I'
+             AND CONVERT(Varchar(10), Invoicedate, 112) = CONVERT(Varchar(10), GETDATE(), 112)
+             AND Cancelled = 0
+             AND TerminalCode = @TerminalCode
+             AND LocationCode = @LocationCode`;
+      const aisRes = await aisReq.query(aisSql);
+      aisCreditTotal = Number(aisRes.recordset[0]?.NetTotal) || 0;
+    }
+
     // E. Calculate Computer Sales per Pay Mode
     let payModes = [];
 
@@ -239,22 +268,22 @@ router.get('/init', async (req, res) => {
       calcReq.input('TerminalCode', sql.VarChar, termCode);
       calcReq.input('ShiftNo', sql.Int, shift);
 
-      // JAVITH 05-12-2026,SuMu: Kept LEFT JOIN on tblInvPayMode; added SH.InvoiceNo IS NOT NULL guard so only sales matching tblPOSSalesHeaderCur.TerminalCode = @TerminalCode are summed.
+      // JAVITH 05-12-2026,bavani: Kept LEFT JOIN on tblInvPayMode; added SH.InvoiceNo IS NOT NULL guard so only sales matching tblPOSSalesHeaderCur.TerminalCode = @TerminalCode are summed.
       const calcRes = await calcReq.query(`
-        SELECT 
-          PM.PayMode,
-          ISNULL(SUM(CASE 
-            WHEN SH.InvoiceNo IS NULL THEN 0
-            WHEN PM.PayMode = 'CASH' THEN (PD.Amount - ISNULL(SH.Balance, 0))
-            ELSE PD.Amount 
-          END), 0) AS ComputerAmount
-        FROM tblInvPayMode PM
-        LEFT JOIN tblPOSPayModeDetailCur PD ON PM.PayMode = PD.PayMode
-        LEFT JOIN tblPOSSalesHeaderCur SH 
-          ON PD.InvoiceNo = SH.InvoiceNo 
-          AND SH.TerminalCode = @TerminalCode 
-          AND (SH.ShiftNo IS NULL OR SH.ShiftNo = @ShiftNo)
-        GROUP BY PM.PayMode
+       SELECT 
+   PM.PayMode,
+   ISNULL(SUM(CASE 
+     WHEN SH.InvoiceNo IS NULL THEN 0
+     WHEN PM.PayMode = 'CASH' THEN (PD.Amount - ISNULL(SH.Balance, 0))
+     ELSE PD.Amount 
+   END), 0) AS ComputerAmount
+ FROM tblInvPayMode PM
+ inner JOIN tblPOSPayModeDetailCur PD ON PM.PayMode = PD.PayMode
+ inner JOIN tblPOSSalesHeaderCur SH 
+   ON PD.InvoiceNo = SH.InvoiceNo 
+   AND SH.TerminalCode = @TerminalCode
+   AND (SH.ShiftNo IS NULL OR SH.ShiftNo = @ShiftNo)
+ GROUP BY PM.PayMode;
       `);
 
       payModes = calcRes.recordset.map(r => {
@@ -283,6 +312,16 @@ router.get('/init', async (req, res) => {
           difference: 0
         });
       }
+    }
+
+    // JAVITH 05-12-2026,SuMu: Append AIS CREDIT AMT row when CompanyShortCode = 'AIS' and aisCreditTotal <> 0.
+    if (aisCreditTotal !== 0 && !payModes.some(p => p.payMode.toUpperCase() === 'CREDIT AMT')) {
+      payModes.push({
+        payMode: 'CREDIT AMT',
+        computerAmount: parseFloat(aisCreditTotal.toFixed(2)),
+        manualAmount: parseFloat(aisCreditTotal.toFixed(2)),
+        difference: 0
+      });
     }
 
     return res.json({
@@ -318,11 +357,11 @@ router.post('/calculate', (req, res) => {
 
     const calcDenoms = Array.isArray(denominations)
       ? denominations.map((d) => {
-          const currencyValue = Number(d.currencyValue) || 0;
-          const qty = Number(d.qty) || 0;
-          const amount = parseFloat((currencyValue * qty).toFixed(2));
-          return { currencyValue, qty, amount };
-        })
+        const currencyValue = Number(d.currencyValue) || 0;
+        const qty = Number(d.qty) || 0;
+        const amount = parseFloat((currencyValue * qty).toFixed(2));
+        return { currencyValue, qty, amount };
+      })
       : [];
 
     const cashTotal = parseFloat(
@@ -331,15 +370,15 @@ router.post('/calculate', (req, res) => {
 
     const calcPayModes = Array.isArray(payModes)
       ? payModes.map((pm) => {
-          const payMode = String(pm.payMode || '').trim();
-          const computerAmount = parseFloat((Number(pm.computerAmount) || 0).toFixed(2));
-          const manualAmount =
-            payMode.toUpperCase() === 'CASH' && cashTotal > 0 && (Number(pm.manualAmount) || 0) === 0
-              ? cashTotal
-              : parseFloat((Number(pm.manualAmount) || 0).toFixed(2));
-          const difference = parseFloat((manualAmount - computerAmount).toFixed(2));
-          return { payMode, computerAmount, manualAmount, difference };
-        })
+        const payMode = String(pm.payMode || '').trim();
+        const computerAmount = parseFloat((Number(pm.computerAmount) || 0).toFixed(2));
+        const manualAmount =
+          payMode.toUpperCase() === 'CASH' && cashTotal > 0 && (Number(pm.manualAmount) || 0) === 0
+            ? cashTotal
+            : parseFloat((Number(pm.manualAmount) || 0).toFixed(2));
+        const difference = parseFloat((manualAmount - computerAmount).toFixed(2));
+        return { payMode, computerAmount, manualAmount, difference };
+      })
       : [];
 
     const totalComputerAmount = parseFloat(
@@ -466,6 +505,7 @@ router.post('/save', async (req, res) => {
     }
 
     // Step D: Update ShiftNo in tblPOSSalesHeaderCur
+    // JAVITH 05-12-2026,SuMu: Kept tblPOSSalesHeaderCur ShiftNo update; tblBillCancelHeaderCur has no ShiftNo column in live DB (also commented out in ref_doc4.txt fncUpdateSalesShiftNo).
     const updSalesReq = new sql.Request(transaction);
     updSalesReq.input('TerminalCode', sql.VarChar(50), termCode);
     updSalesReq.input('ShiftNo', sql.Int, shift);

@@ -25,6 +25,7 @@ const API_BASE_URL = getBackendBaseUrl();
 interface DenominationItem {
   currencyValue: number;
   qty: number;
+  qtyText?: string;
   amount: number;
 }
 
@@ -32,6 +33,7 @@ interface PayModeItem {
   payMode: string;
   computerAmount: number;
   manualAmount: number;
+  manualAmountText?: string;
   difference: number;
 }
 
@@ -105,13 +107,15 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
   // Handle Touch Numpad press
   const handleKeypadPress = (val: string) => {
     if (activeInputType === 'denom' && activeInputIndex >= 0) {
-      const current = denominations[activeInputIndex]?.qty || 0;
-      let newStr = String(current === 0 ? '' : current);
+      // JAVITH 05-12-2026,SuMu: Use qtyText so decimal points (e.g. '0.5', '1.25', '2.50') are preserved during keypad entry.
+      const denomItem = denominations[activeInputIndex];
+      const current = denomItem?.qty || 0;
+      let newStr = denomItem?.qtyText !== undefined ? denomItem.qtyText : String(current === 0 ? '' : current);
 
       if (val === 'CLR') {
-        newStr = '0';
+        newStr = '';
       } else if (val === 'DEL') {
-        newStr = newStr.slice(0, -1) || '0';
+        newStr = newStr.slice(0, -1);
       } else if (val === 'ENTER') {
         if (activeInputIndex < denominations.length - 1) {
           setActiveInputIndex(activeInputIndex + 1);
@@ -119,19 +123,22 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
         return;
       } else if (val === '+' || val === '-') {
         const delta = val === '+' ? 1 : -1;
-        newStr = String(Math.max(0, current + delta));
+        newStr = String(Math.max(0, parseFloat((current + delta).toFixed(2))));
       } else {
-        newStr = `${newStr}${val}`;
+        if (val === '.' && newStr.includes('.')) return;
+        newStr = val === '.' && newStr === '' ? '0.' : `${newStr}${val}`;
       }
       handleQtyChange(activeInputIndex, newStr);
     } else if (activeInputType === 'paymode' && activeInputIndex >= 0) {
-      const current = payModes[activeInputIndex]?.manualAmount || 0;
-      let newStr = String(current === 0 ? '' : current);
+      // JAVITH 05-12-2026,SuMu: Use manualAmountText so trailing decimal points (e.g. '64.') and trailing zeros (e.g. '64.20') are preserved during keypad entry.
+      const pmItem = payModes[activeInputIndex];
+      const current = pmItem?.manualAmount || 0;
+      let newStr = pmItem?.manualAmountText !== undefined ? pmItem.manualAmountText : String(current === 0 ? '' : current);
 
       if (val === 'CLR') {
-        newStr = '0';
+        newStr = '';
       } else if (val === 'DEL') {
-        newStr = newStr.slice(0, -1) || '0';
+        newStr = newStr.slice(0, -1);
       } else if (val === 'ENTER') {
         if (activeInputIndex < payModes.length - 1) {
           setActiveInputIndex(activeInputIndex + 1);
@@ -139,7 +146,7 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
         return;
       } else {
         if (val === '.' && newStr.includes('.')) return;
-        newStr = `${newStr}${val}`;
+        newStr = val === '.' && newStr === '' ? '0.' : `${newStr}${val}`;
       }
       handlePayModeManualChange(activeInputIndex, newStr);
     }
@@ -300,12 +307,15 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
 
   // Update Denomination Qty
   const handleQtyChange = (index: number, text: string) => {
-    const qty = parseInt(text, 10) || 0;
+    // JAVITH 05-12-2026,SuMu: Replaced parseInt with parseFloat and preserved raw decimal string in qtyText so decimal quantities (0.5, 1.25, 2.50) work.
+    const sanitized = text.replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1');
+    const qty = parseFloat(sanitized) || 0;
     const updated = [...denominations];
     const val = updated[index].currencyValue;
     updated[index] = {
       ...updated[index],
       qty: Math.max(0, qty),
+      qtyText: sanitized,
       amount: parseFloat((Math.max(0, qty) * val).toFixed(2))
     };
     setDenominations(updated);
@@ -328,12 +338,15 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
 
   // Update Non-Cash Manual Amount
   const handlePayModeManualChange = (index: number, text: string) => {
-    const manualAmt = parseFloat(text) || 0;
+    // JAVITH 05-12-2026,SuMu: Preserve raw decimal string in manualAmountText while storing parsed numeric manualAmount.
+    const sanitized = text.replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1');
+    const manualAmt = parseFloat(sanitized) || 0;
     const updated = [...payModes];
     const compAmt = updated[index].computerAmount;
     updated[index] = {
       ...updated[index],
       manualAmount: manualAmt,
+      manualAmountText: sanitized,
       difference: parseFloat((manualAmt - compAmt).toFixed(2))
     };
     setPayModes(updated);
@@ -893,7 +906,7 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
                                   activeInputType === 'denom' && activeInputIndex === idx && styles.inputHighlight,
                                 ]}
                                 keyboardType="numeric"
-                                value={denom.qty > 0 ? String(denom.qty) : ''}
+                                value={denom.qtyText !== undefined ? denom.qtyText : (denom.qty > 0 ? String(denom.qty) : '')}
                                 placeholder="0"
                                 onFocus={() => {
                                   setActiveInputType('denom');
@@ -918,11 +931,11 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
                       </View>
 
                       {/* Paymode Table Header */}
+                      {/* JAVITH 05-12-2026,SuMu: Removed Difference column from Paymode Breakdown table per user request. */}
                       <View style={styles.tableHeaderRow}>
                         <Text style={[styles.colHeader, { flex: 1.6 }]}>Pay Mode</Text>
                         {showCompTotal && <Text style={[styles.colHeader, { flex: 1.3, textAlign: 'right' }]}>Comp Total</Text>}
                         <Text style={[styles.colHeader, { flex: 1.3, textAlign: 'right' }]}>Manual Total</Text>
-                        <Text style={[styles.colHeader, { flex: 1.2, textAlign: 'right' }]}>Difference</Text>
                       </View>
 
                       <ScrollView style={styles.tableScrollView}>
@@ -963,7 +976,7 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
                                       activeInputType === 'paymode' && activeInputIndex === idx && styles.inputHighlight,
                                     ]}
                                     keyboardType="numeric"
-                                    value={pm.manualAmount > 0 ? String(pm.manualAmount) : ''}
+                                    value={pm.manualAmountText !== undefined ? pm.manualAmountText : (pm.manualAmount > 0 ? String(pm.manualAmount) : '')}
                                     placeholder="0.00"
                                     onFocus={() => {
                                       setActiveInputType('paymode');
@@ -972,19 +985,6 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
                                     onChangeText={txt => handlePayModeManualChange(idx, txt)}
                                   />
                                 )}
-                              </View>
-
-                              <View style={[styles.cell, { flex: 1.2, alignItems: 'flex-end' }]}>
-                                <Text
-                                  style={[
-                                    styles.diffText,
-                                    {
-                                      color: diff < 0 ? '#C62828' : diff > 0 ? '#2E7D32' : '#666'
-                                    }
-                                  ]}
-                                >
-                                  {diff > 0 ? `+${diff.toFixed(2)}` : diff.toFixed(2)}
-                                </Text>
                               </View>
                             </View>
                           );
