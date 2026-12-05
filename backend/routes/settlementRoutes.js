@@ -199,6 +199,17 @@ router.get('/init', async (req, res) => {
     const creditSales = credRes.recordset || [];
     const creditReceiptTotal = creditSales.reduce((acc, curr) => acc + (Number(curr.Amount) || 0), 0);
 
+    // JAVITH 05-12-2026,SuMu: Kept existing /init flow; added fncGetDepositForSettlement query for un-invoiced, non-cancelled deposits.
+    const depRes = await pool.request().query(`
+      SELECT ISNULL(SUM(B.Amount), 0) AS DepositAmount
+      FROM tblDepositHeaderCur A
+      INNER JOIN tblPaymodeDepositCur B ON A.DepositNo = B.DepositNo
+      WHERE ISNULL(A.InvoiceCreated, 0) = 0
+        AND A.CancelFlag = 'N'
+        AND A.SalesType = 'DEPOSIT'
+    `);
+    const depositTotal = Number(depRes.recordset[0]?.DepositAmount) || 0;
+
     // E. Calculate Computer Sales per Pay Mode
     let payModes = [];
 
@@ -279,10 +290,79 @@ router.get('/init', async (req, res) => {
       denominations,
       payModes,
       expenseTotal,
-      creditReceiptTotal
+      creditReceiptTotal,
+      depositTotal
     });
   } catch (err) {
     console.error('Error in /api/settlement/init:', err);
+    return res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+/**
+ * 2b. Calculate Settlement Totals (Backend-enforced calculations)
+ * JAVITH 05-12-2026,SuMu: Added /calculate endpoint to enforce denomination, paymode, and overall settlement calculations in Node.js.
+ */
+router.post('/calculate', (req, res) => {
+  try {
+    const {
+      denominations = [],
+      payModes = [],
+      tillAmount = 0,
+      depositTotal = 0,
+      expenseTotal = 0,
+      creditReceiptTotal = 0
+    } = req.body || {};
+
+    const calcDenoms = Array.isArray(denominations)
+      ? denominations.map((d) => {
+          const currencyValue = Number(d.currencyValue) || 0;
+          const qty = Number(d.qty) || 0;
+          const amount = parseFloat((currencyValue * qty).toFixed(2));
+          return { currencyValue, qty, amount };
+        })
+      : [];
+
+    const cashTotal = parseFloat(
+      calcDenoms.reduce((sum, d) => sum + d.amount, 0).toFixed(2)
+    );
+
+    const calcPayModes = Array.isArray(payModes)
+      ? payModes.map((pm) => {
+          const payMode = String(pm.payMode || '').trim();
+          const computerAmount = parseFloat((Number(pm.computerAmount) || 0).toFixed(2));
+          const manualAmount =
+            payMode.toUpperCase() === 'CASH' && cashTotal > 0 && (Number(pm.manualAmount) || 0) === 0
+              ? cashTotal
+              : parseFloat((Number(pm.manualAmount) || 0).toFixed(2));
+          const difference = parseFloat((manualAmount - computerAmount).toFixed(2));
+          return { payMode, computerAmount, manualAmount, difference };
+        })
+      : [];
+
+    const totalComputerAmount = parseFloat(
+      calcPayModes.reduce((sum, pm) => sum + pm.computerAmount, 0).toFixed(2)
+    );
+    const totalManualAmount = parseFloat(
+      calcPayModes.reduce((sum, pm) => sum + pm.manualAmount, 0).toFixed(2)
+    );
+    const totalDifference = parseFloat((totalManualAmount - totalComputerAmount).toFixed(2));
+
+    return res.json({
+      success: true,
+      denominations: calcDenoms,
+      payModes: calcPayModes,
+      cashTotal,
+      tillAmount: parseFloat((Number(tillAmount) || 0).toFixed(2)),
+      depositTotal: parseFloat((Number(depositTotal) || 0).toFixed(2)),
+      expenseTotal: parseFloat((Number(expenseTotal) || 0).toFixed(2)),
+      creditReceiptTotal: parseFloat((Number(creditReceiptTotal) || 0).toFixed(2)),
+      totalComputerAmount,
+      totalManualAmount,
+      totalDifference
+    });
+  } catch (err) {
+    console.error('Error in /api/settlement/calculate:', err);
     return res.status(500).json({ success: false, message: err.message });
   }
 });
