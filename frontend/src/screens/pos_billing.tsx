@@ -759,6 +759,16 @@ export default function PosBillingScreen({
 
   // JAVITH 04-12-2026,SuMu: Customer Display & Dual Display state/refs (DisplayNew.vb & pole display parity)
   const [dualDisplayEnabled, setDualDisplayEnabled] = useState<boolean>(false);
+  // JAVITH 05-12-2026,SuMu: Balance ParamMaster UI flags loaded from tblMaParamMaster at login
+  const [paramMasterFlags, setParamMasterFlags] = useState<{
+    refundAllowed: boolean;
+    memberModuleEnabled: boolean;
+    allowMultipleDiscount: boolean;
+  }>({
+    refundAllowed: true,
+    memberModuleEnabled: true,
+    allowMultipleDiscount: true,
+  });
   const [poleDisplayConfig, setPoleDisplayConfig] = useState<{
     custDisplayRequired: boolean;
     cusDisplayPortNo: string;
@@ -997,10 +1007,26 @@ export default function PosBillingScreen({
         const raw = await AsyncStorage.getItem("@pos_active_session");
         if (!raw || !active) return;
         const session = JSON.parse(raw);
-        const paramDual = Boolean(session?.paramMaster?.params?.DualDisplay);
+        const sessionParams = session?.paramMaster?.params || {};
+        const paramDual = Boolean(sessionParams.DualDisplay);
         const configAnim = Boolean(config?.DinamiationDisplay);
         const isDual = paramDual || configAnim;
         setDualDisplayEnabled(isDual);
+
+        // JAVITH 05-12-2026,SuMu: Apply balance tblMaParamMaster POS UI flags on startup
+        if (sessionParams.ALLOWRECEIPTPRINT === false) {
+          setIsPrintOn(false);
+        }
+        if (typeof sessionParams.INVENTORYAUTOMANUALINPOS === "boolean") {
+          setIsAutoMode(sessionParams.INVENTORYAUTOMANUALINPOS);
+        }
+        setParamMasterFlags({
+          refundAllowed: sessionParams.REFUNDMODE !== false,
+          memberModuleEnabled:
+            sessionParams["HAVE MEMBER MODULE"] !== false &&
+            sessionParams.MEMBER !== false,
+          allowMultipleDiscount: sessionParams.ALLOWMULTIPLEDISCOUNT !== false,
+        });
 
         if (session?.terminal) {
           const custDispReq = Boolean(session.terminal.custDisplayRequired);
@@ -1705,6 +1731,15 @@ export default function PosBillingScreen({
 
   const handleRefundClick = async () => {
     setShowMoreMenuModal(false);
+    // JAVITH 05-12-2026,SuMu: Enforce REFUNDMODE from tblMaParamMaster
+    if (!paramMasterFlags.refundAllowed) {
+      showAlert(
+        "Refund Disabled",
+        "Refund mode is disabled in ParamMaster (REFUNDMODE = 0).",
+        "warning",
+      );
+      return;
+    }
     if (isRefundMode) {
       // Toggle off if already active
       setIsRefundMode(false);
@@ -4585,12 +4620,35 @@ export default function PosBillingScreen({
     openSettlementModal: () => setShowSettlementModal(true),
     openPaymodeModificationModal: () => setShowPaymodeModificationModal(true),
     openExpenseModal: () => setShowExpenseModal(true),
-    openDiscountModal: () => setShowDiscountModal(true),
+    openDiscountModal: () => {
+      if (
+        !paramMasterFlags.allowMultipleDiscount &&
+        cart.some((c) => Number(c.disc || 0) > 0)
+      ) {
+        showAlert(
+          "Multiple Discount Disabled",
+          "Cannot stack bill discount on top of item discounts (ALLOWMULTIPLEDISCOUNT = 0).",
+          "warning",
+        );
+        return;
+      }
+      setShowDiscountModal(true);
+    },
     handleRepeatLastItem,
     handleAutoModeClick,
     handleCashDrawerClick,
     handleF1Reprint,
-    openFindMemberModal: () => setShowFindMemberModal(true),
+    openFindMemberModal: () => {
+      if (!paramMasterFlags.memberModuleEnabled) {
+        showAlert(
+          "Member Module Disabled",
+          "Member module is disabled in ParamMaster.",
+          "warning",
+        );
+        return;
+      }
+      setShowFindMemberModal(true);
+    },
     toggleMemberDetailsPanel: () => setShowMemberDetailsPanel((prev) => !prev),
   });
 
@@ -4612,12 +4670,35 @@ export default function PosBillingScreen({
       openSettlementModal: () => setShowSettlementModal(true),
       openPaymodeModificationModal: () => setShowPaymodeModificationModal(true),
       openExpenseModal: () => setShowExpenseModal(true),
-      openDiscountModal: () => setShowDiscountModal(true),
+      openDiscountModal: () => {
+        if (
+          !paramMasterFlags.allowMultipleDiscount &&
+          cart.some((c) => Number(c.disc || 0) > 0)
+        ) {
+          showAlert(
+            "Multiple Discount Disabled",
+            "Cannot stack bill discount on top of item discounts (ALLOWMULTIPLEDISCOUNT = 0).",
+            "warning",
+          );
+          return;
+        }
+        setShowDiscountModal(true);
+      },
       handleRepeatLastItem,
       handleAutoModeClick,
       handleCashDrawerClick,
       handleF1Reprint,
-      openFindMemberModal: () => setShowFindMemberModal(true),
+      openFindMemberModal: () => {
+        if (!paramMasterFlags.memberModuleEnabled) {
+          showAlert(
+            "Member Module Disabled",
+            "Member module is disabled in ParamMaster.",
+            "warning",
+          );
+          return;
+        }
+        setShowFindMemberModal(true);
+      },
       toggleMemberDetailsPanel: () => setShowMemberDetailsPanel((prev) => !prev),
     };
   });
@@ -7930,6 +8011,17 @@ export default function PosBillingScreen({
                       );
                       return;
                     }
+                    if (
+                      !paramMasterFlags.allowMultipleDiscount &&
+                      cart.some((c) => Number(c.disc || 0) > 0)
+                    ) {
+                      showAlert(
+                        "Multiple Discount Disabled",
+                        "Cannot stack bill discount on top of item discounts (ALLOWMULTIPLEDISCOUNT = 0).",
+                        "warning",
+                      );
+                      return;
+                    }
                     setShowDiscountModal(true);
                   }}
                   activeOpacity={0.8}
@@ -8145,6 +8237,14 @@ export default function PosBillingScreen({
                   style={[styles.menuGridTile, styles.tileViolet]}
                   onPress={() => {
                     setShowMoreMenuModal(false);
+                    if (!paramMasterFlags.memberModuleEnabled) {
+                      showAlert(
+                        "Member Module Disabled",
+                        "Member module is disabled in ParamMaster.",
+                        "warning",
+                      );
+                      return;
+                    }
                     setShowFindMemberModal(true);
                   }}
                   activeOpacity={0.8}

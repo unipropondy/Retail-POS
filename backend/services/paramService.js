@@ -259,10 +259,69 @@ async function loadCompanyBillingConfig(pool) {
   }
 }
 
+// JAVITH 05-12-2026,SuMu: Kept all existing ParamMaster & billing config loaders; added
+// getAllParamMasterRows and transactional updateParamMasterValues for Unipro-locked ParamMaster UI.
+const { sql } = require('../config/db');
+
+async function getAllParamMasterRows(pool) {
+  if (!pool) return [];
+  const res = await pool.request().query(`
+    SELECT
+      RTRIM(LTRIM(ISNULL(ParamGroup, 'GENERAL'))) AS ParamGroup,
+      RTRIM(LTRIM(ParamCode)) AS ParamCode,
+      RTRIM(LTRIM(ISNULL(Description, ''))) AS Description,
+      RTRIM(LTRIM(ISNULL(Value, ''))) AS Value
+    FROM tblMaParamMaster
+    ORDER BY ParamGroup ASC, ParamCode ASC
+  `);
+  return (res.recordset || []).map((r) => ({
+    paramGroup: r.ParamGroup || 'GENERAL',
+    paramCode: r.ParamCode,
+    description: r.Description || '',
+    value: r.Value ?? '',
+  }));
+}
+
+async function updateParamMasterValues(pool, updates = []) {
+  if (!pool) {
+    throw new Error('Database pool is not connected.');
+  }
+  if (!Array.isArray(updates) || updates.length === 0) {
+    return { updatedCount: 0 };
+  }
+
+  const tx = new sql.Transaction(pool);
+  await tx.begin();
+  let updatedCount = 0;
+  try {
+    for (const item of updates) {
+      const code = String(item?.paramCode || '').trim();
+      if (!code) continue;
+      const val = String(item?.value ?? '').trim();
+      const req = new sql.Request(tx);
+      req.input('code', sql.VarChar(100), code);
+      req.input('val', sql.VarChar(255), val);
+      const result = await req.query(`
+        UPDATE tblMaParamMaster
+        SET Value = @val
+        WHERE RTRIM(LTRIM(ParamCode)) = @code
+      `);
+      updatedCount += result.rowsAffected?.[0] || 0;
+    }
+    await tx.commit();
+    return { updatedCount };
+  } catch (err) {
+    await tx.rollback();
+    throw err;
+  }
+}
+
 module.exports = {
   loadParamMaster,
   fncGetCashMemberCode,
   loadCompanyBillingConfig,
   resolveDynamicLocation,
+  getAllParamMasterRows,
+  updateParamMasterValues,
 };
 

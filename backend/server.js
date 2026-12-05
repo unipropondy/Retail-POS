@@ -154,6 +154,10 @@ app.use("/api/print", printRoutes);
 const displayRoutes = require("./routes/displayRoutes");
 app.use("/api/display", displayRoutes);
 
+// JAVITH 05-12-2026,SuMu: Mount Unipro-locked tblMaParamMaster management routes
+const paramRoutes = require("./routes/paramRoutes");
+app.use("/api/params", paramRoutes);
+
 // ==============================================================================
 // 4. SERVER STARTUP (NON-BLOCKING)
 // ==============================================================================

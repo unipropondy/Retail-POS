@@ -26,6 +26,8 @@ import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { useAppConfig } from "../config/ConfigContext";
 import { ConfigCategory, AppConfig, ConfigItemMetadata } from "../config/configTypes";
 import { getBackendBaseUrl } from "../config/appConfig";
+// JAVITH 05-12-2026,SuMu: Import Unipro-locked ParamMasterScreen (accessible only via Unipro Setup Passcode)
+import ParamMasterScreen from "./ParamMasterScreen";
 
 const API_URL = getBackendBaseUrl();
 
@@ -61,6 +63,7 @@ export default function AppConfigScreen({ onClose }: AppConfigScreenProps) {
   const [defaultPrinterName, setDefaultPrinterName] = useState<string>("");
   const [isLoadingPrinters, setIsLoadingPrinters] = useState<boolean>(false);
   const [showPrinterPicker, setShowPrinterPicker] = useState<boolean>(false);
+  const [showParamMasterModal, setShowParamMasterModal] = useState<boolean>(false);
 
   const fetchInstalledPrinters = async () => {
     setIsLoadingPrinters(true);
@@ -190,6 +193,16 @@ export default function AppConfigScreen({ onClose }: AppConfigScreenProps) {
         </View>
 
         <View style={styles.headerActions}>
+          {/* JAVITH 05-12-2026,SuMu: Unipro-only ParamMaster entry (always gated by UNIPRO_SETUP_PIN) */}
+          <TouchableOpacity
+            style={[styles.btn, styles.btnSecondary, { marginRight: 8, borderColor: "#fecdd3", backgroundColor: "#fff1f2" }]}
+            onPress={() => setShowParamMasterModal(true)}
+            disabled={isSaving}
+          >
+            <MaterialCommunityIcons name="shield-lock-outline" size={16} color="#881337" />
+            <Text style={[styles.btnSecondaryText, { color: "#881337" }]}>ParamMaster</Text>
+          </TouchableOpacity>
+
           <TouchableOpacity
             style={[styles.btn, styles.btnSecondary, { marginRight: 8 }]}
             onPress={() => refreshConfig()}
@@ -635,6 +648,15 @@ export default function AppConfigScreen({ onClose }: AppConfigScreenProps) {
             </TouchableOpacity>
           </View>
         </TouchableOpacity>
+      </Modal>
+
+      {/* JAVITH 05-12-2026,SuMu: Unipro-locked ParamMaster Modal */}
+      <Modal
+        visible={showParamMasterModal}
+        animationType="slide"
+        onRequestClose={() => setShowParamMasterModal(false)}
+      >
+        <ParamMasterScreen onClose={() => setShowParamMasterModal(false)} />
       </Modal>
     </View>
   );
