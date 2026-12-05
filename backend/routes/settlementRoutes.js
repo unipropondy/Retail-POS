@@ -239,10 +239,12 @@ router.get('/init', async (req, res) => {
       calcReq.input('TerminalCode', sql.VarChar, termCode);
       calcReq.input('ShiftNo', sql.Int, shift);
 
+      // JAVITH 05-12-2026,SuMu: Kept LEFT JOIN on tblInvPayMode; added SH.InvoiceNo IS NOT NULL guard so only sales matching tblPOSSalesHeaderCur.TerminalCode = @TerminalCode are summed.
       const calcRes = await calcReq.query(`
         SELECT 
           PM.PayMode,
           ISNULL(SUM(CASE 
+            WHEN SH.InvoiceNo IS NULL THEN 0
             WHEN PM.PayMode = 'CASH' THEN (PD.Amount - ISNULL(SH.Balance, 0))
             ELSE PD.Amount 
           END), 0) AS ComputerAmount
@@ -639,6 +641,8 @@ router.get('/print-summary', async (req, res) => {
  */
 router.post('/reprint-slip', async (req, res) => {
   try {
+    // JAVITH 05-12-2026,SuMu: Kept reprint-slip flow; destructured terminalCode, cashierId, shiftNo, date from req.body so terminal-based filtering works.
+    const { terminalCode, cashierId, shiftNo, date } = req.body || {};
     const pool = await getPool();
 
     // 0. Resolve Company & Default Terminal from DB if not provided
