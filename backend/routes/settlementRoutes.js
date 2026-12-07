@@ -844,21 +844,34 @@ router.post('/day-end', async (req, res) => {
       });
     }
 
-    // Step 2: Check for un-settled sales (ShiftNo is NULL or 0)
+    // Step 2: Check for un-settled sales (ShiftNo is NULL or 0) across all terminals
+    // JAVITH 07-12-2026,SuMu: Kept Day End unsettled sales check; enhanced to identify every pending terminal/system name individually.
     const chkUnsettledRes = await pool.request().query(`
-      SELECT TOP 1 InvoiceNo 
-      FROM tblPOSSalesHeaderCur 
-      WHERE NetTotal <> 0 AND (ShiftNo IS NULL OR ShiftNo = 0)
-      ORDER BY InvoiceNo
+      SELECT DISTINCT 
+        SH.TerminalCode,
+        ISNULL(NULLIF(LTRIM(RTRIM(T.TerminalName)), ''), SH.TerminalCode) AS TerminalName
+      FROM tblPOSSalesHeaderCur SH
+      LEFT JOIN tblMaTerminal T 
+        ON UPPER(LTRIM(RTRIM(SH.TerminalCode))) = UPPER(LTRIM(RTRIM(T.TerminalCode)))
+      WHERE SH.NetTotal <> 0 
+        AND (SH.ShiftNo IS NULL OR SH.ShiftNo = 0)
+      ORDER BY TerminalName
     `);
 
     if (chkUnsettledRes.recordset.length > 0) {
-      const openInv = chkUnsettledRes.recordset[0].InvoiceNo;
-      console.log(`⚠️ [DAY END] Blocked: Found un-settled bill [${openInv}]. Settlement must be completed first.`);
+      const pendingTerminals = chkUnsettledRes.recordset.map(r => ({
+        terminalCode: String(r.TerminalCode || '').trim(),
+        terminalName: String(r.TerminalName || r.TerminalCode || '').trim()
+      }));
+      const terminalListText = pendingTerminals.map(t => `- ${t.terminalName}`).join('\n');
+      const pendingMsg = `Day End Settlement Pending\n\nThe following terminals have not completed their settlement:\n${terminalListText}\nPlease complete settlement on all pending terminals before proceeding with Day End.`;
+
+      console.log(`⚠️ [DAY END] Blocked: Pending settlement on terminals: ${pendingTerminals.map(t => t.terminalName).join(', ')}`);
       return res.status(400).json({
         success: false,
-        message: 'Please do Settlement Before Dayend',
-        unsettledInvoice: openInv
+        code: 'DAY_END_SETTLEMENT_PENDING',
+        message: pendingMsg,
+        pendingTerminals
       });
     }
 

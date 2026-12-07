@@ -661,6 +661,10 @@ export default function PosBillingScreen({
   const [showDenominationModal, setShowDenominationModal] =
     useState<boolean>(false);
   const [showDayEndModal, setShowDayEndModal] = useState<boolean>(false);
+  // JAVITH 07-12-2026,SuMu: State for Day End pending settlement terminals alert modal.
+  const [dayEndPendingTerminals, setDayEndPendingTerminals] = useState<
+    { terminalCode: string; terminalName: string }[] | null
+  >(null);
   const [showCustomerReceiptsModal, setShowCustomerReceiptsModal] =
     useState<boolean>(false);
   const [dayEndReportData, setDayEndReportData] =
@@ -7077,6 +7081,165 @@ export default function PosBillingScreen({
         cashierId={cashierName || ""}
       />
 
+      {/* JAVITH 07-12-2026,SuMu: Day End Settlement Pending Alert Modal (auto-height, scrollable, no truncation) */}
+      <Modal
+        visible={dayEndPendingTerminals !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setDayEndPendingTerminals(null)}
+      >
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: "rgba(0,0,0,0.55)",
+            justifyContent: "center",
+            alignItems: "center",
+            padding: 20,
+          }}
+        >
+          <View
+            style={{
+              width: "100%",
+              maxWidth: 460,
+              maxHeight: "80%",
+              backgroundColor: "#FFFFFF",
+              borderRadius: 12,
+              overflow: "hidden",
+              borderWidth: 1,
+              borderColor: "#7B1528",
+              elevation: 8,
+            }}
+          >
+            {/* Maroon Header */}
+            <View
+              style={{
+                backgroundColor: "#7B1528",
+                paddingHorizontal: 18,
+                paddingVertical: 14,
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+              }}
+            >
+              <Text style={{ color: "#FFFFFF", fontSize: 17, fontWeight: "700" }}>
+                Day End Notice
+              </Text>
+              <TouchableOpacity onPress={() => setDayEndPendingTerminals(null)}>
+                <Text style={{ color: "#FFFFFF", fontSize: 18, fontWeight: "700" }}>
+                  ✕
+                </Text>
+              </TouchableOpacity>
+            </View>
+
+            {/* Body */}
+            <View style={{ padding: 18 }}>
+              <Text
+                style={{
+                  fontSize: 16,
+                  fontWeight: "700",
+                  color: "#7B1528",
+                  marginBottom: 8,
+                }}
+              >
+                Day End Settlement Pending
+              </Text>
+              <Text
+                style={{
+                  fontSize: 14,
+                  color: "#333333",
+                  marginBottom: 12,
+                }}
+              >
+                The following terminals have not completed their settlement:
+              </Text>
+
+              <ScrollView
+                style={{ maxHeight: 240, marginBottom: 14 }}
+                contentContainerStyle={{ gap: 8 }}
+              >
+                {(dayEndPendingTerminals || []).map((t, idx) => (
+                  <View
+                    key={`${t.terminalCode}-${idx}`}
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      backgroundColor: "#FDF2F4",
+                      borderWidth: 1,
+                      borderColor: "#F2C6CE",
+                      borderRadius: 8,
+                      paddingHorizontal: 14,
+                      paddingVertical: 10,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 15,
+                        fontWeight: "600",
+                        color: "#222222",
+                        flex: 1,
+                        marginRight: 10,
+                      }}
+                    >
+                      {t.terminalName || t.terminalCode}
+                    </Text>
+                    <View
+                      style={{
+                        backgroundColor: "#7B1528",
+                        paddingHorizontal: 10,
+                        paddingVertical: 4,
+                        borderRadius: 6,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          color: "#FFFFFF",
+                          fontSize: 12,
+                          fontWeight: "700",
+                        }}
+                      >
+                        Pending
+                      </Text>
+                    </View>
+                  </View>
+                ))}
+              </ScrollView>
+
+              <Text
+                style={{
+                  fontSize: 13,
+                  color: "#555555",
+                  marginBottom: 16,
+                  lineHeight: 18,
+                }}
+              >
+                Please complete settlement on all pending terminals before proceeding with Day End.
+              </Text>
+
+              <TouchableOpacity
+                onPress={() => setDayEndPendingTerminals(null)}
+                style={{
+                  backgroundColor: "#7B1528",
+                  paddingVertical: 12,
+                  borderRadius: 8,
+                  alignItems: "center",
+                }}
+              >
+                <Text
+                  style={{
+                    color: "#FFFFFF",
+                    fontSize: 15,
+                    fontWeight: "700",
+                  }}
+                >
+                  Close
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
       {/* =========================================================================
           MODAL: Customer Receipts (frmCustomerReceipts.vb Parity)
       ========================================================================= */}
@@ -8146,11 +8309,18 @@ export default function PosBillingScreen({
                             );
                           }
                         } else {
-                          showAlert(
-                            "Day End Notice",
-                            data.message || "Failed to complete Day End",
-                            "error",
-                          );
+                          if (
+                            data.code === "DAY_END_SETTLEMENT_PENDING" &&
+                            Array.isArray(data.pendingTerminals)
+                          ) {
+                            setDayEndPendingTerminals(data.pendingTerminals);
+                          } else {
+                            showAlert(
+                              "Day End Notice",
+                              data.message || "Failed to complete Day End",
+                              "error",
+                            );
+                          }
                         }
                       } catch (e: any) {
                         showAlert(
