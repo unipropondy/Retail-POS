@@ -6,8 +6,13 @@
 //              CORS support, dynamic cryptographic JWT secret, and auth routes.
 // ==============================================================================
 
-// Load secret variables from .env into process.env
-require("dotenv").config();
+// JAVITH 07-12-2026,SuMu: Support DOTENV_CONFIG_PATH so Electron .exe can load external .env next to the executable
+require("dotenv").config(
+  process.env.DOTENV_CONFIG_PATH ? { path: process.env.DOTENV_CONFIG_PATH } : undefined
+);
+
+const path = require("path");
+const fs = require("fs");
 
 // Express: Fast, unopinionated, minimalist web framework for Node.js
 const express = require("express");
@@ -46,9 +51,14 @@ app.use(express.json());
 // 3. API ROUTES SETUP
 // ==============================================================================
 
-// Root health check endpoint to check server & database status
-// Developer: JAVITH 28-10-2026
-app.get("/", (req, res) => {
+// JAVITH 07-12-2026,SuMu: Serve exported Expo web bundle when FRONTEND_DIST_DIR is set (Electron .exe mode),
+// while preserving JSON health status at /api/health (and / when running API-only).
+const frontendDistDir = process.env.FRONTEND_DIST_DIR
+  ? path.resolve(process.env.FRONTEND_DIST_DIR)
+  : "";
+const hasFrontendBundle = Boolean(frontendDistDir && fs.existsSync(path.join(frontendDistDir, "index.html")));
+
+app.get("/api/health", (req, res) => {
   res.json({
     status: "online",
     system: "Supermarket Retail POS Backend",
@@ -57,6 +67,22 @@ app.get("/", (req, res) => {
     timestamp: new Date().toISOString(),
   });
 });
+
+if (!hasFrontendBundle) {
+  // Root health check endpoint to check server & database status
+  // Developer: JAVITH 28-10-2026
+  app.get("/", (req, res) => {
+    res.json({
+      status: "online",
+      system: "Supermarket Retail POS Backend",
+      database: process.env.DB_NAME,
+      sqlServerReachable: isDbConnected(),
+      timestamp: new Date().toISOString(),
+    });
+  });
+} else {
+  app.use(express.static(frontendDistDir));
+}
 
 // Mount authentication routes (handles login against tblMausermaster)
 const authRoutes = require("./routes/auth")(JWT_SECRET);
@@ -157,6 +183,12 @@ app.use("/api/display", displayRoutes);
 // JAVITH 05-12-2026,SuMu: Mount Unipro-locked tblMaParamMaster management routes
 const paramRoutes = require("./routes/paramRoutes");
 app.use("/api/params", paramRoutes);
+
+if (hasFrontendBundle) {
+  app.get(/^(?!\/api\/).*/, (req, res) => {
+    res.sendFile(path.join(frontendDistDir, "index.html"));
+  });
+}
 
 // ==============================================================================
 // 4. SERVER STARTUP (NON-BLOCKING)
