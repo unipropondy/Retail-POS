@@ -41,3 +41,8 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+# Electron / Windows .exe build outputs (large binaries excluded from git)
+dist-exe/
+*.exe
+*.blockmap
