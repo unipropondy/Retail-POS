@@ -358,8 +358,9 @@ export const PaymodeModificationModal: React.FC<PaymodeModificationModalProps> =
 
   if (!visible) return null;
 
+  // JAVITH 08-12-2026,SuMu: Changed PaymodeModificationModal to full-screen layout per user request.
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+    <Modal visible={visible} transparent={false} animationType="slide" onRequestClose={onClose}>
       <View style={styles.modalOverlay}>
         <View style={styles.modalContainer}>
           {/* Header */}
@@ -743,24 +744,16 @@ export const PaymodeModificationModal: React.FC<PaymodeModificationModalProps> =
 const styles = StyleSheet.create({
   modalOverlay: {
     flex: 1,
-    backgroundColor: "rgba(15, 23, 42, 0.75)",
-    justifyContent: "center",
-    alignItems: "center",
-    padding: 16,
+    backgroundColor: "#ffffff",
+    padding: 0,
   },
   modalContainer: {
-    width: "95%",
-    maxWidth: 1100,
-    height: "88%",
-    maxHeight: 760,
+    flex: 1,
+    width: "100%",
+    height: "100%",
     backgroundColor: "#ffffff",
-    borderRadius: 14,
+    borderRadius: 0,
     overflow: "hidden",
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.35,
-    shadowRadius: 20,
-    elevation: 25,
     display: "flex",
     flexDirection: "column",
   },

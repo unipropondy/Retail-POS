@@ -291,11 +291,12 @@ export default function SearchModal({
 
   const primaryCol = theme?.primary || "#881337";
 
+  // JAVITH 08-12-2026,SuMu: Changed SearchModal to full-screen layout per user request.
   return (
     <Modal
       visible={visible}
-      transparent={true}
-      animationType="fade"
+      transparent={false}
+      animationType="slide"
       onRequestClose={onClose}
     >
       <View style={styles.backdrop}>
@@ -851,25 +852,17 @@ export default function SearchModal({
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: "rgba(15, 23, 42, 0.65)",
-    justifyContent: "center",
-    alignItems: "center",
-    padding: 14,
+    backgroundColor: "#ffffff",
+    padding: 0,
   },
   container: {
-    width: "98%",
-    maxWidth: 1040,
-    height: "92%",
+    flex: 1,
+    width: "100%",
+    height: "100%",
     backgroundColor: "#ffffff",
-    borderRadius: 8,
-    borderWidth: 1.5,
-    borderColor: "#cbd5e1",
+    borderRadius: 0,
+    borderWidth: 0,
     overflow: "hidden",
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.35,
-    shadowRadius: 16,
-    elevation: 12,
     flexDirection: "column",
   },
   header: {

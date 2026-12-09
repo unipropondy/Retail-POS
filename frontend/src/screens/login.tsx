@@ -102,13 +102,16 @@ export default function LoginScreen({
   const [showPassword, setShowPassword] = useState(false);
 
   // Focus target for the touch Numpad ('username' or 'password')
+  // JAVITH 08-12-2026,SuMu: Default focusedField to "password" since Staff Code / Username field was removed.
   const [focusedField, setFocusedField] = useState<"username" | "password">(
-    "username",
+    "password",
   );
 
   // Terminal configuration states
   const [terminal, setTerminal] = useState<TerminalProfile | null>(null);
   const [isTerminalBlocked, setIsTerminalBlocked] = useState(false);
+  // JAVITH 08-12-2026,SuMu: Store companyName from dbo.tblCompany.Name returned by /api/auth/terminal-info.
+  const [dbCompanyName, setDbCompanyName] = useState<string>("");
   const [terminalCheckLoading, setTerminalCheckLoading] = useState(true);
 
   // General loading & error states
@@ -254,6 +257,7 @@ export default function LoginScreen({
 
       if (response.ok && data.success && data.configured) {
         setTerminal(data.terminal);
+        if (data.companyName) setDbCompanyName(data.companyName);
         setIsTerminalBlocked(false);
         if (data.license && data.license.warning) {
           setLicenseWarning(data.license.warning);
@@ -331,11 +335,7 @@ export default function LoginScreen({
   // Handle Cashier Login
   // ----------------------------------------------------------------------------
   const handleLogin = async () => {
-    if (!username.trim()) {
-      setErrorMessage("Please enter your Staff Code or Username.");
-      setFocusedField("username");
-      return;
-    }
+    // JAVITH 08-12-2026,SuMu: Removed required username check since Staff Code / Username field was hidden for password-only login.
 
     if (!password.trim()) {
       setErrorMessage("Please enter your security PIN / Password.");
@@ -573,7 +573,7 @@ export default function LoginScreen({
               ]}
               numberOfLines={1}
             >
-              {config.CompanyName || "ALL INDIA SUPERMART PTE LTD"}
+              {dbCompanyName || config.CompanyName || "ALL INDIA SUPERMART PTE LTD"}
             </Text>
             <Text
               style={[
@@ -870,7 +870,8 @@ export default function LoginScreen({
               </View>
             ) : null}
 
-            {/* Input 1: Staff Code / Username */}
+            {/* Input 1: Staff Code / Username — JAVITH 08-12-2026,SuMu: Hidden per user request (password-only login). */}
+            {false && (
             <View style={styles.inputGroup}>
               <View style={styles.inputLabelRow}>
                 <Text
@@ -938,7 +939,8 @@ export default function LoginScreen({
                     setFocusedField("username");
                     setKeyboardMode("ABC");
                   }}
-                  placeholder="e.g. JAVITH"
+                  // JAVITH 08-12-2026,SuMu: Removed placeholder text per user request.
+                  placeholder=""
                   placeholderTextColor="#94a3b8"
                   autoCapitalize="characters"
                   autoCorrect={false}
@@ -958,6 +960,7 @@ export default function LoginScreen({
                 ) : null}
               </TouchableOpacity>
             </View>
+            )}
 
             {/* Input 2: Password / PIN */}
             <View style={styles.inputGroup}>
@@ -1027,11 +1030,19 @@ export default function LoginScreen({
                     setFocusedField("password");
                     setKeyboardMode("123");
                   }}
+                  // JAVITH 08-12-2026,SuMu: Auto-focus password input on mount per user request.
+                  autoFocus={true}
                   placeholder="Enter PIN / Password"
                   placeholderTextColor="#94a3b8"
                   secureTextEntry={!showPassword}
                   keyboardType="numeric"
                   onSubmitEditing={handleLogin}
+                  // JAVITH 08-12-2026,SuMu: Trigger handleLogin on physical keyboard Enter key press (web/desktop).
+                  onKeyPress={(e: any) => {
+                    if (e?.nativeEvent?.key === "Enter") {
+                      handleLogin();
+                    }
+                  }}
                   editable={!isTerminalBlocked && !loading}
                 />
                 <TouchableOpacity
@@ -1047,8 +1058,8 @@ export default function LoginScreen({
               </TouchableOpacity>
             </View>
 
-            {/* Quick Staff Presets (Live from tblMausermaster) */}
-            {staffPresets.length > 0 && (
+            {/* Quick Staff Presets (Live from tblMausermaster) — JAVITH 08-12-2026,SuMu: Hidden per user request. */}
+            {false && staffPresets.length > 0 && (
               <View style={styles.presetSection}>
                 <Text
                   style={[
@@ -1145,7 +1156,8 @@ export default function LoginScreen({
           {/* RIGHT COLUMN: Dedicated High-Density Touch Numpad                */}
           {/* ================================================================= */}
           <View style={styles.numpadCol}>
-            {/* Numpad Header with 123 / ABC Mode Switcher */}
+            {/* Numpad Header — JAVITH 08-12-2026,SuMu: Hidden redundant NUMPAD/123/Target:PIN header for cleaner UI. */}
+            {false && (
             <View style={styles.numpadHeader}>
               <View style={styles.numpadTitleRow}>
                 <MaterialCommunityIcons
@@ -1187,6 +1199,8 @@ export default function LoginScreen({
                   </Text>
                 </TouchableOpacity>
 
+                {/* JAVITH 08-12-2026,SuMu: Hidden ABC toggle per user request (123 numeric keypad only). */}
+                {false && (
                 <TouchableOpacity
                   style={[
                     styles.modeSwitchOption,
@@ -1207,6 +1221,7 @@ export default function LoginScreen({
                     ABC
                   </Text>
                 </TouchableOpacity>
+                )}
               </View>
 
               <View
@@ -1228,6 +1243,7 @@ export default function LoginScreen({
                 </Text>
               </View>
             </View>
+            )}
 
             {/* Keyboard Mode: 123 (Numpad) vs ABC (Alphabet) */}
             {keyboardMode === "123" ? (
@@ -1468,30 +1484,65 @@ export default function LoginScreen({
               </View>
             )}
 
-            {/* Enter / Next Action Key */}
-            <TouchableOpacity
-              style={[
-                styles.keypadEnterBtn,
-                { backgroundColor: currentTheme.primary },
-              ]}
-              onPress={() => handleNumpadKey("ENTER")}
-              activeOpacity={0.85}
-            >
-              <MaterialCommunityIcons
-                name="keyboard-return"
-                size={20}
-                color="#ffffff"
-                style={{ marginRight: 6 }}
-              />
-              <Text
+            {/* Enter / Next Action Key + EXIT Button — JAVITH 09-12-2026,SuMu: Added EXIT button beside SIGN IN per user request. */}
+            <View style={{ flexDirection: "row", gap: 10 }}>
+              <TouchableOpacity
                 style={[
-                  styles.keypadEnterText,
-                  { fontFamily: activeFontFamily },
+                  styles.keypadEnterBtn,
+                  { flex: 2, backgroundColor: currentTheme.primary },
                 ]}
+                onPress={() => handleNumpadKey("ENTER")}
+                activeOpacity={0.85}
               >
-                {focusedField === "username" ? "NEXT (PIN) ➔" : "SIGN IN ↵"}
-              </Text>
-            </TouchableOpacity>
+                <MaterialCommunityIcons
+                  name="keyboard-return"
+                  size={20}
+                  color="#ffffff"
+                  style={{ marginRight: 6 }}
+                />
+                <Text
+                  style={[
+                    styles.keypadEnterText,
+                    { fontFamily: activeFontFamily },
+                  ]}
+                >
+                  {focusedField === "username" ? "NEXT (PIN) ➔" : "SIGN IN ↵"}
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[
+                  styles.keypadEnterBtn,
+                  {
+                    flex: 1,
+                    backgroundColor: "#FFF5F5",
+                    borderWidth: 1.5,
+                    borderColor: "#DC2626",
+                  },
+                ]}
+                onPress={() => {
+                  if (typeof window !== "undefined" && typeof window.close === "function") {
+                    window.close();
+                  }
+                }}
+                activeOpacity={0.85}
+              >
+                <MaterialCommunityIcons
+                  name="exit-to-app"
+                  size={20}
+                  color="#B91C1C"
+                  style={{ marginRight: 6 }}
+                />
+                <Text
+                  style={[
+                    styles.keypadEnterText,
+                    { color: "#B91C1C", fontFamily: activeFontFamily },
+                  ]}
+                >
+                  EXIT
+                </Text>
+              </TouchableOpacity>
+            </View>
           </View>
         </View>
 

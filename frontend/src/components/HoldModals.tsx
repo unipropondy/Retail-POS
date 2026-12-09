@@ -188,10 +188,11 @@ export default function HoldModals({
       {/* 1. MODERN ENTERPRISE HELD BILLS MODAL                          */}
       {/* Two-Pane Modern Touch Layout matching Current POS Theme        */}
       {/* ============================================================== */}
+      {/* JAVITH 08-12-2026,SuMu: Changed Held Bills & Transactions modal to full-screen layout per user request. */}
       <Modal
         visible={showHoldListModal}
-        transparent
-        animationType="fade"
+        transparent={false}
+        animationType="slide"
         onRequestClose={onCloseHoldListModal}
       >
         <View style={styles.modalOverlay}>
@@ -699,24 +700,17 @@ export default function HoldModals({
 const styles = StyleSheet.create({
   modalOverlay: {
     flex: 1,
-    backgroundColor: "rgba(15, 23, 42, 0.72)",
-    justifyContent: "center",
-    alignItems: "center",
-    padding: 20,
+    backgroundColor: "#ffffff",
+    padding: 0,
     zIndex: 9999,
   },
   modernModalCard: {
+    flex: 1,
     width: "100%",
-    maxWidth: 960,
-    height: "85%",
-    borderRadius: 16,
+    height: "100%",
+    borderRadius: 0,
     overflow: "hidden",
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 12 },
-    shadowOpacity: 0.3,
-    shadowRadius: 28,
-    elevation: 16,
-    borderWidth: 1,
+    borderWidth: 0,
   },
   modalHeaderBar: {
     flexDirection: "row",

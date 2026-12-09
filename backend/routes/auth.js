@@ -107,10 +107,12 @@ module.exports = function (jwtSecret) {
 
   async function validateCompanyLicense(pool) {
     try {
+      // JAVITH 08-12-2026,SuMu: Use tblMaCompany.CompanyName (Name column does not exist in tblMaCompany).
       const result = await pool.request().query(`
         SELECT 
           COUNT(*) AS total,
-          MAX(RTRIM(LTRIM(ValidateDate))) AS ValidateDate
+          MAX(RTRIM(LTRIM(ValidateDate))) AS ValidateDate,
+          MAX(RTRIM(LTRIM(CompanyName))) AS CompanyName
         FROM dbo.tblMaCompany
       `);
 
@@ -272,10 +274,20 @@ module.exports = function (jwtSecret) {
         });
       }
 
+      // JAVITH 08-12-2026,SuMu: Fetch company display name from dbo.tblCompany.Name.
+      let companyName = "";
+      try {
+        const compNameRes = await pool.request().query("SELECT TOP 1 RTRIM(LTRIM(Name)) AS Name FROM dbo.tblCompany");
+        companyName = compNameRes.recordset[0]?.Name || "";
+      } catch (_) {
+        // ignore if tblCompany is unavailable
+      }
+
       return res.status(200).json({
         success: true,
         configured: true,
         computerName,
+        companyName,
         terminal: {
           terminalCode: terminal.TerminalCode,
           terminalName: terminal.TerminalName,
@@ -360,15 +372,16 @@ module.exports = function (jwtSecret) {
     try {
       const { username, password, computerName: clientComputerName } = req.body;
 
-      // 1. Validate that username and password were provided
-      if (!username || !password) {
+      // 1. Validate that password was provided (username optional for password-only login)
+      // JAVITH 08-12-2026,SuMu: Removed required username check so password-only login works.
+      if (!password) {
         return res.status(400).json({
           success: false,
-          message: "Please provide both username and password.",
+          message: "Please provide password.",
         });
       }
 
-      const inputUsername = String(username).trim().toUpperCase();
+      const inputUsername = username ? String(username).trim().toUpperCase() : "";
       const inputPassword = String(password).trim();
 
       // 2. Obtain connection pool to live MS SQL Server
@@ -423,7 +436,8 @@ module.exports = function (jwtSecret) {
 
       const userResult = await pool
         .request()
-        .input("username", sql.VarChar, inputUsername).query(`
+        .input("username", sql.VarChar, inputUsername)
+        .input("password", sql.VarChar, inputPassword).query(`
           SELECT TOP 1
             unid,
             RTRIM(LTRIM(UserCode)) AS UserCode,
@@ -435,15 +449,20 @@ module.exports = function (jwtSecret) {
             ISNULL(IsSalesMan, 0) AS IsSalesMan,
             ExpiryDate
           FROM tblMausermaster
-          WHERE UPPER(RTRIM(LTRIM(UserCode))) = @username 
-             OR UPPER(RTRIM(LTRIM(UserName))) = @username
+          WHERE (
+            @username <> '' AND (UPPER(RTRIM(LTRIM(UserCode))) = @username OR UPPER(RTRIM(LTRIM(UserName))) = @username)
+          ) OR (
+            @username = '' AND RTRIM(LTRIM(Password)) = @password
+          )
         `);
 
       // 5. Check if user exists in tblMausermaster
       if (!userResult.recordset || userResult.recordset.length === 0) {
         return res.status(401).json({
           success: false,
-          message: `User '${username}' not found in tblMausermaster.`,
+          message: inputUsername
+            ? `User '${username}' not found in tblMausermaster.`
+            : "Invalid security PIN / password. Please try again.",
         });
       }
 

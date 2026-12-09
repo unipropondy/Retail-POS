@@ -300,10 +300,11 @@ export default function VoidBillModal({
 
   if (!visible) return null;
 
+  // JAVITH 08-12-2026,SuMu: Changed VoidBillModal to full-screen layout per user request.
   return (
     <Modal
       visible={visible}
-      transparent
+      transparent={false}
       animationType="slide"
       onRequestClose={onClose}
     >
@@ -1091,23 +1092,16 @@ export default function VoidBillModal({
 const styles = StyleSheet.create({
   modalBackdrop: {
     flex: 1,
-    backgroundColor: "rgba(15, 23, 42, 0.65)",
-    justifyContent: "center",
-    alignItems: "center",
-    padding: 12,
+    backgroundColor: "#ffffff",
+    padding: 0,
   },
   modalContainer: {
+    flex: 1,
     width: "100%",
-    maxWidth: 820,
-    maxHeight: "92%",
+    height: "100%",
     backgroundColor: "#ffffff",
-    borderRadius: 10,
+    borderRadius: 0,
     overflow: "hidden",
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.25,
-    shadowRadius: 10,
-    elevation: 8,
     display: "flex",
     flexDirection: "column",
   },

@@ -67,6 +67,14 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
   const [authError, setAuthError] = useState<string>('');
   const [authActiveField, setAuthActiveField] = useState<'cashierId' | 'password' | 'shiftNo'>('password');
   const [showAuthKeypad, setShowAuthKeypad] = useState<boolean>(true);
+  // JAVITH 09-12-2026,SuMu: Ref + effect to focus Password input immediately when Cashier Authorization modal opens.
+  const passwordInputRef = useRef<any>(null);
+  useEffect(() => {
+    if (visible && !isAuthenticated) {
+      const t = setTimeout(() => passwordInputRef.current?.focus(), 120);
+      return () => clearTimeout(t);
+    }
+  }, [visible, isAuthenticated]);
 
   // Step 2: Settlement Data State
   const [loading, setLoading] = useState<boolean>(false);
@@ -492,6 +500,8 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
         });
         if (onSettlementSaved) onSettlementSaved();
 
+        // JAVITH 08-12-2026,SuMu: Mark settlement as saved/existing immediately so Save & Finalize button is disabled after save.
+        setIsExistingSettlement(true);
         // Automatically trigger print or fetch summary
         await fetchSummary();
       } catch (err: any) {
@@ -536,7 +546,19 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
   };
 
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+    <Modal
+      visible={visible}
+      transparent
+      animationType="fade"
+      onRequestClose={onClose}
+      onShow={() => {
+        if (!isAuthenticated) {
+          requestAnimationFrame(() => {
+            setTimeout(() => passwordInputRef.current?.focus(), 50);
+          });
+        }
+      }}
+    >
       <View style={styles.backdrop}>
         {!isAuthenticated ? (
           /* Cashier Login & Shift Selection Dialog */
@@ -590,6 +612,8 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
                   </View>
                 ) : null}
 
+                {/* JAVITH 09-12-2026,SuMu: Hidden Cashier ID / User Code input per user request. */}
+                {false && (
                 <View style={styles.inputGroup}>
                   <Text style={styles.inputLabel}>Cashier ID / User Code</Text>
                   <TextInput
@@ -601,11 +625,14 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
                     autoCapitalize="characters"
                   />
                 </View>
+                )}
 
                 <View style={styles.inputGroup}>
                   <Text style={styles.inputLabel}>Password</Text>
                   <TextInput
+                    ref={passwordInputRef}
                     style={[styles.textInput, authActiveField === 'password' && styles.textInputFocused]}
+                    autoFocus={true}
                     value={password}
                     onChangeText={setPassword}
                     onFocus={() => setAuthActiveField('password')}

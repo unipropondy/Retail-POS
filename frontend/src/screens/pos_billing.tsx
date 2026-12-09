@@ -661,6 +661,59 @@ export default function PosBillingScreen({
   const [showDenominationModal, setShowDenominationModal] =
     useState<boolean>(false);
   const [showDayEndModal, setShowDayEndModal] = useState<boolean>(false);
+  // JAVITH 09-12-2026,SuMu: Keep cursor in SKU Code whenever returning to the main billing screen.
+  // JAVITH 09-12-2026,SuMu: Centralized SKU Code focus restoration whenever any Modal/popup closes on web or native.
+  useEffect(() => {
+    const focusSkuAfterClose = () => {
+      let timerId: ReturnType<typeof setTimeout> | null = null;
+      const rafId = requestAnimationFrame(() => {
+        timerId = setTimeout(() => {
+          const active = typeof document !== "undefined" ? document.activeElement : null;
+          const isTypingInAnotherInput =
+            active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA");
+          if (!isTypingInAnotherInput) {
+            skuInputRef.current?.focus();
+          }
+        }, 180);
+      });
+      return () => {
+        cancelAnimationFrame(rafId);
+        if (timerId) clearTimeout(timerId);
+      };
+    };
+
+    if (typeof document !== "undefined" && typeof MutationObserver !== "undefined") {
+      const observer = new MutationObserver((mutations) => {
+        const hasRemovedNodes = mutations.some((m) => m.removedNodes.length > 0);
+        if (hasRemovedNodes) {
+          focusSkuAfterClose();
+        }
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+      return () => observer.disconnect();
+      window.addEventListener("focus", focusSkuAfterClose);
+      return () => {
+        observer.disconnect();
+        window.removeEventListener("focus", focusSkuAfterClose);
+      };
+    }
+
+    if (
+      !showSearchModal &&
+      !showDayEndModal &&
+      !showVoidBillModal &&
+      !showTotalSalesModal &&
+      !showSettlementModal
+    ) {
+      return focusSkuAfterClose();
+    }
+  }, [
+    showSearchModal,
+    showDayEndModal,
+    showVoidBillModal,
+    showTotalSalesModal,
+    showSettlementModal,
+  ]);
   // JAVITH 07-12-2026,SuMu: State for Day End pending settlement terminals alert modal.
   const [dayEndPendingTerminals, setDayEndPendingTerminals] = useState<
     { terminalCode: string; terminalName: string }[] | null
@@ -1379,14 +1432,24 @@ export default function PosBillingScreen({
 
     const isNegativeMode = isExchangeMode || isRefundMode;
     const wasManualFastQty = isManualFastQtyEnteredRef.current;
+    // JAVITH 08-12-2026,SuMu: Support qty multiplier in SKU Code (e.g. "2*", "3*") when tapping a touch catalog item.
+    const skuMultMatch = skuCode.trim().match(/^(\d+(?:\.\d+)?)\*$/);
+    const skuMultQty = skuMultMatch ? parseFloat(skuMultMatch[1]) : null;
+    if (skuMultMatch) {
+      setSkuCode("");
+    }
+    // JAVITH 08-12-2026,SuMu: Always return cursor focus to SKU Code input when adding an item.
+    setTimeout(() => skuInputRef.current?.focus(), 50);
     const rawQtyToAdd =
       explicitQty !== undefined
         ? explicitQty
-        : wasManualFastQty
-          ? parseFloat(fastQty) || 1
-          : isNegativeMode
-            ? -1
-            : 1;
+        : skuMultQty !== null && skuMultQty > 0
+          ? skuMultQty
+          : wasManualFastQty
+            ? parseFloat(fastQty) || 1
+            : isNegativeMode
+              ? -1
+              : 1;
     const qtyToAdd = isNegativeMode ? -Math.abs(rawQtyToAdd) : rawQtyToAdd;
     isManualFastQtyEnteredRef.current = false;
     fastQtyDirtyRef.current = false;
@@ -4511,6 +4574,8 @@ export default function PosBillingScreen({
         if (currentSeq === cartMutationSeqRef.current) {
           setCart(data.cartItems);
         }
+        // JAVITH 08-12-2026,SuMu: One-time Price Change — automatically disable bPriceChange after price update succeeds.
+        setBPriceChange(false);
       }
     } catch (err: any) {
       console.warn("Error updating price on server:", err);
@@ -4919,6 +4984,11 @@ export default function PosBillingScreen({
           skuInputRef.current?.focus();
         }
       }
+      // JAVITH 08-12-2026,SuMu: Home key physical keyboard shortcut opens SearchModal.
+      if (e.key === "Home") {
+        e.preventDefault();
+        setShowSearchModal(true);
+      }
     };
 
     window.addEventListener("keydown", handleKeyDown, true);
@@ -5032,6 +5102,7 @@ export default function PosBillingScreen({
         <View style={styles.skuCodeBox}>
           <TextInput
             ref={skuInputRef}
+            autoFocus={true}
             placeholder="SKU Code"
             placeholderTextColor="#64748b"
             style={styles.skuInput}
@@ -5554,87 +5625,48 @@ export default function PosBillingScreen({
 
               {/* Body: Fields matching VB.NET frmPos1.vb subGetMemberDetail */}
               {activeMember ? (
-                <View style={styles.memberDetailsBody}>
-                  {/* Col 1: Member Code & NRIC */}
-                  <View style={styles.memberFieldCol}>
-                    <Text style={styles.memberFieldLabel}>Member Code</Text>
-                    <Text style={styles.memberFieldValueCode}>
-                      {activeMember.memberCode}
-                    </Text>
-                    <Text style={[styles.memberFieldLabel, { marginTop: 4 }]}>
-                      NRIC No
-                    </Text>
-                    <Text style={styles.memberFieldValue}>
-                      {activeMember.nricNo || "â€”"}
+                /* JAVITH 09-12-2026,SuMu: Compacted Member Details into a single horizontal line per user request. */
+                <View style={[styles.memberDetailsBody, { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingVertical: 2, paddingHorizontal: 10, gap: 8 }]}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.memberFieldLabel}>Code</Text>
+                    <Text style={styles.memberFieldValueCode} numberOfLines={1}>{activeMember.memberCode}</Text>
+                  </View>
+                  <View style={{ flex: 1.4 }}>
+                    <Text style={styles.memberFieldLabel}>Name</Text>
+                    <Text style={[styles.memberFieldValue, { fontWeight: "800", color: currentTheme.primary }]} numberOfLines={1}>{activeMember.memberName}</Text>
+                  </View>
+                  <View style={{ flex: 0.8 }}>
+                    <Text style={styles.memberFieldLabel}>NRIC</Text>
+                    <Text style={styles.memberFieldValue} numberOfLines={1}>{activeMember.nricNo || "—"}</Text>
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.memberFieldLabel}>Join Date</Text>
+                    <Text style={styles.memberFieldValue} numberOfLines={1}>{activeMember.dateOfJoin || "—"}</Text>
+                  </View>
+                  <View style={{ flex: 0.9 }}>
+                    <Text style={styles.memberFieldLabel}>Spent</Text>
+                    <Text style={styles.memberFieldValueSpent} numberOfLines={1}>${Number(activeMember.totalSpent || 0).toFixed(2)}</Text>
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.memberFieldLabel}>Type</Text>
+                    <Text style={styles.memberFieldValue} numberOfLines={1}>{activeMember.memberType || "NORMAL"}</Text>
+                  </View>
+                  <View style={{ alignItems: "flex-end" }}>
+                    <Text style={styles.memberPointsLabel}>Points</Text>
+                    <Text style={[styles.memberPointsValue, { color: currentTheme.primary, fontSize: 16 }]}>
+                      {Number(activeMember.availableRewardPoints || 0).toFixed(0)}
                     </Text>
                   </View>
-
-                  {/* Col 2: Name & Date of Join */}
-                  <View style={[styles.memberFieldCol, { flex: 1.3 }]}>
-                    <Text style={styles.memberFieldLabel}>Member Name</Text>
-                    <Text
-                      style={[
-                        styles.memberFieldValue,
-                        { fontWeight: "800", color: currentTheme.primary },
-                      ]}
-                      numberOfLines={1}
-                    >
-                      {activeMember.memberName}
-                    </Text>
-                    <Text style={[styles.memberFieldLabel, { marginTop: 4 }]}>
-                      Date of Join
-                    </Text>
-                    <Text style={styles.memberFieldValue}>
-                      {activeMember.dateOfJoin || "â€”"}
-                    </Text>
-                  </View>
-
-                  {/* Col 3: Total Spent */}
-                  <View style={styles.memberFieldCol}>
-                    <Text style={styles.memberFieldLabel}>Total Spent</Text>
-                    <Text style={styles.memberFieldValueSpent}>
-                      ${Number(activeMember.totalSpent || 0).toFixed(2)}
-                    </Text>
-                    <Text style={[styles.memberFieldLabel, { marginTop: 4 }]}>
-                      Member Type
-                    </Text>
-                    <Text style={styles.memberFieldValue}>
-                      {activeMember.memberType || "NORMAL"}
-                    </Text>
-                  </View>
-
-                  {/* Col 4: Available Reward Points */}
-                  <View
-                    style={[
-                      styles.memberFieldCol,
-                      styles.memberPointsCol,
-                      { borderColor: currentTheme.borderColor },
-                    ]}
+                  <TouchableOpacity
+                    onPress={() => {
+                      setActiveMember(null);
+                      setCurrentCustomer(null);
+                      setShowMemberDetailsPanel(false);
+                    }}
+                    style={styles.memberClearBtn}
                   >
-                    <Text style={styles.memberPointsLabel}>
-                      Available Points
-                    </Text>
-                    <Text
-                      style={[
-                        styles.memberPointsValue,
-                        { color: currentTheme.primary },
-                      ]}
-                    >
-                      {Number(activeMember.availableRewardPoints || 0).toFixed(
-                        0,
-                      )}
-                    </Text>
-                    <TouchableOpacity
-                      onPress={() => {
-                        setActiveMember(null);
-                        setCurrentCustomer(null);
-                        setShowMemberDetailsPanel(false);
-                      }}
-                      style={styles.memberClearBtn}
-                    >
-                      <Text style={styles.memberClearBtnText}>Remove</Text>
-                    </TouchableOpacity>
-                  </View>
+                    <Text style={styles.memberClearBtnText}>Remove</Text>
+                  </TouchableOpacity>
                 </View>
               ) : (
                 <View style={styles.memberEmptyBody}>
@@ -6170,6 +6202,24 @@ export default function PosBillingScreen({
                 onPress={() => setShowSearchModal(true)}
                 activeOpacity={0.8}
               >
+                {/* JAVITH 08-12-2026,SuMu: Show Home icon in top-right badge (matching F11/F10 badge) and Search icon centered. */}
+                <View
+                  style={{
+                    position: "absolute",
+                    top: 4,
+                    right: 5,
+                    backgroundColor: "rgba(0,0,0,0.28)",
+                    borderRadius: 6,
+                    paddingHorizontal: 5,
+                    paddingVertical: 2,
+                  }}
+                >
+                  <MaterialCommunityIcons
+                    name="home"
+                    size={11}
+                    color="#ffffff"
+                  />
+                </View>
                 <MaterialCommunityIcons
                   name="magnify"
                   size={16}
@@ -6267,7 +6317,8 @@ export default function PosBillingScreen({
                   style={styles.posBtnIcon}
                 />
                 <Text style={styles.posBtnTitle}>
-                  {bPriceChange ? "Price ON" : "Price Chg"}
+                  {/* JAVITH 08-12-2026,SuMu: Kept bPriceChange state and functionality; always display "Price Chg" label. */}
+                  Price Chg
                 </Text>
               </TouchableOpacity>
 
@@ -6940,6 +6991,61 @@ export default function PosBillingScreen({
                       </Text>
                     )}
                 </View>
+                {/* JAVITH 09-12-2026,SuMu: Show promotion details or "No Active Promotions" in Price Check modal. */}
+                {((priceCheckResult as any).PromoName ||
+                  (priceCheckResult as any).PromotionName ||
+                  (priceCheckResult as any).EventDesc ||
+                  Number((priceCheckResult as any).PromoPrice || 0) > 0) ? (
+                  <View
+                    style={{
+                      marginTop: 8,
+                      paddingHorizontal: 10,
+                      paddingVertical: 6,
+                      borderRadius: 6,
+                      backgroundColor: "#FEF3C7",
+                      borderWidth: 1,
+                      borderColor: "#F59E0B",
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 12,
+                        fontWeight: "700",
+                        color: "#92400E",
+                      }}
+                    >
+                      Promo:{" "}
+                      {(priceCheckResult as any).PromoName ||
+                        (priceCheckResult as any).PromotionName ||
+                        (priceCheckResult as any).EventDesc ||
+                        "Active Promotion"}
+                      {Number((priceCheckResult as any).PromoPrice || 0) > 0
+                        ? ` ($${Number((priceCheckResult as any).PromoPrice).toFixed(2)})`
+                        : ""}
+                    </Text>
+                    {((priceCheckResult as any).FromDate || (priceCheckResult as any).ToDate) && (
+                      <Text style={{ fontSize: 11, color: "#92400E", marginTop: 2 }}>
+                        Valid: {(priceCheckResult as any).FromDate || ""} - {(priceCheckResult as any).ToDate || ""}
+                      </Text>
+                    )}
+                  </View>
+                ) : (
+                  <View
+                    style={{
+                      marginTop: 8,
+                      paddingHorizontal: 10,
+                      paddingVertical: 6,
+                      borderRadius: 6,
+                      backgroundColor: "#F1F5F9",
+                      borderWidth: 1,
+                      borderColor: "#CBD5E1",
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, fontWeight: "600", color: "#64748B" }}>
+                      No Active Promotions
+                    </Text>
+                  </View>
+                )}
                 <TouchableOpacity
                   style={[
                     styles.modalAddBtn,
@@ -8693,7 +8799,7 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: "800",
     color: "#0f172a",
-    marginBottom: 2,
+    marginBottom: 0,
   },
   menuGridTileLabel: {
     fontSize: 12,
@@ -8992,43 +9098,44 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "#e2e8f0",
     paddingHorizontal: 6,
-    marginBottom: 2,
+    marginBottom: 0,
     gap: 6,
   },
+  // JAVITH 09-12-2026,SuMu: Increased size, fontSize, and background colors of top input boxes per user request.
   skuCodeBox: {
-    width: 85,
-    height: 34,
-    backgroundColor: "#f8fafc",
+    width: 95,
+    height: 36,
+    backgroundColor: "#EFF6FF",
     borderRadius: 6,
-    borderWidth: 1,
-    borderColor: "#cbd5e1",
+    borderWidth: 1.5,
+    borderColor: "#93C5FD",
     paddingHorizontal: 6,
     justifyContent: "center",
   },
   skuDescBox: {
     width: 350,
-    height: 34,
-    backgroundColor: "#f8fafc",
+    height: 36,
+    backgroundColor: "#FFFBEB",
     borderRadius: 6,
-    borderWidth: 1,
-    borderColor: "#cbd5e1",
+    borderWidth: 1.5,
+    borderColor: "#FCD34D",
     paddingHorizontal: 6,
     justifyContent: "center",
   },
   skuInput: {
-    fontSize: 12,
+    fontSize: 14,
     fontWeight: "700",
     color: "#0f172a",
     fontFamily: FONT_FAMILY,
     outlineStyle: "none" as any,
   },
   pillInputBox: {
-    width: 48,
-    height: 34,
-    backgroundColor: "#fef2f2",
+    width: 52,
+    height: 36,
+    backgroundColor: "#FEE2E2",
     borderRadius: 6,
-    borderWidth: 1,
-    borderColor: "#fecaca",
+    borderWidth: 1.5,
+    borderColor: "#FCA5A5",
     justifyContent: "center",
     alignItems: "center",
     overflow: "hidden",
@@ -9113,7 +9220,7 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     borderWidth: 1,
     overflow: "hidden",
-    marginBottom: 2,
+    marginBottom: 0,
     shadowColor: "#000",
     shadowOffset: { width: 0, height: 1 },
     shadowOpacity: 0.05,
@@ -9459,7 +9566,7 @@ const styles = StyleSheet.create({
     elevation: 1,
   },
   posBtnIcon: {
-    marginBottom: 2,
+    marginBottom: 0,
   },
   posBtnTitle: {
     fontSize: 10.5,

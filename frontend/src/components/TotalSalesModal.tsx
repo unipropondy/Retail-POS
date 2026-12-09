@@ -105,11 +105,12 @@ export default function TotalSalesModal({
 
   if (!visible) return null;
 
+  // JAVITH 08-12-2026,SuMu: Changed TotalSalesModal to full-screen layout per user request.
   return (
     <Modal
       visible={visible}
-      transparent={true}
-      animationType="fade"
+      transparent={false}
+      animationType="slide"
       onRequestClose={onClose}
     >
       <View style={styles.modalOverlay}>
@@ -245,22 +246,16 @@ export default function TotalSalesModal({
 const styles = StyleSheet.create({
   modalOverlay: {
     flex: 1,
-    backgroundColor: "rgba(15, 23, 42, 0.65)",
-    justifyContent: "center",
-    alignItems: "center",
-    padding: 16,
+    backgroundColor: "#ffffff",
+    padding: 0,
   },
   modalCard: {
+    flex: 1,
     width: "100%",
-    maxWidth: 580,
+    height: "100%",
     backgroundColor: "#ffffff",
-    borderRadius: 14,
+    borderRadius: 0,
     overflow: "hidden",
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.25,
-    shadowRadius: 12,
-    elevation: 8,
   },
   headerBar: {
     flexDirection: "row",
@@ -310,7 +305,9 @@ const styles = StyleSheet.create({
     fontWeight: "700",
     color: "#1e293b",
   },
+  // JAVITH 08-12-2026,SuMu: Added flex: 1 to tableContainer so footer and Computer Total pin cleanly to the bottom in full-screen mode.
   tableContainer: {
+    flex: 1,
     minHeight: 220,
     maxHeight: 340,
     borderBottomWidth: 1,

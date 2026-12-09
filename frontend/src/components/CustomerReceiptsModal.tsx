@@ -208,8 +208,9 @@ export default function CustomerReceiptsModal({
     0
   );
 
+  // JAVITH 08-12-2026,SuMu: Changed CustomerReceiptsModal to full-screen layout per user request.
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+    <Modal visible={visible} transparent={false} animationType="slide" onRequestClose={onClose}>
       <View style={styles.backdrop}>
         <View style={styles.modalCard}>
           {/* Header Bar - Screenshot 1 Maroon */}
@@ -503,63 +504,56 @@ export default function CustomerReceiptsModal({
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: "rgba(0, 0, 0, 0.65)",
-    justifyContent: "center",
-    alignItems: "center",
-    padding: 16,
+    backgroundColor: "#F8F9FA",
+    padding: 0,
   },
   modalCard: {
+    flex: 1,
     width: "100%",
-    maxWidth: 1100,
-    height: "90%",
-    maxHeight: 700,
+    height: "100%",
     backgroundColor: "#FFFFFF",
-    borderRadius: 10,
+    borderRadius: 0,
     overflow: "hidden",
     display: "flex",
     flexDirection: "column",
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.25,
-    shadowRadius: 16,
-    elevation: 10,
   },
   headerBar: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     paddingHorizontal: 18,
-    paddingVertical: 14,
+    paddingVertical: 5,
   },
   headerLeft: {
     flexDirection: "row",
     alignItems: "center",
   },
   headerTitle: {
-    fontSize: 18,
+    fontSize: 16,
     fontWeight: "700",
     color: "#FFFFFF",
     letterSpacing: 0.3,
   },
   closeCircleBtn: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
     backgroundColor: "rgba(255, 255, 255, 0.2)",
     alignItems: "center",
     justifyContent: "center",
   },
+  // JAVITH 08-12-2026,SuMu: Compacted controlsBar spacing per user request.
   controlsBar: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    paddingHorizontal: 18,
-    paddingVertical: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 4,
     backgroundColor: "#FFFFFF",
     borderBottomWidth: 1,
     borderBottomColor: "#E2E8F0",
     flexWrap: "wrap",
-    gap: 12,
+    gap: 8,
   },
   tabsContainer: {
     flexDirection: "row",
@@ -666,11 +660,12 @@ const styles = StyleSheet.create({
   scrollArea: {
     flex: 1,
   },
+  // JAVITH 08-12-2026,SuMu: Reduced tableDataRow paddingVertical (14 -> 6) for compact row height.
   tableDataRow: {
     flexDirection: "row",
     alignItems: "center",
     paddingHorizontal: 16,
-    paddingVertical: 14,
+    paddingVertical: 6,
     borderBottomWidth: 1,
     borderBottomColor: "#F1F5F9",
     backgroundColor: "#FFFFFF",
@@ -711,8 +706,8 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
-    paddingHorizontal: 14,
-    paddingVertical: 7,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
     borderRadius: 6,
   },
   receiveBtnText: {

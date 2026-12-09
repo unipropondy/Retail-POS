@@ -449,8 +449,9 @@ export default function CustomerReceiveEntryModal({
     }
   };
 
+  // JAVITH 08-12-2026,SuMu: Changed CustomerReceiveEntryModal to full-screen layout per user request.
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+    <Modal visible={visible} transparent={false} animationType="slide" onRequestClose={onClose}>
       <View style={styles.backdrop}>
         <View style={styles.modalCard}>
           {/* Header Bar - Consistent with Screenshot 1 Maroon */}
@@ -484,7 +485,7 @@ export default function CustomerReceiveEntryModal({
             </View>
           ) : null}
 
-          <ScrollView style={styles.modalBodyScroll} showsVerticalScrollIndicator={true}>
+          <ScrollView style={styles.modalBodyScroll} contentContainerStyle={{ flexGrow: 1 }} showsVerticalScrollIndicator={true}>
             {/* ======================================================== */}
             {/* SECTION 1: RECEIPT INFORMATION                           */}
             {/* ======================================================== */}
@@ -494,12 +495,12 @@ export default function CustomerReceiveEntryModal({
                 <Text style={[styles.sectionTitle, { color: primaryColor }]}>Receipt Information</Text>
               </View>
 
-              <View style={styles.gridTwoCol}>
-                {/* Left Column */}
-                <View style={styles.colContainer}>
-                  {/* Receipt No */}
-                  <View style={styles.fieldRow}>
-                    <Text style={styles.fieldLabel}>Receipt No</Text>
+              {/* JAVITH 08-12-2026,SuMu: Arranged Receipt Information into 2 lines (2 rows x 3 columns) per user request. */}
+              <View style={{ gap: 10 }}>
+                {/* Line 1: Receipt No | Receipt Date | Ref Bill No */}
+                <View style={{ flexDirection: "row", gap: 14 }}>
+                  <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 8 }}>
+                    <Text style={[styles.fieldLabel, { width: 90 }]}>Receipt No</Text>
                     <View style={styles.fieldInputContainer}>
                       <TextInput
                         style={[styles.inputControl, styles.inputDisabled]}
@@ -511,9 +512,8 @@ export default function CustomerReceiveEntryModal({
                     </View>
                   </View>
 
-                  {/* Receipt Date */}
-                  <View style={styles.fieldRow}>
-                    <Text style={styles.fieldLabel}>Receipt Date</Text>
+                  <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 8 }}>
+                    <Text style={[styles.fieldLabel, { width: 90 }]}>Receipt Date</Text>
                     <View style={styles.inputWithIconContainer}>
                       <TextInput
                         style={styles.inputWithIcon}
@@ -532,9 +532,8 @@ export default function CustomerReceiveEntryModal({
                     </View>
                   </View>
 
-                  {/* Ref Bill No */}
-                  <View style={styles.fieldRow}>
-                    <Text style={styles.fieldLabel}>Ref Bill No</Text>
+                  <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 8 }}>
+                    <Text style={[styles.fieldLabel, { width: 90 }]}>Ref Bill No</Text>
                     <View style={styles.fieldInputContainer}>
                       <TextInput
                         style={styles.inputControl}
@@ -547,11 +546,10 @@ export default function CustomerReceiveEntryModal({
                   </View>
                 </View>
 
-                {/* Right Column */}
-                <View style={styles.colContainer}>
-                  {/* Customer Code */}
-                  <View style={styles.fieldRow}>
-                    <Text style={styles.fieldLabel}>Customer Code</Text>
+                {/* Line 2: Customer Code | Customer Name | Remarks */}
+                <View style={{ flexDirection: "row", gap: 14 }}>
+                  <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 8 }}>
+                    <Text style={[styles.fieldLabel, { width: 90 }]}>Customer Code</Text>
                     <View style={styles.fieldInputContainer}>
                       <TextInput
                         style={[styles.inputControl, styles.inputDisabled, { fontWeight: "700" }]}
@@ -561,9 +559,8 @@ export default function CustomerReceiveEntryModal({
                     </View>
                   </View>
 
-                  {/* Customer Name */}
-                  <View style={styles.fieldRow}>
-                    <Text style={styles.fieldLabel}>Customer Name</Text>
+                  <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 8 }}>
+                    <Text style={[styles.fieldLabel, { width: 90 }]}>Customer Name</Text>
                     <View style={styles.fieldInputContainer}>
                       <TextInput
                         style={[styles.inputControl, styles.inputDisabled]}
@@ -573,9 +570,8 @@ export default function CustomerReceiveEntryModal({
                     </View>
                   </View>
 
-                  {/* Remarks */}
-                  <View style={styles.fieldRow}>
-                    <Text style={styles.fieldLabel}>Remarks</Text>
+                  <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 8 }}>
+                    <Text style={[styles.fieldLabel, { width: 90 }]}>Remarks</Text>
                     <View style={styles.fieldInputContainer}>
                       <TextInput
                         style={styles.inputControl}
@@ -755,7 +751,7 @@ export default function CustomerReceiveEntryModal({
             {/* ======================================================== */}
             {/* SECTION 3: RECEIVABLE TRANSACTIONS GRID                  */}
             {/* ======================================================== */}
-            <View style={styles.sectionCard}>
+            <View style={[styles.sectionCard, { flex: 1, marginBottom: 0 }]}>
               <View style={styles.gridSectionHeaderRow}>
                 <View style={{ flexDirection: "row", alignItems: "center" }}>
                   <MaterialCommunityIcons name="table-large" size={18} color={primaryColor} style={{ marginRight: 6 }} />
@@ -1034,26 +1030,18 @@ export default function CustomerReceiveEntryModal({
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: "rgba(15, 23, 42, 0.7)",
-    justifyContent: "center",
-    alignItems: "center",
-    padding: 16,
+    backgroundColor: "#F8FAFC",
+    padding: 0,
   },
   modalCard: {
+    flex: 1,
     width: "100%",
-    maxWidth: 1140,
-    height: "92%",
-    maxHeight: 760,
+    height: "100%",
     backgroundColor: "#F8FAFC",
-    borderRadius: 12,
+    borderRadius: 0,
     overflow: "hidden",
     display: "flex",
     flexDirection: "column",
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.3,
-    shadowRadius: 20,
-    elevation: 12,
   },
   headerBar: {
     flexDirection: "row",
@@ -1121,22 +1109,23 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: "600",
   },
+  // JAVITH 08-12-2026,SuMu: Reduced vertical/outer padding and card gaps per user request.
   modalBodyScroll: {
     flex: 1,
-    padding: 16,
+    padding: 4,
   },
   sectionCard: {
     backgroundColor: "#FFFFFF",
     borderRadius: 8,
     borderWidth: 1,
     borderColor: "#E2E8F0",
-    padding: 14,
-    marginBottom: 12,
+    padding: 8,
+    marginBottom: 4,
   },
   sectionHeader: {
     flexDirection: "row",
     alignItems: "center",
-    marginBottom: 12,
+    marginBottom: 8,
     gap: 6,
   },
   sectionTitle: {
