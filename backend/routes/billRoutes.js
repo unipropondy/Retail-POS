@@ -439,27 +439,42 @@ router.get("/transactions", async (req, res) => {
       whereConditions.push("A.InvoiceNo LIKE @invSearch");
     }
 
+    const useDateFilter = String(dateFilter) === "true";
+    const now = new Date();
+    const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    const cleanFrom = String(fromDate || "").trim().slice(0, 10);
+    const cleanTo = String(toDate || "").trim().slice(0, 10);
+    // JAVITH 10-12-2026,SuMu: Use tblPOSSalesHeaderCur when From=Today & To=Today (or Date Filter off); otherwise use vw_POS_LastTransaction.
+    const useCurTable = !useDateFilter || (cleanFrom === todayStr && cleanTo === todayStr);
+
     // Filter by MemberCode if provided
     const cleanMem = String(memberCode || "").trim();
     if (cleanMem) {
       request.input("memSearch", sql.VarChar(50), `%${cleanMem}%`);
       whereConditions.push(
-        "(A.MemberCode LIKE @memSearch OR A.Customercode LIKE @memSearch)",
+        useCurTable
+          ? "(A.CustomerCode LIKE @memSearch OR A.CustomerName LIKE @memSearch)"
+          : "(A.MemberCode LIKE @memSearch OR A.Customercode LIKE @memSearch)",
       );
     }
 
     // Filter by Credit Mode (matching subGetHeaderData_CREDIT)
+    // JAVITH 10-12-2026,SuMu: Match both 'CREDIT' and 'CREDITS' in PayMode filter.
     const creditMode = String(isCredit) === "true";
     if (creditMode) {
-      whereConditions.push("UPPER(RTRIM(LTRIM(A.PayMode))) = 'CREDITS'");
+      whereConditions.push(
+        useCurTable
+          ? "UPPER(RTRIM(LTRIM(ISNULL(P.PayMode, A.SalesType)))) IN ('CREDIT', 'CREDITS')"
+          : "UPPER(RTRIM(LTRIM(A.PayMode))) IN ('CREDIT', 'CREDITS')",
+      );
     }
 
     // Filter by Date Range if dateFilter enabled (matching chkDate in frmLastTransaction)
-    const useDateFilter = String(dateFilter) === "true";
-    if (useDateFilter && fromDate && toDate) {
-      request.input("fromDate", sql.DateTime, new Date(`${fromDate} 00:00:00`));
-      request.input("toDate", sql.DateTime, new Date(`${toDate} 23:59:59`));
-      whereConditions.push("A.ModifyDate BETWEEN @fromDate AND @toDate");
+    // JAVITH 10-12-2026,SuMu: Use CAST(A.ModifyDate AS DATE) BETWEEN @fromDate AND @toDate per user requirement.
+    if (useDateFilter && cleanFrom && cleanTo) {
+      request.input("fromDate", sql.VarChar(10), cleanFrom);
+      request.input("toDate", sql.VarChar(10), cleanTo);
+      whereConditions.push("CAST(A.ModifyDate AS DATE) BETWEEN @fromDate AND @toDate");
     }
 
     // Filter by Terminal unless "All Counters" is checked
@@ -490,8 +505,25 @@ router.get("/transactions", async (req, res) => {
       limitNum = 500;
     }
 
-    // Query vw_POS_LastTransaction
-    const query = `
+    //Query vw_POS_LastTransaction
+    const query = useCurTable
+      ? `
+      SELECT TOP ${limitNum}
+        RTRIM(LTRIM(A.InvoiceNo)) AS InvoiceNo,
+        A.ModifyDate,
+        RTRIM(LTRIM(ISNULL(A.TerminalCode, ''))) AS TerminalCode,
+        RTRIM(LTRIM(ISNULL(A.CashierID, ''))) AS CashierID,
+        RTRIM(LTRIM(ISNULL(A.CustomerCode, ''))) AS MemberCode,
+        RTRIM(LTRIM(ISNULL(A.CustomerName, ''))) AS MemberName,
+        ISNULL(P.Amount, ISNULL(A.NetTotal, 0)) AS Amount,
+        ISNULL(A.NetTotal, 0) AS NetTotal,
+        RTRIM(LTRIM(ISNULL(P.PayMode, ISNULL(A.SalesType, '')))) AS PayMode
+      FROM tblPOSSalesHeaderCur A
+      LEFT JOIN tblPOSPayModeDetailCur P ON A.InvoiceNo = P.InvoiceNo
+      ${whereSql}
+      ORDER BY A.ModifyDate DESC, A.InvoiceNo DESC
+    `
+      : `
       SELECT TOP ${limitNum}
         RTRIM(LTRIM(A.InvoiceNo)) AS InvoiceNo,
         A.ModifyDate,
@@ -1362,7 +1394,7 @@ router.post("/cancel", async (req, res) => {
     if (tx) {
       try {
         await tx.rollback();
-      } catch {}
+      } catch { }
     }
     console.error("❌ [BILL ERROR - CANCEL]:", err.message);
     return res.status(500).json({ success: false, message: err.message });

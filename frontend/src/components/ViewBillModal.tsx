@@ -118,7 +118,8 @@ export default function ViewBillModal({
   const [memberFilter, setMemberFilter] = useState<string>("");
   const [isCreditMode, setIsCreditMode] = useState<boolean>(false);
   const [isAllSales, setIsAllSales] = useState<boolean>(false);
-  const [useDateFilter, setUseDateFilter] = useState<boolean>(false);
+  // JAVITH 10-12-2026,SuMu: Default Date Filter checkbox to checked (true) when View Bill opens.
+  const [useDateFilter, setUseDateFilter] = useState<boolean>(true);
 
   const todayStr = useMemo(() => new Date().toISOString().split("T")[0], []);
   const [fromDate, setFromDate] = useState<string>(todayStr);
@@ -1972,9 +1973,9 @@ const styles = StyleSheet.create({
   filterToolbar: {
     flexDirection: "row",
     alignItems: "center",
-    flexWrap: "wrap",
-    gap: 10,
-    paddingHorizontal: 14,
+    flexWrap: "nowrap",
+    gap: 6,
+    paddingHorizontal: 10,
     paddingVertical: 8,
     backgroundColor: "#f8fafc",
     borderBottomWidth: 1,

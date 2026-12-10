@@ -134,12 +134,17 @@ function createMainWindow() {
   Menu.setApplicationMenu(null);
 
   const primary = screen.getPrimaryDisplay();
+  // JAVITH 10-12-2026,SuMu: Open maximized with native Windows titlebar (Minimize/Maximize/Close) and visible taskbar instead of exclusive fullscreen.
+  const workArea = primary.workArea || primary.bounds;
   mainWindow = new BrowserWindow({
-    x: primary.bounds.x,
-    y: primary.bounds.y,
-    width: primary.bounds.width,
-    height: primary.bounds.height,
-    fullscreen: true,
+    x: workArea.x,
+    y: workArea.y,
+    width: workArea.width,
+    height: workArea.height,
+    fullscreen: false,
+    minimizable: true,
+    maximizable: true,
+    resizable: true,
     autoHideMenuBar: true,
     title: 'Retail POS',
     backgroundColor: '#f4f6f8',
@@ -148,6 +153,7 @@ function createMainWindow() {
       contextIsolation: true,
     },
   });
+  mainWindow.maximize();
 
   // Allow POS to open Second Customer Display natively without popup blockers
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {

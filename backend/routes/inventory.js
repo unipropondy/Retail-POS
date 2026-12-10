@@ -443,6 +443,36 @@ router.post('/lookup', async (req, res) => {
         IsVoucherItem: Boolean(item.IsVoucherItem),
         Stock: qoh,
         QOH: qoh,
+        // JAVITH 10-12-2026,SuMu: Include active item promotion OR multi-buy promotion details for Price Check & Stock popup.
+        ...(await (async () => {
+          try {
+            const promoService = require('../services/promotionService');
+            const promo = await promoService.getItemPromotionPrice(pool, item.InventoryCode);
+            if (promo) {
+              return {
+                PromoName: promo.PromotionName || promo.EventDesc || '',
+                PromotionName: promo.PromotionName || '',
+                EventDesc: promo.EventDesc || '',
+                PromoPrice: Number(promo.PromoPrice || promo.PromotionPrice || 0),
+                FromDate: promo.FromDate || null,
+                ToDate: promo.ToDate || null,
+              };
+            }
+            const multiBuys = await promoService.getMultiBuyPromotions(pool, [item.InventoryCode], effectiveLoc);
+            if (Array.isArray(multiBuys) && multiBuys.length > 0) {
+              const mb = multiBuys[0];
+              return {
+                PromoName: `${mb.Description || 'Multi-Buy'} (Buy ${mb.RequiredQty} for $${Number(mb.BundlePrice || 0).toFixed(2)})`,
+                PromotionName: mb.Description || 'Multi-Buy',
+                EventDesc: `Buy ${mb.RequiredQty} for $${Number(mb.BundlePrice || 0).toFixed(2)}`,
+                PromoPrice: Number(mb.BundlePrice || 0),
+                FromDate: mb.ValidFrom ? new Date(mb.ValidFrom).toISOString().split('T')[0] : null,
+                ToDate: mb.ValidTo ? new Date(mb.ValidTo).toISOString().split('T')[0] : null,
+              };
+            }
+          } catch (_) {}
+          return {};
+        })()),
       },
     });
   } catch (err) {

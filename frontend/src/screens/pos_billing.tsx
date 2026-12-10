@@ -299,8 +299,8 @@ export default function PosBillingScreen({
             terminalCode: activeTerm,
             items: itemsToSync,
           }),
-        }).catch(() => {});
-      } catch {}
+        }).catch(() => { });
+      } catch { }
     },
     [terminalCode],
   );
@@ -351,8 +351,8 @@ export default function PosBillingScreen({
               : c.qty;
             const effectiveAmount = preserveLocalFractionalQty
               ? parseFloat(
-                  (effectiveQty * Number(c.price) - Number(c.disc || 0)).toFixed(2),
-                )
+                (effectiveQty * Number(c.price) - Number(c.disc || 0)).toFixed(2),
+              )
               : c.amount;
             return {
               ...c,
@@ -360,8 +360,8 @@ export default function PosBillingScreen({
               amount: effectiveAmount,
               id: String(
                 c.id ||
-                  existing?.id ||
-                  Date.now().toString() + Math.random().toString(),
+                existing?.id ||
+                Date.now().toString() + Math.random().toString(),
               ),
               stock: c.stock !== undefined ? c.stock : existing?.stock,
             };
@@ -408,8 +408,8 @@ export default function PosBillingScreen({
                 Math.max(
                   0,
                   localItem.qty *
-                    (matchingServerItem.price || localItem.price) -
-                    (matchingServerItem.disc || 0),
+                  (matchingServerItem.price || localItem.price) -
+                  (matchingServerItem.disc || 0),
                 ).toFixed(2),
               ),
             };
@@ -661,6 +661,7 @@ export default function PosBillingScreen({
   const [showDenominationModal, setShowDenominationModal] =
     useState<boolean>(false);
   const [showDayEndModal, setShowDayEndModal] = useState<boolean>(false);
+  const [, setLayoutTick] = useState<number>(0);
   // JAVITH 09-12-2026,SuMu: Keep cursor in SKU Code whenever returning to the main billing screen.
   // JAVITH 09-12-2026,SuMu: Centralized SKU Code focus restoration whenever any Modal/popup closes on web or native.
   useEffect(() => {
@@ -690,11 +691,24 @@ export default function PosBillingScreen({
         }
       });
       observer.observe(document.body, { childList: true, subtree: true });
-      return () => observer.disconnect();
       window.addEventListener("focus", focusSkuAfterClose);
+      // JAVITH 10-12-2026,SuMu: Recalculate layout on window resize/minimize/maximize/restore without losing cart state.
+      let resizeTimer: ReturnType<typeof setTimeout> | null = null;
+      const handleLayoutRefresh = () => {
+        if (typeof document !== "undefined" && document.hidden) return;
+        if (resizeTimer) clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(() => {
+          setLayoutTick((t) => t + 1);
+        }, 100);
+      };
+      window.addEventListener("resize", handleLayoutRefresh);
+      document.addEventListener("visibilitychange", handleLayoutRefresh);
       return () => {
         observer.disconnect();
         window.removeEventListener("focus", focusSkuAfterClose);
+        window.removeEventListener("resize", handleLayoutRefresh);
+        document.removeEventListener("visibilitychange", handleLayoutRefresh);
+        if (resizeTimer) clearTimeout(resizeTimer);
       };
     }
 
@@ -891,7 +905,7 @@ export default function PosBillingScreen({
       if (res.ok && data.success && data.billingConfig) {
         setBillingConfig(data.billingConfig);
       }
-    } catch {}
+    } catch { }
   };
 
   // JAVITH 04-12-2026,SuMu: Broadcast & sync live cart/payment/QR state to Second Display and RS-232 pole display
@@ -963,10 +977,10 @@ export default function PosBillingScreen({
       },
       member: activeMember
         ? {
-            memberCode: activeMember.memberCode,
-            memberName: activeMember.memberName,
-            memberPoints: Number(activeMember.availableRewardPoints || 0),
-          }
+          memberCode: activeMember.memberCode,
+          memberName: activeMember.memberName,
+          memberPoints: Number(activeMember.availableRewardPoints || 0),
+        }
         : null,
       poleConfig: poleDisplayConfig,
       updatedAt: new Date().toISOString(),
@@ -983,14 +997,14 @@ export default function PosBillingScreen({
         );
         ch.postMessage(payload);
         ch.close();
-      } catch {}
+      } catch { }
     }
 
     fetch(`${API_URL}/api/display/sync`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
-    }).catch(() => {});
+    }).catch(() => { });
   };
 
   // JAVITH 04-12-2026,SuMu: Open / focus Second Display window (DisplayNew.vb Screen.AllScreens(DisplayNo) parity)
@@ -1034,7 +1048,7 @@ export default function PosBillingScreen({
           features = `popup=yes,left=${targetScreen.availLeft},top=${targetScreen.availTop},width=${targetScreen.availWidth},height=${targetScreen.availHeight}`;
         }
       }
-    } catch {}
+    } catch { }
 
     const win = window.open(url, `retail_pos_display_${activeTerm}`, features);
     if (win) {
@@ -1109,7 +1123,7 @@ export default function PosBillingScreen({
           autoOpenedDisplayRef.current = true;
           openSecondDisplay(true);
         }
-      } catch {}
+      } catch { }
     };
     initCustomerDisplaySetup();
     return () => {
@@ -1184,7 +1198,7 @@ export default function PosBillingScreen({
       if (res.ok && data.success) {
         setMaxPriceChangeAllowed(Number(data.maxPriceChangeAllowed) || 100);
       }
-    } catch {}
+    } catch { }
   };
 
   const fetchPayModes = async () => {
@@ -1322,9 +1336,10 @@ export default function PosBillingScreen({
   // Item pagination controlled dynamically by General Settings (itemListMaxData)
   // If itemListMaxData is configured to 20, 40, etc., itemsPerPage dynamically matches itemListMaxData.
   const [itemPageIndex, setItemPageIndex] = useState<number>(0);
+  // JAVITH 10-12-2026,SuMu: Show 4 columns x 7 rows (28 items per page) in the touch product catalog.
   const itemsPerPage = useMemo(() => {
-    const configuredLimit = getNum("itemListMaxData", 10);
-    return configuredLimit > 0 ? configuredLimit : 10;
+    const configuredLimit = getNum("itemListMaxData", 28);
+    return configuredLimit >= 28 ? configuredLimit : 28;
   }, [config.itemListMaxData]);
 
   const totalItemPages = Math.max(
@@ -1681,16 +1696,16 @@ export default function PosBillingScreen({
         const updated = prev.map((c, i) =>
           i === existingIdx
             ? {
-                ...c,
-                qty: c.qty + effectiveQtyToAdd,
-                disc: c.disc + discToAdd,
-                amount: parseFloat(
-                  (
-                    (c.qty + effectiveQtyToAdd) * (c.normalPrice || c.price) -
-                    (c.disc + discToAdd)
-                  ).toFixed(2),
-                ),
-              }
+              ...c,
+              qty: c.qty + effectiveQtyToAdd,
+              disc: c.disc + discToAdd,
+              amount: parseFloat(
+                (
+                  (c.qty + effectiveQtyToAdd) * (c.normalPrice || c.price) -
+                  (c.disc + discToAdd)
+                ).toFixed(2),
+              ),
+            }
             : c,
         );
         setSelectedCartIndex(existingIdx);
@@ -1746,8 +1761,8 @@ export default function PosBillingScreen({
             );
           }
         })
-        .catch(() => {});
-    } catch {}
+        .catch(() => { });
+    } catch { }
 
     // Reset top item-entry fields and clear exchange/refund mode (VB.NET subClearDetail)
     setSkuCode("");
@@ -1940,12 +1955,12 @@ export default function PosBillingScreen({
           prev.map((c, i) =>
             i === targetIdx
               ? {
-                  ...c,
-                  price: enteredPrice,
-                  amount: parseFloat(
-                    (c.qty * enteredPrice - c.disc).toFixed(2),
-                  ),
-                }
+                ...c,
+                price: enteredPrice,
+                amount: parseFloat(
+                  (c.qty * enteredPrice - c.disc).toFixed(2),
+                ),
+              }
               : c,
           ),
         );
@@ -1979,8 +1994,8 @@ export default function PosBillingScreen({
                 setCart(data.cartItems);
               }
             })
-            .catch(() => {});
-        } catch {}
+            .catch(() => { });
+        } catch { }
       }
     }
   };
@@ -2146,8 +2161,8 @@ export default function PosBillingScreen({
                 }
               }
             })
-            .catch(() => {});
-        } catch {}
+            .catch(() => { });
+        } catch { }
       }
     }
   };
@@ -2194,8 +2209,8 @@ export default function PosBillingScreen({
               inventoryCode: targetItem.code,
               discountPerc: parsed,
             }),
-          }).catch(() => {});
-        } catch {}
+          }).catch(() => { });
+        } catch { }
       }
     }
   };
@@ -2244,8 +2259,8 @@ export default function PosBillingScreen({
               inventoryCode: targetItem.code,
               discountAmount: discAmt,
             }),
-          }).catch(() => {});
-        } catch {}
+          }).catch(() => { });
+        } catch { }
       }
     }
   };
@@ -2578,7 +2593,7 @@ export default function PosBillingScreen({
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ terminalCode: activeTerm, poleConfig: poleDisplayConfig }),
-        }).catch(() => {});
+        }).catch(() => { });
       }
       const activeCashier = (cashierName || "").trim();
 
@@ -2598,7 +2613,7 @@ export default function PosBillingScreen({
       let data: any = null;
       try {
         data = JSON.parse(textResp);
-      } catch {}
+      } catch { }
 
       if (response.ok && data && data.success) {
         // Reset frontend screen ONLY after backend transaction commits
@@ -2953,6 +2968,15 @@ export default function PosBillingScreen({
 
   // F7 RELEASE Button handler (Opens Hold List modal to select & release)
   const handleReleaseBill = () => {
+    // JAVITH 10-12-2026,SuMu: Block Release when cart has items and show alert per user request.
+    if (cart.length > 0) {
+      showAlert(
+        "Cart Not Empty",
+        "Please clear the cart before releasing the bill.",
+        "warning",
+      );
+      return;
+    }
     fetchHoldList(showAllCounters);
     setShowHoldListModal(true);
   };
@@ -3157,6 +3181,8 @@ export default function PosBillingScreen({
         const lookupData = await lookupRes.json();
         if (lookupRes.ok && lookupData.success && lookupData.item) {
           setPriceCheckResult({
+            ...lookupData.item,
+            ...(lookupData.promotion || {}),
             InventoryCode: lookupData.item.InventoryCode,
             Description: lookupData.item.Description,
             SellingPrice:
@@ -3263,8 +3289,8 @@ export default function PosBillingScreen({
             // Apply member discounts / special prices if configured
             fetch(
               `${API_URL}/api/members/discount-by-brand?memberType=${encodeURIComponent(m.memberType)}`,
-            ).catch(() => {});
-          } catch {}
+            ).catch(() => { });
+          } catch { }
         }
         return true;
       } else {
@@ -3367,7 +3393,7 @@ export default function PosBillingScreen({
         showAlert(
           "Amount Required",
           data.message ||
-            "Please enter quantity and price for this item.",
+          "Please enter quantity and price for this item.",
           "warning",
           () => {
             focusAmountField();
@@ -3435,7 +3461,7 @@ export default function PosBillingScreen({
             data.quantity = scaleResolvedQty;
             data.isWeighingScale = true; // Lock weight from hardware scale
           }
-        } catch {}
+        } catch { }
       }
 
       // Complete cart insertion
@@ -3556,7 +3582,7 @@ export default function PosBillingScreen({
           showAlert(
             "Invalid SKU Code",
             lookupData.message ||
-              "Invalid SKU Code. Item not found in Inventory.",
+            "Invalid SKU Code. Item not found in Inventory.",
             "error",
           );
           setSkuCode("");
@@ -3573,10 +3599,12 @@ export default function PosBillingScreen({
         setSkuCode(itemData.InventoryCode);
         setSkuDesc(itemData.Description);
         setFastPrice(finalPrice.toFixed(2));
-        setFastQty(String(Number(lookupData.quantity || fastQty) || 1));
+        // JAVITH 10-12-2026,SuMu: Use itemData.Qty from /api/inventory/lookup so Manual Mode preserves 2* quantity prefix.
+        const resolvedLookupQty = Number(itemData.Qty ?? lookupData.quantity ?? fastQty) || 1;
+        setFastQty(String(resolvedLookupQty));
         setActiveItem({
           name: itemData.Description,
-          qty: Number(lookupData.quantity || fastQty) || 1,
+          qty: resolvedLookupQty,
           price: finalPrice,
           stock:
             lookupData.stock !== null && lookupData.stock !== undefined
@@ -3655,7 +3683,7 @@ export default function PosBillingScreen({
             await subGetMemberDetail(enteredSku);
             return;
           }
-        } catch {}
+        } catch { }
 
         showAlert(
           "Invalid SKU Code",
@@ -3715,7 +3743,7 @@ export default function PosBillingScreen({
         showAlert(
           "Amount Required",
           data.message ||
-            "Please enter quantity and price for this item.",
+          "Please enter quantity and price for this item.",
           "warning",
           () => {
             focusAmountField();
@@ -3839,7 +3867,69 @@ export default function PosBillingScreen({
   // ---------------------------------------------------------------------------
   // NUMPAD LOGIC (1-9, 0, 00, *, ., -, +, ↵ Enter)
   // ---------------------------------------------------------------------------
+  const activeNumpadTargetRef = useRef<"qty" | "price" | "tender">("tender");
+
   const handleNumpadKey = (key: string) => {
+    // JAVITH 10-12-2026,SuMu: Route numpad key presses to Fast Price field when Price input is active (e.g. Price Chg mode).
+    const isFastPriceFocused =
+      activeNumpadTargetRef.current === "price" ||
+      Boolean(fastPriceInputRef.current?.isFocused?.()) ||
+      (typeof document !== "undefined" &&
+        document.activeElement === (fastPriceInputRef.current as any));
+
+    if (isFastPriceFocused) {
+      if (key === "ENTER") {
+        activeNumpadTargetRef.current = "tender";
+        keyboardActionsRef.current?.handleFastPriceCommit?.(fastPriceRef.current);
+        return;
+      }
+      if (key === "CLEAR" || key === "C") {
+        setFastPrice("");
+        requestAnimationFrame(() => fastPriceInputRef.current?.focus());
+        return;
+      }
+      if (key === "*" || key === "+" || key === "-") return;
+      if (key === "." && fastPriceRef.current.includes(".")) return;
+      setFastPrice((prev) => (key === "." && prev === "" ? "0." : `${prev}${key}`));
+      requestAnimationFrame(() => fastPriceInputRef.current?.focus());
+      return;
+    }
+    // JAVITH 10-12-2026,SuMu: Route numpad key presses to Fast Qty field when Qty input is active (clicking numpad blurs TextInput on web).
+    const isFastQtyFocused =
+      activeNumpadTargetRef.current === "qty" ||
+      Boolean(fastQtyInputRef.current?.isFocused?.()) ||
+      (typeof document !== "undefined" &&
+        document.activeElement === (fastQtyInputRef.current as any));
+
+    if (isFastQtyFocused) {
+      if (key === "ENTER") {
+        activeNumpadTargetRef.current = "tender";
+        keyboardActionsRef.current?.handleFastQtyCommit?.(fastQtyRef.current);
+        return;
+      }
+      if (key === "CLEAR" || key === "C") {
+        isManualFastQtyEnteredRef.current = true;
+        setFastQty("");
+        return;
+      }
+      if (key === "+" || key === "-") {
+        const cur = parseFloat(fastQtyRef.current) || 0;
+        const next = Math.max(0, parseFloat((cur + (key === "+" ? 1 : -1)).toFixed(2)));
+        isManualFastQtyEnteredRef.current = true;
+        setFastQty(String(next));
+        return;
+      }
+      if (key === "*") return;
+      if (key === "." && fastQtyRef.current.includes(".")) return;
+      isManualFastQtyEnteredRef.current = true;
+      setFastQty((prev) => {
+        const base = prev === "1" && !isManualFastQtyEnteredRef.current ? "" : prev;
+        return key === "." && base === "" ? "0." : `${base}${key}`;
+      });
+      requestAnimationFrame(() => fastQtyInputRef.current?.focus());
+      return;
+    }
+
     if (key === "ENTER") {
       if (cart.length === 0) return;
       if (currentTender > 0) {
@@ -3928,15 +4018,15 @@ export default function PosBillingScreen({
             payments:
               billData.payments && billData.payments.length > 0
                 ? billData.payments.map((p: any) => ({
-                    mode: p.payMode || p.PayMode,
-                    amount: p.amount || p.Amount,
-                  }))
+                  mode: p.payMode || p.PayMode,
+                  amount: p.amount || p.Amount,
+                }))
                 : [
-                    {
-                      mode: h.salesType || h.SalesType || "CASH",
-                      amount: h.netTotal || h.NetTotal,
-                    },
-                  ],
+                  {
+                    mode: h.salesType || h.SalesType || "CASH",
+                    amount: h.netTotal || h.NetTotal,
+                  },
+                ],
             tendered:
               h.tenderAmount !== undefined
                 ? h.tenderAmount
@@ -4086,7 +4176,7 @@ export default function PosBillingScreen({
             terminalCode: activeTerm,
             poleConfig: poleDisplayConfig,
           }),
-        }).catch(() => {});
+        }).catch(() => { });
         pushCustomerDisplay({
           status: "IDLE",
           items: [],
@@ -4541,10 +4631,10 @@ export default function PosBillingScreen({
       prev.map((c, i) =>
         i === targetIdx || c.id === targetItem.id
           ? {
-              ...c,
-              price: newPrice,
-              amount: parseFloat((c.qty * newPrice - c.disc).toFixed(2)),
-            }
+            ...c,
+            price: newPrice,
+            amount: parseFloat((c.qty * newPrice - c.disc).toFixed(2)),
+          }
           : c,
       ),
     );
@@ -5103,6 +5193,9 @@ export default function PosBillingScreen({
           <TextInput
             ref={skuInputRef}
             autoFocus={true}
+            onFocus={() => {
+              activeNumpadTargetRef.current = "tender";
+            }}
             placeholder="SKU Code"
             placeholderTextColor="#64748b"
             style={styles.skuInput}
@@ -5235,6 +5328,9 @@ export default function PosBillingScreen({
         >
           <TextInput
             ref={fastQtyInputRef}
+            onFocus={() => {
+              activeNumpadTargetRef.current = "qty";
+            }}
             style={[
               styles.pillInput,
               (isExchangeMode || isRefundMode) && {
@@ -5305,6 +5401,9 @@ export default function PosBillingScreen({
         >
           <TextInput
             ref={fastPriceInputRef}
+            onFocus={() => {
+              activeNumpadTargetRef.current = "price";
+            }}
             style={[
               styles.pillInput,
               Boolean(pendingZeroPriceItem) && {
@@ -5393,18 +5492,13 @@ export default function PosBillingScreen({
             <View
               style={{ flexDirection: "row", alignItems: "center", gap: 3 }}
             >
-              <MaterialCommunityIcons
-                name="account-edit-outline"
-                size={14}
-                color={currentTheme.primary}
-              />
               <Text
                 style={[
                   styles.salesManBtnText,
                   { color: currentTheme.primary },
                 ]}
               >
-                {salesMan ? `SM: ${salesMan}` : `SM: ${effectiveLocation}`}
+                {salesMan || effectiveLocation}
               </Text>
             </View>
           </TouchableOpacity>
@@ -5416,7 +5510,7 @@ export default function PosBillingScreen({
             ]}
           >
             <Text style={[styles.salesManBtnText, { color: "#64748b" }]}>
-              {salesMan ? `SM: ${salesMan}` : `SM: ${effectiveLocation}`}
+              {salesMan || effectiveLocation}
             </Text>
           </View>
         )}
@@ -5906,38 +6000,38 @@ export default function PosBillingScreen({
                           item.promoDisc ||
                           item.pairDisc,
                         ) && (
-                          <View
-                            style={{
-                              flexDirection: "row",
-                              alignItems: "center",
-                              marginTop: 2,
-                            }}
-                          >
                             <View
                               style={{
-                                backgroundColor: "#ffedd5",
-                                borderColor: "#ea580c",
-                                borderWidth: 1,
-                                borderRadius: 4,
-                                paddingHorizontal: 6,
-                                paddingVertical: 1,
+                                flexDirection: "row",
+                                alignItems: "center",
+                                marginTop: 2,
                               }}
                             >
-                              <Text
+                              <View
                                 style={{
-                                  color: "#c2410c",
-                                  fontSize: 10,
-                                  fontWeight: "700",
+                                  backgroundColor: "#ffedd5",
+                                  borderColor: "#ea580c",
+                                  borderWidth: 1,
+                                  borderRadius: 4,
+                                  paddingHorizontal: 6,
+                                  paddingVertical: 1,
                                 }}
                               >
-                                🏷️ {item.promoName || "PROMOTION"}{" "}
-                                {item.disc > 0
-                                  ? `(-${item.disc.toFixed(2)})`
-                                  : ""}
-                              </Text>
+                                <Text
+                                  style={{
+                                    color: "#c2410c",
+                                    fontSize: 10,
+                                    fontWeight: "700",
+                                  }}
+                                >
+                                  🏷️ {item.promoName || "PROMOTION"}{" "}
+                                  {item.disc > 0
+                                    ? `(-${item.disc.toFixed(2)})`
+                                    : ""}
+                                </Text>
+                              </View>
                             </View>
-                          </View>
-                        )}
+                          )}
                       </View>
 
                       <Text
@@ -6268,7 +6362,7 @@ export default function PosBillingScreen({
                   style={[
                     styles.posBtnTitle,
                     selectedPayMode === payMode3Name &&
-                      styles.posBtnTitleActive,
+                    styles.posBtnTitleActive,
                   ]}
                   numberOfLines={1}
                 >
@@ -6357,7 +6451,7 @@ export default function PosBillingScreen({
                   style={[
                     styles.posBtnTitle,
                     selectedPayMode === payMode4Name &&
-                      styles.posBtnTitleActive,
+                    styles.posBtnTitleActive,
                   ]}
                   numberOfLines={1}
                 >
@@ -6571,9 +6665,9 @@ export default function PosBillingScreen({
                 groupPageIndex === 0
                   ? styles.railArrowBtnDisabled
                   : {
-                      backgroundColor: currentTheme.primary,
-                      borderColor: currentTheme.primary,
-                    },
+                    backgroundColor: currentTheme.primary,
+                    borderColor: currentTheme.primary,
+                  },
               ]}
               disabled={groupPageIndex === 0}
               onPress={() => setGroupPageIndex((prev) => Math.max(0, prev - 1))}
@@ -6621,6 +6715,18 @@ export default function PosBillingScreen({
                   const iconName = getCategoryIcon(group.GroupCode);
                   const isLast = idx === visibleGroups.length - 1;
 
+                  const groupColors = [
+                    { bg: "#EFF6FF", border: "#93C5FD" },
+                    { bg: "#ECFDF5", border: "#6EE7B7" },
+                    { bg: "#FEF3C7", border: "#FCD34D" },
+                    { bg: "#FCE7F3", border: "#F9A8D4" },
+                    { bg: "#E0F2FE", border: "#7DD3FC" },
+                    { bg: "#F3E8FF", border: "#D8B4FE" },
+                    { bg: "#FFEDD5", border: "#FDBA74" },
+                    { bg: "#F1F5F9", border: "#CBD5E1" },
+                  ];
+                  const gCol = groupColors[idx % groupColors.length];
+
                   return (
                     <TouchableOpacity
                       key={group.GroupCode}
@@ -6629,6 +6735,8 @@ export default function PosBillingScreen({
                         {
                           height: CAT_BTN_HEIGHT,
                           marginBottom: isLast ? 0 : CAT_GAP,
+                          backgroundColor: gCol.bg,
+                          borderColor: gCol.border,
                         },
                         isSelected && [
                           styles.catRailBtnActive,
@@ -6669,9 +6777,9 @@ export default function PosBillingScreen({
                 groupPageIndex >= totalGroupPages - 1
                   ? styles.railArrowBtnDisabled
                   : {
-                      backgroundColor: currentTheme.primary,
-                      borderColor: currentTheme.primary,
-                    },
+                    backgroundColor: currentTheme.primary,
+                    borderColor: currentTheme.primary,
+                  },
               ]}
               disabled={groupPageIndex >= totalGroupPages - 1}
               onPress={() =>
@@ -6741,17 +6849,37 @@ export default function PosBillingScreen({
                   contentContainerStyle={styles.touchTilesContainer}
                   showsVerticalScrollIndicator={false}
                 >
-                  {visibleProducts.map((prod) => {
+                  {visibleProducts.map((prod, pIdx) => {
                     const iconName = getCategoryIcon(prod.GroupCode);
+                    const itemColors = [
+                      { bg: "#F0F9FF", border: "#BAE6FD" },
+                      { bg: "#F0FDF4", border: "#BBF7D0" },
+                      { bg: "#FFFBEB", border: "#FDE68A" },
+                      { bg: "#FDF2F8", border: "#FBCFE8" },
+                      { bg: "#F5F3FF", border: "#DDD6FE" },
+                      { bg: "#FFF7ED", border: "#FED7AA" },
+                    ];
+                    const iCol = itemColors[pIdx % itemColors.length];
 
                     return (
                       <TouchableOpacity
                         key={prod.InventoryCode}
-                        style={styles.touchTile}
+                        style={[
+                          styles.touchTile,
+                          {
+                            backgroundColor: iCol.bg,
+                            borderColor: iCol.border,
+                            width: "23.5%",
+                            flexBasis: "23.5%",
+                            minWidth: 0,
+                            height: 76,
+                            justifyContent: "center",
+                          },
+                        ]}
                         onPress={() => handleAddItem(prod)}
                         activeOpacity={0.85}
                       >
-                        {/* Image Box - Controlled by EnableImageforTouchPad setting */}
+                        {/* JAVITH 10-12-2026,SuMu: 4-column simple rectangular cards showing only product name & price (no images/icons). */}
                         {isEnabled("EnableImageforTouchPad") && (
                           <View style={styles.touchTilePlaceholder}>
                             {!imageErrorCodes.current.has(
@@ -6872,7 +7000,7 @@ export default function PosBillingScreen({
                       style={[
                         styles.itemNavBtnText,
                         itemPageIndex >= totalItemPages - 1 &&
-                          styles.itemNavBtnTextDisabled,
+                        styles.itemNavBtnTextDisabled,
                       ]}
                     >
                       DOWN
@@ -6979,7 +7107,7 @@ export default function PosBillingScreen({
                   </Text>
                   {priceCheckResult.RetailPrice &&
                     priceCheckResult.RetailPrice >
-                      priceCheckResult.SellingPrice && (
+                    priceCheckResult.SellingPrice && (
                       <Text
                         style={{
                           fontSize: 12,
@@ -7465,7 +7593,7 @@ export default function PosBillingScreen({
                   style={[
                     styles.payModeModalBtn,
                     selectedPayMode.toUpperCase() ===
-                      pm.PayMode.toUpperCase() && styles.payModeModalBtnActive,
+                    pm.PayMode.toUpperCase() && styles.payModeModalBtnActive,
                   ]}
                   onPress={() => {
                     setSelectedPayMode(pm.PayMode);
@@ -7887,7 +8015,7 @@ export default function PosBillingScreen({
               roundOff: nextSum.roundOff,
               netTotal: nextSum.grandTotal,
             }),
-          }).catch(() => {});
+          }).catch(() => { });
 
           showAlert(
             "Discount Applied",
@@ -7914,7 +8042,7 @@ export default function PosBillingScreen({
               roundOff: nextSum.roundOff,
               netTotal: nextSum.grandTotal,
             }),
-          }).catch(() => {});
+          }).catch(() => { });
         }}
         showAlert={showAlert}
       />
@@ -8327,10 +8455,10 @@ export default function PosBillingScreen({
                     isAutoMode
                       ? styles.menuGridTileActiveBorder
                       : {
-                          borderColor: "#f59e0b",
-                          borderWidth: 2,
-                          backgroundColor: "#fffbeb",
-                        },
+                        borderColor: "#f59e0b",
+                        borderWidth: 2,
+                        backgroundColor: "#fffbeb",
+                      },
                   ]}
                   onPress={() => {
                     setShowMoreMenuModal(false);
@@ -8887,9 +9015,9 @@ const styles = StyleSheet.create({
     fontFamily: FONT_FAMILY,
     ...(Platform.OS === "web"
       ? {
-          height: "100vh",
-          userSelect: "none",
-        }
+        height: "100vh",
+        userSelect: "none",
+      }
       : {}),
   },
 
@@ -9210,7 +9338,7 @@ const styles = StyleSheet.create({
   // 4. LEFT PANEL (Cart Table + Control Block + Member Details Panel)
   // ---------------------------------------------------------------------------
   leftPanel: {
-    flex: 1.85, // Dominant space for Cart Grid & controls (Barcode-first POS)
+    flex: 1.7, // Balanced cart width with 4-column product catalog
     flexDirection: "column",
     gap: 3,
   },
@@ -9386,9 +9514,9 @@ const styles = StyleSheet.create({
     flex: 1,
     ...(Platform.OS === "web"
       ? {
-          scrollbarWidth: "none" as any,
-          msOverflowStyle: "none" as any,
-        }
+        scrollbarWidth: "none" as any,
+        msOverflowStyle: "none" as any,
+      }
       : {}),
   },
   tableRow: {
@@ -9792,7 +9920,7 @@ const styles = StyleSheet.create({
   // 6. RIGHT PANEL: Vertical Category Rail + 4-Column Touch Grid
   // ---------------------------------------------------------------------------
   rightPanel: {
-    flex: 0.95, // Compact right side with comfortable 3x3 layout
+    flex: 1.1, // Balanced 4-column product catalog width
     flexDirection: "row",
     backgroundColor: "#ffffff",
     borderRadius: 8,
