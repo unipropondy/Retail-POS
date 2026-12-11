@@ -1989,6 +1989,26 @@ export default function PosBillingScreen({
         selectedCartIndex >= 0 ? selectedCartIndex : cart.length - 1;
       const targetItem = cart[targetIdx];
       if (targetItem) {
+        // JAVITH 11-12-2026,SuMu: Enforce MaxPriceChangeAllowed validation on inline fastPrice edit too (frmPos1.vb txtPrice_Leave parity).
+        const origItemPrice = targetItem.price;
+        if (
+          origItemPrice > 0 &&
+          maxPriceChangeAllowed > 0 &&
+          maxPriceChangeAllowed < 100
+        ) {
+          const minAllowedPrice =
+            origItemPrice * (1 - maxPriceChangeAllowed / 100);
+          if (enteredPrice < minAllowedPrice) {
+            showAlert(
+              "Price Change Limit Exceeded",
+              `More Price Change cannot be allowed !!! ... Max Discount : ${maxPriceChangeAllowed.toFixed(2)}% (Min Price: $${minAllowedPrice.toFixed(2)})`,
+              "warning",
+            );
+            isCommittingPriceRef.current = false;
+            fastPriceInputRef.current?.focus();
+            return;
+          }
+        }
         const activeTerm = (terminalCode || "").trim();
         const currentSeq = ++cartMutationSeqRef.current;
         // Immediate optimistic UI update (frmPos1.vb subCalcAmount/subAddtoGrid parity)
