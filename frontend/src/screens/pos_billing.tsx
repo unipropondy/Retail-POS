@@ -34,6 +34,7 @@ import {
   Image,
   Linking,
   Alert,
+  useWindowDimensions,
 } from "react-native";
 // JAVITH 04-12-2026,SuMu: Added AsyncStorage import to read DualDisplay & terminal pole display
 // configuration saved in @pos_active_session on login.
@@ -221,6 +222,21 @@ export default function PosBillingScreen({
   locationCode,
   isSalesMan,
 }: PosBillingProps) {
+  // JAVITH 11-12-2026,SuMu: True responsive layout with sensible minimum dimensions for all Windows resolutions & DPI scaling (100%-200%)
+  const { width: viewportWidth, height: viewportHeight } = useWindowDimensions();
+  const topBarHeight = Math.max(38, Math.min(44, Math.round(viewportHeight * 0.048)));
+  const categoryRailWidth = Math.max(88, Math.min(116, Math.round(viewportWidth * 0.075)));
+  const tileColumns = viewportWidth < 760 ? 2 : viewportWidth < 1024 ? 3 : 4;
+  const tileWidthPct = tileColumns === 2 ? "48.5%" : tileColumns === 3 ? "31.8%" : "23.5%";
+  const tileHeight = Math.max(68, Math.min(84, Math.round((viewportHeight - topBarHeight - 90) / 7.5)));
+  const tileImageHeight = Math.max(22, Math.min(34, Math.round(tileHeight * 0.36)));
+  const tileFontSize = tileHeight < 72 ? 9 : 9.5;
+  const tileLineHeight = tileHeight < 72 ? 11 : 12;
+  const leftPanelFlex = viewportWidth < 1024 ? 1.45 : viewportWidth < 1200 ? 1.55 : 1.7;
+  const rightPanelFlex = viewportWidth < 1024 ? 1.15 : viewportWidth < 1200 ? 1.15 : 1.1;
+  const lowerBlockHeight = Math.max(164, Math.min(200, Math.round(viewportHeight * 0.25)));
+  const controlBtnHeight = Math.max(38, Math.min(46, Math.floor((lowerBlockHeight - 12) / 4)));
+
   // ---------------------------------------------------------------------------
   // LIVE DATABASE STATE
   // ---------------------------------------------------------------------------
@@ -5129,6 +5145,7 @@ export default function PosBillingScreen({
           {
             backgroundColor: currentTheme.surface,
             borderColor: currentTheme.borderColor,
+            height: topBarHeight,
           },
         ]}
       >
@@ -5633,7 +5650,7 @@ export default function PosBillingScreen({
       ========================================================================= */}
       <View style={styles.workspace}>
         {/* ---------------- LEFT PANEL: Cart Ledger + Bottom Controls ---------------- */}
-        <View style={styles.leftPanel}>
+        <View style={[styles.leftPanel, { flex: leftPanelFlex, minWidth: 0 }]}>
           {/* Member Details Panel (VB.NET pnlMember in frmPos1.vb) */}
           {showMemberDetailsPanel && (
             <View
@@ -6144,7 +6161,7 @@ export default function PosBillingScreen({
           </View>
 
           {/* LOWER POS CONTROL BLOCK: 12 Actions + Net Total to Pay + Numpad */}
-          <View style={styles.lowerControlBlock}>
+          <View style={[styles.lowerControlBlock, { height: lowerBlockHeight }]}>
             {/* 1. POS Action & Payment Function Buttons (4x3 Modern Grid) */}
             <View style={styles.actionGrid}>
               {/* Row 1 */}
@@ -6654,10 +6671,10 @@ export default function PosBillingScreen({
           </View>
         </View>
 
-        {/* ---------------- RIGHT PANEL: Vertical Category Rail + 3x3 Touch Grid ---------------- */}
-        <View style={styles.rightPanel}>
+        {/* ---------------- RIGHT PANEL: Vertical Category Rail + 4-Column Touch Grid ---------------- */}
+        <View style={[styles.rightPanel, { flex: rightPanelFlex, minWidth: 0 }]}>
           {/* Vertical Category Rail (No scrolling, touch Up/Down buttons) */}
-          <View style={styles.categoryRailContainer}>
+          <View style={[styles.categoryRailContainer, { width: categoryRailWidth }]}>
             {/* Up / Previous Button for Item Groups */}
             <TouchableOpacity
               style={[
@@ -6869,11 +6886,12 @@ export default function PosBillingScreen({
                           {
                             backgroundColor: iCol.bg,
                             borderColor: iCol.border,
-                            width: "23.5%",
-                            flexBasis: "23.5%",
+                            width: tileWidthPct,
+                            flexBasis: tileWidthPct,
                             minWidth: 0,
-                            height: 76,
-                            justifyContent: "center",
+                            minHeight: tileHeight,
+                            paddingVertical: tileHeight < 68 ? 2 : 4,
+                            justifyContent: "space-between",
                           },
                         ]}
                         onPress={() => handleAddItem(prod)}
@@ -6881,7 +6899,12 @@ export default function PosBillingScreen({
                       >
                         {/* JAVITH 10-12-2026,SuMu: 4-column simple rectangular cards showing only product name & price (no images/icons). */}
                         {isEnabled("EnableImageforTouchPad") && (
-                          <View style={styles.touchTilePlaceholder}>
+                          <View
+                            style={[
+                              styles.touchTilePlaceholder,
+                              { height: tileImageHeight },
+                            ]}
+                          >
                             {!imageErrorCodes.current.has(
                               prod.InventoryCode,
                             ) ? (
@@ -6913,7 +6936,18 @@ export default function PosBillingScreen({
                         )}
 
                         {/* Product Name (2 Lines for Full Readability) */}
-                        <Text style={styles.touchTileTitle} numberOfLines={2}>
+                        <Text
+                          style={[
+                            styles.touchTileTitle,
+                            {
+                              fontSize: tileFontSize,
+                              lineHeight: tileLineHeight,
+                              minHeight: tileLineHeight * 2,
+                              marginTop: 1,
+                            },
+                          ]}
+                          numberOfLines={2}
+                        >
                           {prod.Description}
                         </Text>
 
@@ -9032,9 +9066,9 @@ const styles = StyleSheet.create({
     borderRadius: 7,
     borderWidth: 1,
     borderColor: "#e2e8f0",
-    paddingHorizontal: 8,
+    paddingHorizontal: 4,
     marginBottom: 3,
-    gap: 6,
+    gap: 3,
   },
 
   // Top Banner for Live Expired License
@@ -9675,11 +9709,13 @@ const styles = StyleSheet.create({
     flex: 1.3,
     flexDirection: "row",
     flexWrap: "wrap",
-    gap: 4,
+    gap: 3,
+    alignContent: "space-between",
   },
   posBtn: {
-    width: "31.8%",
-    height: 44,
+    width: "31%",
+    minHeight: 38,
+    height: "23.5%",
     borderRadius: 8,
     justifyContent: "center",
     alignItems: "center",
@@ -9894,7 +9930,8 @@ const styles = StyleSheet.create({
   },
   numKey: {
     width: "23%",
-    height: 42,
+    minHeight: 38,
+    height: "23.5%",
     backgroundColor: "#ffffff",
     borderRadius: 6,
     borderWidth: 1,
