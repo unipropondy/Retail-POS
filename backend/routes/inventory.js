@@ -736,9 +736,15 @@ router.post('/direct-sku', async (req, res) => {
 
     const qtyNum = scaleRes.isScale ? scaleCalc.qty : uomNorm.qty;
     const effectiveItemType = scaleCalc.itemType;
-    const retailPrice = overridePrice !== undefined && overridePrice !== null && Number(overridePrice) > 0
+    const hasOverridePrice = overridePrice !== undefined && overridePrice !== null && Number(overridePrice) > 0;
+    const retailPrice = hasOverridePrice
       ? Number(overridePrice)
       : (scaleRes.isScale ? scaleCalc.unitPrice : baseUnitPrice);
+    // JAVITH 11-12-2026,SuMu: When Price Change (overridePrice) lowers price below baseUnitPrice, record (baseUnitPrice - retailPrice) * qty as Discount without double-subtracting from Amount.
+    const isPriceChangeDiscount = hasOverridePrice && baseUnitPrice > retailPrice;
+    const effectiveDiscNum = isPriceChangeDiscount
+      ? parseFloat(((baseUnitPrice - retailPrice) * qtyNum).toFixed(2))
+      : discNum;
     const allowZero = Boolean(item.AllowZeroPrice);
 
     // Fetch QOH stock on hand
@@ -838,9 +844,16 @@ router.post('/direct-sku', async (req, res) => {
         delZeroReq.input('tempId', sql.Int, existingRow.TempID);
         await delZeroReq.query('DELETE FROM tblTempSales WHERE TempID = @tempId');
       } else {
-        const effectivePrice = Number(existingRow.Charge) > 0 ? Number(existingRow.Charge) : (Number(existingRow.Price) || retailPrice);
-        const totalDisc = Number(existingRow.Discount) + discNum;
-        const lineTotal = parseFloat((newQty * effectivePrice - totalDisc).toFixed(2));
+        // JAVITH 11-12-2026,SuMu: When Price Change (overridePrice) is active on existing row, update Price/Discount/Amount without double-discounting.
+        const effectivePrice = isPriceChangeDiscount
+          ? retailPrice
+          : (Number(existingRow.Charge) > 0 ? Number(existingRow.Charge) : (Number(existingRow.Price) || retailPrice));
+        const totalDisc = isPriceChangeDiscount
+          ? parseFloat(((baseUnitPrice - retailPrice) * newQty).toFixed(2))
+          : Number(existingRow.Discount) + discNum;
+        const lineTotal = isPriceChangeDiscount
+          ? parseFloat((newQty * retailPrice).toFixed(2))
+          : parseFloat((newQty * effectivePrice - totalDisc).toFixed(2));
         const gstAmount = parseFloat(
           calculateLineGst({
             netAmount: lineTotal,
@@ -886,7 +899,9 @@ router.post('/direct-sku', async (req, res) => {
       const grossLine = (effectiveItemType === '1' && scaleCalc.fixedAmount !== null)
         ? scaleCalc.fixedAmount
         : (qtyNum * retailPrice);
-      const lineTotal = parseFloat((grossLine - discNum).toFixed(2));
+      const lineTotal = isPriceChangeDiscount
+        ? parseFloat(grossLine.toFixed(2))
+        : parseFloat((grossLine - effectiveDiscNum).toFixed(2));
       const gstAmount = parseFloat(
         calculateLineGst({
           netAmount: lineTotal,
@@ -910,8 +925,8 @@ router.post('/direct-sku', async (req, res) => {
       insertReq.input('avgCost', sql.Decimal(18, 2), Number(item.AverageCost || 0));
       insertReq.input('price', sql.Decimal(18, 2), parseFloat(retailPrice.toFixed(2)));
       insertReq.input('charge', sql.Decimal(18, 4), chargeCol);
-      insertReq.input('disc', sql.Decimal(18, 2), discNum);
-      insertReq.input('netDisc', sql.Decimal(18, 2), discNum);
+      insertReq.input('disc', sql.Decimal(18, 2), effectiveDiscNum);
+      insertReq.input('netDisc', sql.Decimal(18, 2), effectiveDiscNum);
       insertReq.input('gstPrec', sql.Decimal(18, 2), gstPerc);
       insertReq.input('gst', sql.Decimal(18, 2), gstAmount);
       insertReq.input('amount', sql.Decimal(18, 2), lineTotal);

@@ -262,8 +262,15 @@ router.post('/temp-sales/add', async (req, res) => {
         actionType = 'deleted';
       } else {
         const effectivePrice = Number(existingRow.Charge) > 0 ? Number(existingRow.Charge) : (Number(existingRow.Price) || unitPrice);
-        const totalDisc = Number(existingRow.Discount) + discNum;
-        finalLineTotal = parseFloat((finalRowQty * effectivePrice - totalDisc).toFixed(2));
+        const origNormalPrice = Number(existingRow.NormalPrice || 0);
+        // JAVITH 11-12-2026,SuMu: When Price Change is active (NormalPrice > effectivePrice), keep Discount = (NormalPrice - effectivePrice) * Qty and Amount = effectivePrice * Qty (no double discount).
+        const isPriceChangedRow = origNormalPrice > 0 && effectivePrice < origNormalPrice;
+        const totalDisc = isPriceChangedRow
+          ? parseFloat(((origNormalPrice - effectivePrice) * finalRowQty).toFixed(2))
+          : Number(existingRow.Discount) + discNum;
+        finalLineTotal = isPriceChangedRow
+          ? parseFloat((finalRowQty * effectivePrice).toFixed(2))
+          : parseFloat((finalRowQty * effectivePrice - totalDisc).toFixed(2));
         const gstAmount = parseFloat(
           calculateLineGst({
             netAmount: finalLineTotal,
@@ -691,16 +698,31 @@ router.post('/temp-sales/update-price', async (req, res) => {
       targetTempId = findRes.recordset[0].TempID;
     }
 
-    // Update item price, charge, & amount in tblTempSales
+    // JAVITH 11-12-2026,SuMu: Preserve original price in NormalPrice, calculate Discount = (OriginalPrice - newPrice) * Qty, and Amount = newPrice * Qty (prevent double discount).
+    const curRowRes = await pool.request()
+      .input('tempId', sql.Int, targetTempId)
+      .query(`SELECT TOP 1 Qty, Price, NormalPrice FROM tblTempSales WHERE TempID = @tempId`);
+    const curRow = curRowRes.recordset[0] || {};
+    const qtyNum = Number(curRow.Qty || 1);
+    const origPrice = Number(curRow.NormalPrice || 0) > 0 ? Number(curRow.NormalPrice) : Number(curRow.Price || 0);
+    const priceDiffDisc = Math.max(0, parseFloat(((origPrice - priceNum) * qtyNum).toFixed(2)));
+    const finalAmount = parseFloat((priceNum * qtyNum).toFixed(2));
+
+    // Update item price, charge, normalPrice, discount, & amount in tblTempSales
     const upReq = pool.request();
     upReq.input('tempId', sql.Int, targetTempId);
     upReq.input('price', sql.Decimal(18, 2), priceNum);
     upReq.input('charge', sql.Decimal(18, 4), priceNum);
+    upReq.input('normalPrice', sql.Decimal(18, 2), origPrice);
+    upReq.input('discount', sql.Decimal(18, 2), priceDiffDisc);
+    upReq.input('amount', sql.Decimal(18, 2), finalAmount);
     await upReq.query(`
       UPDATE tblTempSales
       SET Price = @price,
           Charge = @charge,
-          Amount = (Qty * @price) - Discount
+          NormalPrice = @normalPrice,
+          Discount = @discount,
+          Amount = @amount
       WHERE TempID = @tempId
     `);
 

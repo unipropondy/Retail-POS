@@ -4641,18 +4641,25 @@ export default function PosBillingScreen({
       }
     }
 
+    // JAVITH 11-12-2026,SuMu: Preserve original price, calculate Discount = (Original Price - Changed Price) * Qty, and Final Amount = Changed Price * Qty.
     // 1. Immediate optimistic UI update so change is reflected instantaneously without delay
     const currentSeq = ++cartMutationSeqRef.current;
     setCart((prev) =>
-      prev.map((c, i) =>
-        i === targetIdx || c.id === targetItem.id
-          ? {
-            ...c,
-            price: newPrice,
-            amount: parseFloat((c.qty * newPrice - c.disc).toFixed(2)),
-          }
-          : c,
-      ),
+      prev.map((c, i) => {
+        if (i !== targetIdx && c.id !== targetItem.id) return c;
+        const origPrice = c.normalPrice || c.price;
+        const priceDiffDisc = Math.max(
+          0,
+          parseFloat(((origPrice - newPrice) * c.qty).toFixed(2)),
+        );
+        return {
+          ...c,
+          normalPrice: origPrice,
+          price: newPrice,
+          disc: priceDiffDisc,
+          amount: parseFloat((c.qty * newPrice).toFixed(2)),
+        };
+      }),
     );
     setActiveItem({
       name: targetItem.description,
@@ -9656,15 +9663,17 @@ const styles = StyleSheet.create({
   },
   summaryChip: {
     flex: 1,
+    minWidth: 0,
     flexDirection: "row",
     height: 28,
     backgroundColor: "#ffffff",
     borderWidth: 1,
     borderColor: "#cbd5e1",
     borderRadius: 5,
-    paddingHorizontal: 8,
+    paddingHorizontal: 3,
     alignItems: "center",
     justifyContent: "center",
+    overflow: "hidden",
     shadowColor: "#000",
     shadowOffset: { width: 0, height: 1 },
     shadowOpacity: 0.04,
@@ -9672,13 +9681,13 @@ const styles = StyleSheet.create({
     elevation: 1,
   },
   summaryChipLabel: {
-    fontSize: 11.5,
+    fontSize: 10.5,
     fontWeight: "800",
     color: "#475569",
     fontFamily: FONT_FAMILY,
   },
   summaryChipVal: {
-    fontSize: 13,
+    fontSize: 11.5,
     fontWeight: "900",
     color: "#0f172a",
     fontFamily: FONT_MONO,
