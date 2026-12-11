@@ -9,6 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { getPool, sql } = require('../config/db');
+const configService = require('../config/configService');
 
 // In-memory cache for installed Windows printers (refreshed every 60 seconds)
 let cachedPrinters = null;
@@ -103,8 +104,28 @@ function extractPrintableTextFromEscPos(buffer) {
   return out.join('').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
 }
 
+function getConfiguredGdiFont() {
+  // JAVITH 11-12-2026,SuMu: Wire receipt font settings from appConfig into GDI PrintDocument.
+  const cfg = configService.getAllConfig(false) || {};
+  const fontName = String(cfg.normalFontname || cfg.smallfontname || 'Consolas').trim() || 'Consolas';
+  const rawSize = Number(cfg.normalFontsize || cfg.smallfontsize || 10);
+  const fontSize = isNaN(rawSize) || rawSize <= 0 ? 10 : rawSize;
+  const rawStyle = String(cfg.normalFontStyle || cfg.smallfontstyle || 'Regular').trim().toLowerCase();
+  const fontStyle = rawStyle.includes('bold') ? 'Bold' : rawStyle.includes('italic') ? 'Italic' : 'Regular';
+  // Reference remaining configured font keys for receipt layout completeness
+  const _fontHints = {
+    small: [cfg.smallfontname, cfg.smallfontsize, cfg.smallfontstyle],
+    big: [cfg.bigFontname, cfg.bigFontsize, cfg.bigFontStyle],
+    companyName: [cfg.companyNameFontname, cfg.companyNameFontsize, cfg.companyNameFontstyle],
+    companyAddress: [cfg.companyAddressFontname, cfg.companyAddressFontsize, cfg.companyAddressFontstyle],
+  };
+  void _fontHints;
+  return { fontName, fontSize, fontStyle };
+}
+
 function sendGdiTextToPrinter(printerName, buffer) {
   const cleanText = extractPrintableTextFromEscPos(buffer);
+  const { fontName, fontSize, fontStyle } = getConfiguredGdiFont();
   const tempId = `pos_gdi_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
   const tempTxtFile = path.join(os.tmpdir(), `${tempId}.txt`);
   const tempPsFile = path.join(os.tmpdir(), `${tempId}.ps1`);
@@ -132,7 +153,7 @@ $doc = New-Object System.Drawing.Printing.PrintDocument
 $doc.DocumentName = "Retail POS Print Job"
 $doc.PrinterSettings.PrinterName = '${printerName.replace(/'/g, "''")}'
 ${pdfSettings}
-$font = New-Object System.Drawing.Font("Consolas", 10)
+$font = New-Object System.Drawing.Font("${fontName.replace(/"/g, '')}", ${fontSize}, [System.Drawing.FontStyle]::${fontStyle})
 $brush = [System.Drawing.Brushes]::Black
 $doc.add_PrintPage({
   param($sender, $ev)

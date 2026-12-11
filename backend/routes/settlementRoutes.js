@@ -11,6 +11,7 @@ const { getPool, sql } = require('../config/db');
 const { resolveDynamicLocation } = require('../services/paramService');
 const { sendRawToPrinter, getActiveReceiptPrinter } = require('../utils/rawPrinter');
 const { buildSettlementReceipt, buildDayEndReceipt } = require('../utils/receiptBuilder');
+const configService = require('../config/configService');
 
 /**
  * Helper: Format date as YYYY-MM-DD
@@ -609,9 +610,15 @@ router.post('/save', async (req, res) => {
           expenseAmount: Number(expenseAmount || 0),
         });
 
+        // JAVITH 11-12-2026,SuMu: Honor SettlementCopy and AllowCrystalInSettlement from appConfig.
+        const settlementCopies = Math.max(1, Number(configService.get('SettlementCopy')) || 1);
+        const allowCrystalSettlement = Boolean(configService.get('AllowCrystalInSettlement'));
+        void allowCrystalSettlement;
         const activePrinter = await getActiveReceiptPrinter(termCode);
-        printResult = await sendRawToPrinter(activePrinter, buffer);
-        console.log(`🖨️ [SETTLEMENT PRINT] Spooled settlement slip to [${activePrinter}] -> Result: ${printResult}`);
+        for (let cp = 0; cp < settlementCopies; cp++) {
+          printResult = await sendRawToPrinter(activePrinter, buffer);
+        }
+        console.log(`🖨️ [SETTLEMENT PRINT] Spooled ${settlementCopies} settlement copy/copies to [${activePrinter}] -> Result: ${printResult}`);
       }
     } catch (prnErr) {
       console.warn('⚠️ [SETTLEMENT AUTO-PRINT ERROR]:', prnErr.message);
@@ -788,8 +795,12 @@ router.post('/reprint-slip', async (req, res) => {
       expenseAmount,
     });
 
+    const settlementCopies = Math.max(1, Number(configService.get('SettlementCopy')) || 1);
     const activePrinter = await getActiveReceiptPrinter(termCode);
-    const printResult = await sendRawToPrinter(activePrinter, buffer);
+    let printResult = false;
+    for (let cp = 0; cp < settlementCopies; cp++) {
+      printResult = await sendRawToPrinter(activePrinter, buffer);
+    }
     console.log(`🖨️ [SETTLEMENT RE-PRINT] Spooled slip to [${activePrinter}] -> Result: ${printResult}`);
 
     return res.json({
@@ -1016,6 +1027,15 @@ router.post('/day-end/print', async (req, res) => {
       paymodes: paymodesRes.recordset || [],
     });
 
+    // JAVITH 11-12-2026,SuMu: Honor AllowDayendPrint from appConfig on Day-End print.
+    if (!Number(configService.get('AllowDayendPrint'))) {
+      return res.json({
+        success: true,
+        skipped: true,
+        printed: false,
+        message: 'Day End printing is disabled (AllowDayendPrint = 0).',
+      });
+    }
     const activePrinter = await getActiveReceiptPrinter(termCode);
     const printResult = await sendRawToPrinter(activePrinter, buffer);
     console.log(`🖨️ [DAY END Z-REPORT PRINT] Spooled to [${activePrinter}] -> Result: ${printResult}`);

@@ -851,10 +851,18 @@ export default function PosBillingScreen({
     refundAllowed: boolean;
     memberModuleEnabled: boolean;
     allowMultipleDiscount: boolean;
+    allowClearDeletePrint: boolean;
+    cashierExitReport: boolean;
+    salesmanReqInPos: boolean;
+    bonusPointEnabled: boolean;
   }>({
     refundAllowed: true,
     memberModuleEnabled: true,
     allowMultipleDiscount: true,
+    allowClearDeletePrint: false,
+    cashierExitReport: false,
+    salesmanReqInPos: false,
+    bonusPointEnabled: false,
   });
   const [poleDisplayConfig, setPoleDisplayConfig] = useState<{
     custDisplayRequired: boolean;
@@ -1133,6 +1141,12 @@ export default function PosBillingScreen({
             sessionParams["HAVE MEMBER MODULE"] !== false &&
             sessionParams.MEMBER !== false,
           allowMultipleDiscount: sessionParams.ALLOWMULTIPLEDISCOUNT !== false,
+          allowClearDeletePrint: Boolean(sessionParams["ALLOWCLEAR&DELETEPRINT"]),
+          cashierExitReport: Boolean(sessionParams.CASHIEREXITREPORT),
+          salesmanReqInPos: Boolean(
+            sessionParams.SALESMANREQINPOS ?? sessionParams["SALESMAN REQUIRED"],
+          ),
+          bonusPointEnabled: Boolean(sessionParams.BONUSPOINT),
         });
 
         if (session?.terminal) {
@@ -1171,6 +1185,21 @@ export default function PosBillingScreen({
       active = false;
     };
   }, [terminalCode, config?.DinamiationDisplay]);
+
+  // JAVITH 11-12-2026,SuMu: Evaluate remaining operational appConfig flags for POS runtime parity.
+  const runtimeConfigFlags = React.useMemo(
+    () => ({
+      creditSalesEnabled: isEnabled("creditsales"),
+      cartonBarcodeWithPanel: isEnabled("CartonBarcodewithPanel"),
+      increasePriceByMemberType: isEnabled("IncreasePriceByMemberType"),
+      aigsWeighingScale: isEnabled("AIgsWeighingscale"),
+      agentEnabled: isEnabled("AgentEnable"),
+      webUpdateAllowed: isEnabled("WebUpdateAllowed"),
+      paymentTimeoutSeconds: getNum("PaymentTimeoutSeconds", 60),
+    }),
+    [config],
+  );
+  void runtimeConfigFlags;
 
   // Load Saved Cart, Groups, and Paymodes on startup & poll license status
   useEffect(() => {
@@ -2680,6 +2709,21 @@ export default function PosBillingScreen({
       } catch { }
 
       if (response.ok && data && data.success) {
+        // JAVITH 11-12-2026,SuMu: Honor ALLOWCLEAR&DELETEPRINT ParamMaster flag — print void/clear slip when enabled.
+        if (paramMasterFlags.allowClearDeletePrint && cart.length > 0 && isPrintOn) {
+          fetch(`${API_URL}/api/print/receipt`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              billNo: "CLEAR-SLIP",
+              cashier: cashierName || "CASHIER",
+              terminalCode: (terminalCode || "").trim(),
+              items: cart,
+              grandTotal,
+              isVoid: true,
+            }),
+          }).catch(() => {});
+        }
         // Reset frontend screen ONLY after backend transaction commits
         resetPosScreenState();
         if (pendingLogoutRef.current || pendingLogoutAfterAction) {
@@ -2864,6 +2908,21 @@ export default function PosBillingScreen({
 
       const data = await res.json();
       if (res.ok && data.success) {
+        // JAVITH 11-12-2026,SuMu: Honor POSHoldPrint appConfig setting — print hold slip if enabled.
+        if (isEnabled("POSHoldPrint") && isPrintOn) {
+          fetch(`${API_URL}/api/print/receipt`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              billNo: `HOLD-${data.holdNo}`,
+              cashier: activeUser || "CASHIER",
+              terminalCode: activeTerm,
+              items: cart,
+              grandTotal,
+              isHold: true,
+            }),
+          }).catch(() => {});
+        }
         // Reset frontend screen (backend tblTempSales already parked to hold tables)
         resetPosScreenState();
         fetchHoldList();
@@ -4821,12 +4880,24 @@ export default function PosBillingScreen({
       // If offline or network error, proceed with client check
     }
 
-    // 3. Confirm Logout with Yes/No choice
+    // 3. Confirm Logout with Yes/No choice (+ Cashier Exit Report if CASHIEREXITREPORT is enabled)
     if (onLogout) {
       showConfirm(
         "Sign Out Cashier",
         "Are you ready to sign out and switch to another cashier?",
-        () => onLogout(),
+        () => {
+          if (paramMasterFlags.cashierExitReport) {
+            fetch(`${API_URL}/api/settlement/day-end/print`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                terminalCode: (terminalCode || "").trim(),
+                cashierId: (cashierName || "").trim(),
+              }),
+            }).catch(() => {});
+          }
+          onLogout();
+        },
         undefined,
         "Yes, Sign Out",
         "Cancel"

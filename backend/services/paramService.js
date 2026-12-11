@@ -173,6 +173,17 @@ async function loadCompanyBillingConfig(pool) {
       tenCents: false,
       roundOffAbsorb: false,
       roundDown: false,
+      allowClearDeletePrint: false,
+      cashierExitReport: false,
+      salesmanReqInPos: false,
+      allowMultipleDiscount: true,
+      refundMode: true,
+      haveMemberModule: true,
+      bonusPointEnabled: false,
+      runningNoYear: false,
+      allowPaymodeCom: false,
+      batchStock: false,
+      serialNoRequired: false,
     };
   }
 
@@ -232,6 +243,18 @@ async function loadCompanyBillingConfig(pool) {
       tenCents: getFlag(['TENCENTROUNDOFF'], false),
       roundOffAbsorb: getFlag(['ROUNDOFFABSORB'], false),
       roundDown: getFlag(['ROUNDDOWN'], false),
+      // JAVITH 11-12-2026,SuMu: Wired remaining tblMaParamMaster operational flags into shared billing config.
+      allowClearDeletePrint: getFlag(['ALLOWCLEAR&DELETEPRINT'], false),
+      cashierExitReport: getFlag(['CASHIEREXITREPORT'], false),
+      salesmanReqInPos: getFlag(['SALESMANREQINPOS', 'SALESMAN REQUIRED'], false),
+      allowMultipleDiscount: getFlag(['ALLOWMULTIPLEDISCOUNT'], true),
+      refundMode: getFlag(['REFUNDMODE'], true),
+      haveMemberModule: getFlag(['HAVE MEMBER MODULE', 'MEMBER'], true),
+      bonusPointEnabled: getFlag(['BONUSPOINT'], false),
+      runningNoYear: getFlag(['RUNNINGNOYEAR'], false),
+      allowPaymodeCom: getFlag(['ALLOW PAYMODE COM'], false),
+      batchStock: getFlag(['BATCH STOCK'], false),
+      serialNoRequired: getFlag(['SERIAL NO REQUIRED'], false),
     };
   } catch (err) {
     console.warn('⚠️ [COMPANY BILLING CONFIG] Failed to load config:', err.message);
@@ -255,6 +278,17 @@ async function loadCompanyBillingConfig(pool) {
       tenCents: false,
       roundOffAbsorb: false,
       roundDown: false,
+      allowClearDeletePrint: false,
+      cashierExitReport: false,
+      salesmanReqInPos: false,
+      allowMultipleDiscount: true,
+      refundMode: true,
+      haveMemberModule: true,
+      bonusPointEnabled: false,
+      runningNoYear: false,
+      allowPaymodeCom: false,
+      batchStock: false,
+      serialNoRequired: false,
     };
   }
 }

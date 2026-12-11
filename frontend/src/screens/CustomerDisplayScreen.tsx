@@ -198,7 +198,7 @@ export default function CustomerDisplayScreen({
           toValue: 1,
           duration: 550,
           easing: Easing.out(Easing.cubic),
-          useNativeDriver: true,
+          useNativeDriver: Platform.OS !== "web",
         }).start();
         return next;
       });
@@ -220,7 +220,13 @@ export default function CustomerDisplayScreen({
       if (event?.data && typeof event.data === "object") {
         lastBroadcastAtRef.current = Date.now();
         setIsConnected(true);
-        setDisplay(event.data as CustomerDisplayState);
+        setDisplay({
+          ...EMPTY_DISPLAY,
+          ...(event.data as CustomerDisplayState),
+          items: Array.isArray((event.data as any)?.items) ? (event.data as any).items : [],
+          summary: { ...EMPTY_DISPLAY.summary, ...((event.data as any)?.summary || {}) },
+          payment: { ...EMPTY_DISPLAY.payment, ...((event.data as any)?.payment || {}) },
+        });
       }
     };
 
@@ -246,7 +252,13 @@ export default function CustomerDisplayScreen({
           setIsConnected(true);
           setDisplay((prev) => {
             if (prev.updatedAt === data.display.updatedAt) return prev;
-            return data.display;
+            return {
+              ...EMPTY_DISPLAY,
+              ...data.display,
+              items: Array.isArray(data.display.items) ? data.display.items : [],
+              summary: { ...EMPTY_DISPLAY.summary, ...(data.display.summary || {}) },
+              payment: { ...EMPTY_DISPLAY.payment, ...(data.display.payment || {}) },
+            };
           });
         }
       } catch {

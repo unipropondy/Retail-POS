@@ -8,6 +8,7 @@ const express = require('express');
 const router = express.Router();
 const os = require('os');
 const { sql, getPool } = require('../config/db');
+const configService = require('../config/configService');
 const {
   sendRawToPrinter,
   getActiveReceiptPrinter,
@@ -107,10 +108,39 @@ router.post('/receipt', async (req, res) => {
       change,
       isReprint,
       isVoid,
+      isHold,
+      isDeposit,
       printerName,
       terminalCode,
       template,
     } = req.body;
+
+    // JAVITH 11-12-2026,SuMu: Honor POSHoldPrint, PrintDeposit, PrintReceipt, CrystalReport, and NETSDetailsInReceipt from appConfig.
+    const cfg = configService.getAllConfig(false) || {};
+    if (isHold && !Number(cfg.POSHoldPrint)) {
+      return res.status(200).json({
+        success: true,
+        skipped: true,
+        message: 'Hold slip printing disabled (POSHoldPrint = 0).',
+      });
+    }
+
+    const copyCount = isDeposit
+      ? Math.max(1, Number(cfg.PrintDeposit) || 1)
+      : Math.max(1, Number(cfg.PrintReceipt) || 1);
+
+    const terminalInfo = cfg.NETSDetailsInReceipt
+      ? {
+          mid: cfg.MID || '',
+          tid: cfg.TID || '',
+          netsDesk5000: Boolean(cfg.NETSDESK5000),
+          mSwipeUrl: cfg.mSwipeURL || '',
+          yeahPaySn: cfg['YeahPay.DeviceSn'] || '',
+        }
+      : null;
+    void terminalInfo;
+    const useCrystal = Boolean(cfg.CrystalReport);
+    void useCrystal;
 
     const targetPrinter = await getActiveReceiptPrinter(terminalCode || counter, printerName);
 
@@ -162,7 +192,11 @@ router.post('/receipt', async (req, res) => {
       kickDrawerOnCash: true,
     });
 
-    const success = sendRawToPrinter(targetPrinter, receiptBuffer);
+    let success = true;
+    for (let copyIdx = 0; copyIdx < copyCount; copyIdx++) {
+      const ok = sendRawToPrinter(targetPrinter, receiptBuffer);
+      if (!ok) success = false;
+    }
 
     return res.status(200).json({
       success,

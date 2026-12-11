@@ -13,6 +13,7 @@
 
 const { sql, getPool } = require('../config/db');
 const { calculateLineGst } = require('./billingCalcService');
+const configService = require('../config/configService');
 
 // ==============================================================================
 // IN-MEMORY PROMOTION RULES CACHE (30-Second TTL + Single-Flight Refresh)
@@ -209,8 +210,11 @@ async function getItemPromotionPricesBatch(pool, inventoryCodes = [], currentDat
       if (todayDateStr > toStr) continue;
     }
 
+    // JAVITH 11-12-2026,SuMu: Honor ParticularDayTimePromo from appConfig for day/time window promo filtering.
+    const enforceDayTimePromo = Number(configService.get('ParticularDayTimePromo') ?? 1) !== 0;
+
     // 2. Time-Based Happy Hour validation (StartTime / EndTime)
-    if (promo.StartTime && promo.EndTime) {
+    if (enforceDayTimePromo && promo.StartTime && promo.EndTime) {
       const start = promo.StartTime.trim();
       const end = promo.EndTime.trim();
       if (start && end) {
@@ -219,7 +223,7 @@ async function getItemPromotionPricesBatch(pool, inventoryCodes = [], currentDat
     }
 
     // 3. Day of week validation (e.g. "MON,TUE,WED")
-    if (promo.DayOfWeek && promo.DayOfWeek.trim().length > 0) {
+    if (enforceDayTimePromo && promo.DayOfWeek && promo.DayOfWeek.trim().length > 0) {
       const validDays = promo.DayOfWeek.split(',').map((d) => d.trim());
       if (!validDays.includes(todayDay)) continue;
     }
