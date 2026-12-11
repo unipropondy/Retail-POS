@@ -829,7 +829,7 @@ router.post('/direct-sku', async (req, res) => {
         WHERE UPPER(RTRIM(LTRIM(TerminalCode))) = UPPER(@term)
           AND UPPER(RTRIM(LTRIM(InventoryCode))) = UPPER(@code)
           AND UPPER(RTRIM(LTRIM(ISNULL(Description, '')))) = UPPER(@desc)
-          AND ABS(ISNULL(Price, 0) - @price) < 0.01
+          AND ABS(CASE WHEN ISNULL(Charge, 0) > 0 THEN Charge ELSE ISNULL(Price, 0) END - @price) < 0.01
           AND RTRIM(LTRIM(ISNULL(ItemType, 'NORMAL'))) NOT IN ('1', 'BCRS')
           AND ((@isNegative = 1 AND Qty < 0) OR (@isNegative = 0 AND Qty > 0))
         ORDER BY TempID DESC
@@ -923,7 +923,8 @@ router.post('/direct-sku', async (req, res) => {
       insertReq.input('brand', sql.VarChar(50), String(item.BrandCode || '').trim());
       insertReq.input('cat', sql.VarChar(50), String(item.CategoryCode || '').trim());
       insertReq.input('avgCost', sql.Decimal(18, 2), Number(item.AverageCost || 0));
-      insertReq.input('price', sql.Decimal(18, 2), parseFloat(retailPrice.toFixed(2)));
+      // JAVITH 11-12-2026,SuMu: Exact frmPos1.vb subAddtoGrid parity: when Price Change lowers retailPrice < baseUnitPrice, keep Price = baseUnitPrice, Charge = retailPrice, Discount = (baseUnitPrice - retailPrice) * qty, Amount = retailPrice * qty.
+      insertReq.input('price', sql.Decimal(18, 2), parseFloat((isPriceChangeDiscount ? baseUnitPrice : retailPrice).toFixed(2)));
       insertReq.input('charge', sql.Decimal(18, 4), chargeCol);
       insertReq.input('disc', sql.Decimal(18, 2), effectiveDiscNum);
       insertReq.input('netDisc', sql.Decimal(18, 2), effectiveDiscNum);

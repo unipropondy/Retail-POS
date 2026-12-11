@@ -73,16 +73,24 @@ async function fetchRawTempSalesCart(pool, terminalCode, billingConfig = null) {
     );
     const price = Number(r.Price) || 0;
     const charge = Number(r.Charge) || 0;
-    const normalPrice = !isScale && charge > 0 ? charge : price;
+    const qtyNum = Number(r.Qty) || 0;
+    // JAVITH 11-12-2026,SuMu: Exact frmPos1.vb subCalcAmount/subAddtoGrid parity: when Price Change lowers Charge < Price, keep original Price, Charge = newPrice, and Discount = (Price - Charge) * Qty.
+    const isPriceChanged = !isScale && !isBcrs && charge > 0 && price > 0 && charge < price;
+    const normalPrice = isPriceChanged ? price : (!isScale && charge > 0 ? charge : price);
+    const manualDisc = isPriceChanged
+      ? parseFloat(((price - charge) * qtyNum).toFixed(2))
+      : 0;
 
     return {
       id: String(r.TempID),
       code: r.InventoryCode,
       description: r.Description,
-      qty: Number(r.Qty),
+      qty: qtyNum,
       price,
       normalPrice,
       charge,
+      isPriceChanged,
+      manualDisc,
       disc: Number(r.Discount),
       amount: Number(r.Amount),
       gst: Number(r.GST),

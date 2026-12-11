@@ -367,6 +367,7 @@ async function recalculateCartPromotions(pool, cartItems = [], locationCode = ''
       discPriceQty: 0,
       allocatedDPQty: 0,
       itemType,
+      isPriceChanged: Boolean(it.isPriceChanged),
       nonTaxItem,
       charge: Number(it.charge ?? it.Charge ?? 0),
       gstPrec: nonTaxItem ? 0 : Number(it.gstPrec !== undefined ? it.gstPrec : (it.TaxPerc !== undefined ? it.TaxPerc : 0)),
@@ -378,7 +379,7 @@ async function recalculateCartPromotions(pool, cartItems = [], locationCode = ''
   // frmPos1.vb L4269: If fncBreakPrice(code, qty) Then txtPrice.Text = dBreakPrice
   // ----------------------------------------------------------------------------
   for (const item of calculatedItems) {
-    if (item.itemType === '1' || item.itemType === 'BCRS' || item.qty <= 0) continue;
+    if (item.itemType === '1' || item.itemType === 'BCRS' || item.qty <= 0 || item.isPriceChanged) continue;
     const matchingBreaks = breakRows.filter(
       (b) => b.InventoryCode.toUpperCase() === item.code && item.qty >= Number(b.BreakQty)
     );
@@ -401,7 +402,7 @@ async function recalculateCartPromotions(pool, cartItems = [], locationCode = ''
   // Price sanity check: PromoPrice is only applied if it is lower than SellingPrice
   // ----------------------------------------------------------------------------
   for (const item of calculatedItems) {
-    if (item.itemType === '1' || item.itemType === 'BCRS' || item.qty <= 0) continue;
+    if (item.itemType === '1' || item.itemType === 'BCRS' || item.qty <= 0 || item.isPriceChanged) continue;
     const promo = itemPromoMap.get(item.code);
     if (promo && promo.promoPrice > 0) {
       if (promo.breakQty === 0 || item.qty >= promo.breakQty) {

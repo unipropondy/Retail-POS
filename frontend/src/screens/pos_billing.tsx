@@ -1966,19 +1966,22 @@ export default function PosBillingScreen({
       if (targetItem) {
         const activeTerm = (terminalCode || "").trim();
         const currentSeq = ++cartMutationSeqRef.current;
-        // Immediate optimistic UI update
+        // Immediate optimistic UI update (frmPos1.vb subCalcAmount/subAddtoGrid parity)
         setCart((prev) =>
-          prev.map((c, i) =>
-            i === targetIdx
-              ? {
-                ...c,
-                price: enteredPrice,
-                amount: parseFloat(
-                  (c.qty * enteredPrice - c.disc).toFixed(2),
-                ),
-              }
-              : c,
-          ),
+          prev.map((c, i) => {
+            if (i !== targetIdx) return c;
+            const origPrice = c.price;
+            const isLower = origPrice > 0 && enteredPrice < origPrice;
+            const priceDiffDisc = isLower
+              ? parseFloat(((origPrice - enteredPrice) * c.qty).toFixed(2))
+              : 0;
+            return {
+              ...c,
+              price: isLower ? origPrice : enteredPrice,
+              disc: priceDiffDisc,
+              amount: parseFloat((c.qty * enteredPrice).toFixed(2)),
+            };
+          }),
         );
         setActiveItem({
           name: targetItem.description,
@@ -4641,21 +4644,23 @@ export default function PosBillingScreen({
       }
     }
 
-    // JAVITH 11-12-2026,SuMu: Preserve original price, calculate Discount = (Original Price - Changed Price) * Qty, and Final Amount = Changed Price * Qty.
+    // JAVITH 11-12-2026,SuMu: Exact frmPos1.vb subCalcAmount/subAddtoGrid parity:
+    // If newPrice < origPrice, keep origPrice in Price, put (origPrice - newPrice) * Qty in Discount, and Amount = newPrice * Qty.
+    // If newPrice >= origPrice, update Price = newPrice, Discount = 0, Amount = newPrice * Qty.
     // 1. Immediate optimistic UI update so change is reflected instantaneously without delay
     const currentSeq = ++cartMutationSeqRef.current;
     setCart((prev) =>
       prev.map((c, i) => {
         if (i !== targetIdx && c.id !== targetItem.id) return c;
-        const origPrice = c.normalPrice || c.price;
-        const priceDiffDisc = Math.max(
-          0,
-          parseFloat(((origPrice - newPrice) * c.qty).toFixed(2)),
-        );
+        const origPrice = c.price;
+        const isLower = origPrice > 0 && newPrice < origPrice;
+        const priceDiffDisc = isLower
+          ? parseFloat(((origPrice - newPrice) * c.qty).toFixed(2))
+          : 0;
         return {
           ...c,
-          normalPrice: origPrice,
-          price: newPrice,
+          normalPrice: isLower ? origPrice : newPrice,
+          price: isLower ? origPrice : newPrice,
           disc: priceDiffDisc,
           amount: parseFloat((c.qty * newPrice).toFixed(2)),
         };

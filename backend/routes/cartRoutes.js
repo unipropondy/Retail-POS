@@ -261,12 +261,12 @@ router.post('/temp-sales/add', async (req, res) => {
         await delZero.query('DELETE FROM tblTempSales WHERE TempID = @tempId');
         actionType = 'deleted';
       } else {
-        const effectivePrice = Number(existingRow.Charge) > 0 ? Number(existingRow.Charge) : (Number(existingRow.Price) || unitPrice);
-        const origNormalPrice = Number(existingRow.NormalPrice || 0);
-        // JAVITH 11-12-2026,SuMu: When Price Change is active (NormalPrice > effectivePrice), keep Discount = (NormalPrice - effectivePrice) * Qty and Amount = effectivePrice * Qty (no double discount).
-        const isPriceChangedRow = origNormalPrice > 0 && effectivePrice < origNormalPrice;
+        const origPrice = Number(existingRow.Price) || unitPrice;
+        const effectivePrice = Number(existingRow.Charge) > 0 ? Number(existingRow.Charge) : origPrice;
+        // JAVITH 11-12-2026,SuMu: Exact frmPos1.vb subCalcAmount/subAddtoGrid parity: when Price Change lowers Charge < Price, keep Discount = (Price - Charge) * Qty and Amount = Charge * Qty (no double discount).
+        const isPriceChangedRow = origPrice > 0 && effectivePrice < origPrice;
         const totalDisc = isPriceChangedRow
-          ? parseFloat(((origNormalPrice - effectivePrice) * finalRowQty).toFixed(2))
+          ? parseFloat(((origPrice - effectivePrice) * finalRowQty).toFixed(2))
           : Number(existingRow.Discount) + discNum;
         finalLineTotal = isPriceChangedRow
           ? parseFloat((finalRowQty * effectivePrice).toFixed(2))
@@ -698,30 +698,35 @@ router.post('/temp-sales/update-price', async (req, res) => {
       targetTempId = findRes.recordset[0].TempID;
     }
 
-    // JAVITH 11-12-2026,SuMu: Preserve original price in NormalPrice, calculate Discount = (OriginalPrice - newPrice) * Qty, and Amount = newPrice * Qty (prevent double discount).
+    // JAVITH 11-12-2026,SuMu: Exact frmPos1.vb subCalcAmount/subAddtoGrid parity:
+    // If newPrice < original Price, keep original Price in Price, store newPrice in Charge, Discount = (Price - newPrice) * Qty, Amount = newPrice * Qty.
+    // If newPrice >= original Price, update Price = newPrice, Charge = newPrice, Discount = 0, Amount = newPrice * Qty.
     const curRowRes = await pool.request()
       .input('tempId', sql.Int, targetTempId)
-      .query(`SELECT TOP 1 Qty, Price, NormalPrice FROM tblTempSales WHERE TempID = @tempId`);
+      .query(`SELECT TOP 1 Qty, Price, Charge FROM tblTempSales WHERE TempID = @tempId`);
     const curRow = curRowRes.recordset[0] || {};
     const qtyNum = Number(curRow.Qty || 1);
-    const origPrice = Number(curRow.NormalPrice || 0) > 0 ? Number(curRow.NormalPrice) : Number(curRow.Price || 0);
-    const priceDiffDisc = Math.max(0, parseFloat(((origPrice - priceNum) * qtyNum).toFixed(2)));
+    const origPrice = Number(curRow.Price || 0);
+    const isLowerPrice = origPrice > 0 && priceNum < origPrice;
+    const updatedPriceCol = isLowerPrice ? origPrice : priceNum;
+    const priceDiffDisc = isLowerPrice
+      ? parseFloat(((origPrice - priceNum) * qtyNum).toFixed(2))
+      : 0;
     const finalAmount = parseFloat((priceNum * qtyNum).toFixed(2));
 
-    // Update item price, charge, normalPrice, discount, & amount in tblTempSales
+    // Update item price, charge, discount, netDiscount, & amount in tblTempSales
     const upReq = pool.request();
     upReq.input('tempId', sql.Int, targetTempId);
-    upReq.input('price', sql.Decimal(18, 2), priceNum);
+    upReq.input('price', sql.Decimal(18, 2), updatedPriceCol);
     upReq.input('charge', sql.Decimal(18, 4), priceNum);
-    upReq.input('normalPrice', sql.Decimal(18, 2), origPrice);
     upReq.input('discount', sql.Decimal(18, 2), priceDiffDisc);
     upReq.input('amount', sql.Decimal(18, 2), finalAmount);
     await upReq.query(`
       UPDATE tblTempSales
       SET Price = @price,
           Charge = @charge,
-          NormalPrice = @normalPrice,
           Discount = @discount,
+          NetDiscount = @discount,
           Amount = @amount
       WHERE TempID = @tempId
     `);
