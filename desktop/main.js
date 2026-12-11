@@ -97,25 +97,37 @@ function startBackendServer() {
   });
 }
 
-function openCustomerDisplayWindow(url) {
+function openCustomerDisplayWindow(url, isAutoLaunch = false) {
   if (customerDisplayWindow && !customerDisplayWindow.isDestroyed()) {
     customerDisplayWindow.loadURL(url);
-    customerDisplayWindow.focus();
+    if (!isAutoLaunch) {
+      customerDisplayWindow.focus();
+    }
     return;
   }
 
   const displays = screen.getAllDisplays();
   const primary = screen.getPrimaryDisplay();
   const secondary =
-    displays.find((d) => d.id !== primary.id) || displays[1] || primary;
+    displays.find((d) => d.id !== primary.id) || displays[1] || null;
+
+  // JAVITH 11-12-2026,SuMu: Match frmPos.vb Screen.AllScreens.Length > 1 — on auto-launch, only open if a 2nd monitor is physically connected; manual button click still previews on primary.
+  if (isAutoLaunch && !secondary) {
+    console.log('[DISPLAY] Second monitor not detected on auto-launch; skipping customer display window.');
+    return;
+  }
+
+  const targetDisplay = secondary || primary;
+  const isSecondMonitor = targetDisplay.id !== primary.id;
 
   customerDisplayWindow = new BrowserWindow({
-    x: secondary.bounds.x,
-    y: secondary.bounds.y,
-    width: secondary.bounds.width,
-    height: secondary.bounds.height,
-    fullscreen: secondary.id !== primary.id,
-    frame: secondary.id === primary.id,
+    x: targetDisplay.bounds.x,
+    y: targetDisplay.bounds.y,
+    width: targetDisplay.bounds.width,
+    height: targetDisplay.bounds.height,
+    fullscreen: isSecondMonitor,
+    frame: !isSecondMonitor,
+    alwaysOnTop: isSecondMonitor,
     autoHideMenuBar: true,
     title: 'Retail POS - Customer Display',
     webPreferences: {
@@ -158,7 +170,8 @@ function createMainWindow() {
   // Allow POS to open Second Customer Display natively without popup blockers
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (url.includes('mode=customer-display')) {
-      openCustomerDisplayWindow(url);
+      const isAutoLaunch = url.includes('auto=1');
+      openCustomerDisplayWindow(url, isAutoLaunch);
       return { action: 'deny' };
     }
     return { action: 'allow' };

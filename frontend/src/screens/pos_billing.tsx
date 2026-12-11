@@ -1024,9 +1024,9 @@ export default function PosBillingScreen({
   };
 
   // JAVITH 04-12-2026,SuMu: Open / focus Second Display window (DisplayNew.vb Screen.AllScreens(DisplayNo) parity)
-  const openSecondDisplay = async (isAutoLaunch = false) => {
+  const openSecondDisplay = async (isAutoLaunch = false, overrideTerminalCode?: string) => {
     if (Platform.OS !== "web" || typeof window === "undefined") return;
-    const activeTerm = String(terminalCode || "").trim().toUpperCase();
+    const activeTerm = String(overrideTerminalCode || terminalCode || "").trim().toUpperCase();
     if (!activeTerm) {
       if (!isAutoLaunch) {
         showAlert("Terminal Missing", "Terminal code is required to open Customer Display.", "warning");
@@ -1035,7 +1035,24 @@ export default function PosBillingScreen({
     }
     const url = `${window.location.origin}/?mode=customer-display&terminal=${encodeURIComponent(
       activeTerm
-    )}`;
+    )}${isAutoLaunch ? "&auto=1" : ""}`;
+
+    // JAVITH 11-12-2026,SuMu: Match VB.NET frmPos.vb L664 (If Screen.AllScreens.Length > 1):
+    // Never auto-open Customer Display on the same device/primary screen when no second monitor is connected.
+    if (isAutoLaunch) {
+      const isExtended = (window.screen as any)?.isExtended;
+      const isElectron =
+        typeof navigator !== "undefined" &&
+        /Electron/i.test(navigator.userAgent || "");
+      if (isExtended === false || (!isElectron && isExtended !== true)) {
+        showAlert(
+          "Customer Display",
+          "Second display not detected.",
+          "warning",
+        );
+        return;
+      }
+    }
 
     if (
       secondDisplayWindowRef.current &&
@@ -1049,22 +1066,25 @@ export default function PosBillingScreen({
 
     let features = "popup=yes,width=1280,height=800,left=100,top=80";
     let singleMonitorDetected = false;
-    try {
-      const getScreenDetails = (window as any).getScreenDetails;
-      if (typeof getScreenDetails === "function") {
-        const details = await getScreenDetails();
-        const screens = details?.screens || [];
-        const displayIdx = Number(config?.DisplayNo ?? 1);
-        if (screens.length <= 1) {
-          singleMonitorDetected = true;
+    // JAVITH 11-12-2026,SuMu: Skip browser getScreenDetails() on auto-launch (requires user gesture in Chrome; Electron main.js handles Screen.AllDisplays natively).
+    if (!isAutoLaunch) {
+      try {
+        const getScreenDetails = (window as any).getScreenDetails;
+        if (typeof getScreenDetails === "function") {
+          const details = await getScreenDetails();
+          const screens = details?.screens || [];
+          const displayIdx = Number(config?.DisplayNo ?? 1);
+          if (screens.length <= 1) {
+            singleMonitorDetected = true;
+          }
+          const targetScreen =
+            screens[displayIdx] || (screens.length > 1 ? screens[1] : null);
+          if (targetScreen) {
+            features = `popup=yes,left=${targetScreen.availLeft},top=${targetScreen.availTop},width=${targetScreen.availWidth},height=${targetScreen.availHeight}`;
+          }
         }
-        const targetScreen =
-          screens[displayIdx] || (screens.length > 1 ? screens[1] : null);
-        if (targetScreen) {
-          features = `popup=yes,left=${targetScreen.availLeft},top=${targetScreen.availTop},width=${targetScreen.availWidth},height=${targetScreen.availHeight}`;
-        }
-      }
-    } catch { }
+      } catch { }
+    }
 
     const win = window.open(url, `retail_pos_display_${activeTerm}`, features);
     if (win) {
@@ -1131,13 +1151,18 @@ export default function PosBillingScreen({
           }
         }
 
+        // JAVITH 11-12-2026,SuMu: Auto-open Customer Display on startup when DualDisplay/DinamiationDisplay is enabled AND terminalCode is ready (wait for terminalCode instead of locking ref early).
+        const resolvedTerm = String(
+          terminalCode || session?.terminal?.terminalCode || ""
+        ).trim();
         if (
-          paramDual &&
+          isDual &&
+          resolvedTerm &&
           !autoOpenedDisplayRef.current &&
           Platform.OS === "web"
         ) {
           autoOpenedDisplayRef.current = true;
-          openSecondDisplay(true);
+          openSecondDisplay(true, resolvedTerm);
         }
       } catch { }
     };
@@ -1145,7 +1170,7 @@ export default function PosBillingScreen({
     return () => {
       active = false;
     };
-  }, [terminalCode]);
+  }, [terminalCode, config?.DinamiationDisplay]);
 
   // Load Saved Cart, Groups, and Paymodes on startup & poll license status
   useEffect(() => {
