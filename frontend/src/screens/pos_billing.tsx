@@ -51,7 +51,9 @@ import ViewBillModal from "../components/ViewBillModal";
 import VoidBillModal from "../components/VoidBillModal";
 import TotalSalesModal from "../components/TotalSalesModal";
 import MemberModal from "../components/MemberModal";
-import FindMemberModal, { MemberSearchItem } from "../components/FindMemberModal";
+import FindMemberModal, {
+  MemberSearchItem,
+} from "../components/FindMemberModal";
 import { SettlementModal } from "../components/SettlementModal";
 import { PaymodeModificationModal } from "../components/PaymodeModificationModal";
 import { ExpenseModal } from "../components/ExpenseModal";
@@ -223,19 +225,43 @@ export default function PosBillingScreen({
   isSalesMan,
 }: PosBillingProps) {
   // JAVITH 11-12-2026,SuMu: True responsive layout with sensible minimum dimensions for all Windows resolutions & DPI scaling (100%-200%)
-  const { width: viewportWidth, height: viewportHeight } = useWindowDimensions();
-  const topBarHeight = Math.max(38, Math.min(44, Math.round(viewportHeight * 0.048)));
-  const categoryRailWidth = Math.max(88, Math.min(116, Math.round(viewportWidth * 0.075)));
-  const tileColumns = viewportWidth < 760 ? 2 : viewportWidth < 1024 ? 3 : 4;
-  const tileWidthPct = tileColumns === 2 ? "48.5%" : tileColumns === 3 ? "31.8%" : "23.5%";
-  const tileHeight = Math.max(68, Math.min(84, Math.round((viewportHeight - topBarHeight - 90) / 7.5)));
-  const tileImageHeight = Math.max(22, Math.min(34, Math.round(tileHeight * 0.36)));
-  const tileFontSize = tileHeight < 72 ? 9 : 9.5;
-  const tileLineHeight = tileHeight < 72 ? 11 : 12;
-  const leftPanelFlex = viewportWidth < 1024 ? 1.45 : viewportWidth < 1200 ? 1.55 : 1.7;
-  const rightPanelFlex = viewportWidth < 1024 ? 1.15 : viewportWidth < 1200 ? 1.15 : 1.1;
-  const lowerBlockHeight = Math.max(164, Math.min(200, Math.round(viewportHeight * 0.25)));
-  const controlBtnHeight = Math.max(38, Math.min(46, Math.floor((lowerBlockHeight - 12) / 4)));
+  const { width: viewportWidth, height: viewportHeight } =
+    useWindowDimensions();
+  const isCompactW = viewportWidth < 1200;
+  const isCompactH = viewportHeight < 820;
+  const topBarHeight = Math.max(
+    38,
+    Math.min(44, Math.round(viewportHeight * 0.048)),
+  );
+  const categoryRailWidth = Math.max(
+    82,
+    Math.min(116, Math.round(viewportWidth * 0.075)),
+  );
+  const tileColumns = viewportWidth < 760 ? 2 : viewportWidth < 1080 ? 3 : 4;
+  const tileWidthPct =
+    tileColumns === 2 ? "49.2%" : tileColumns === 3 ? "32.5%" : "24.2%";
+  const tileHeight = Math.max(
+    64,
+    Math.min(84, Math.round((viewportHeight - topBarHeight - 90) / 7.5)),
+  );
+  const tileImageHeight = Math.max(
+    20,
+    Math.min(34, Math.round(tileHeight * 0.36)),
+  );
+  const tileFontSize = tileHeight < 70 ? 8.5 : tileHeight < 74 ? 9 : 9.5;
+  const tileLineHeight = tileHeight < 70 ? 10.5 : tileHeight < 74 ? 11 : 12;
+  const leftPanelFlex =
+    viewportWidth < 1024 ? 1.52 : viewportWidth < 1200 ? 1.65 : 1.82;
+  const rightPanelFlex =
+    viewportWidth < 1024 ? 1.08 : viewportWidth < 1200 ? 1.05 : 1.0;
+  const lowerBlockHeight = Math.max(
+    188,
+    Math.min(238, Math.round(viewportHeight * 0.295)),
+  );
+  const controlBtnHeight = Math.max(
+    42,
+    Math.min(56, Math.floor((lowerBlockHeight - 12) / 4)),
+  );
 
   // ---------------------------------------------------------------------------
   // LIVE DATABASE STATE
@@ -279,7 +305,11 @@ export default function PosBillingScreen({
       if (!itemsToCalc || itemsToCalc.length === 0) return itemsToCalc;
       try {
         // JAVITH 02-12-2026,SuMu: Kept session locationCode; removed hardcoded "HQ" fallback.
-        const activeLoc = (locationCode || billingConfig?.locationCode || "").trim();
+        const activeLoc = (
+          locationCode ||
+          billingConfig?.locationCode ||
+          ""
+        ).trim();
         const res = await fetch(`${API_URL}/api/promotions/recalculate`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -315,8 +345,8 @@ export default function PosBillingScreen({
             terminalCode: activeTerm,
             items: itemsToSync,
           }),
-        }).catch(() => { });
-      } catch { }
+        }).catch(() => {});
+      } catch {}
     },
     [terminalCode],
   );
@@ -350,12 +380,13 @@ export default function PosBillingScreen({
           );
           const merged = serverItems.map((c: CartItem, idx: number) => {
             const byId = c.id ? prev.find((p) => p.id === c.id) : undefined;
-            const sameCodeServerPos = serverItems
-              .slice(0, idx + 1)
-              .filter((si) => si.code === c.code).length - 1;
+            const sameCodeServerPos =
+              serverItems.slice(0, idx + 1).filter((si) => si.code === c.code)
+                .length - 1;
             const sameCodePrev = prev.filter((p) => p.code === c.code);
             const existing = byId || sameCodePrev[sameCodeServerPos];
-            const serverRoundedToTwo = parseFloat(Number(c.qty).toFixed(2)) === Number(c.qty);
+            const serverRoundedToTwo =
+              parseFloat(Number(c.qty).toFixed(2)) === Number(c.qty);
             const preserveLocalFractionalQty =
               existing &&
               serverRoundedToTwo &&
@@ -367,8 +398,11 @@ export default function PosBillingScreen({
               : c.qty;
             const effectiveAmount = preserveLocalFractionalQty
               ? parseFloat(
-                (effectiveQty * Number(c.price) - Number(c.disc || 0)).toFixed(2),
-              )
+                  (
+                    effectiveQty * Number(c.price) -
+                    Number(c.disc || 0)
+                  ).toFixed(2),
+                )
               : c.amount;
             return {
               ...c,
@@ -376,8 +410,8 @@ export default function PosBillingScreen({
               amount: effectiveAmount,
               id: String(
                 c.id ||
-                existing?.id ||
-                Date.now().toString() + Math.random().toString(),
+                  existing?.id ||
+                  Date.now().toString() + Math.random().toString(),
               ),
               stock: c.stock !== undefined ? c.stock : existing?.stock,
             };
@@ -424,8 +458,8 @@ export default function PosBillingScreen({
                 Math.max(
                   0,
                   localItem.qty *
-                  (matchingServerItem.price || localItem.price) -
-                  (matchingServerItem.disc || 0),
+                    (matchingServerItem.price || localItem.price) -
+                    (matchingServerItem.disc || 0),
                 ).toFixed(2),
               ),
             };
@@ -499,7 +533,11 @@ export default function PosBillingScreen({
   const [fastDisc, setFastDisc] = useState("0.00");
   const [pendingZeroPriceItem, setPendingZeroPriceItem] = useState<any>(null);
   // JAVITH 02-12-2026,SuMu: Kept session locationCode preference; fall back to DB company locationCode instead of "HQ".
-  const effectiveLocation = (locationCode || billingConfig?.locationCode || "").trim();
+  const effectiveLocation = (
+    locationCode ||
+    billingConfig?.locationCode ||
+    ""
+  ).trim();
   const [salesMan, setSalesMan] = useState(effectiveLocation);
 
   // Default show Location Code from DB terminal profile in Sales Man for all users
@@ -523,6 +561,11 @@ export default function PosBillingScreen({
   // Numpad & Tender state
   const [numpadValue, setNumpadValue] = useState("");
   const [tenderAmount, setTenderAmount] = useState("0.00");
+  // JAVITH 11-12-2026,SuMu: Keep last completed bill's Tendered & Change Due visible on the F4 card until the next item is scanned (frmPos1.vb lblTender/lblReturn parity).
+  const [lastCompletedTender, setLastCompletedTender] = useState<{
+    tendered: number;
+    changeDue: number;
+  } | null>(null);
 
   // Held Bills queue (for F6 Hold & F7 Release)
   const [heldBills, setHeldBills] = useState<CartItem[][]>([]);
@@ -581,7 +624,8 @@ export default function PosBillingScreen({
   const [isClearing, setIsClearing] = useState<boolean>(false);
   const [isDeleting, setIsDeleting] = useState<boolean>(false);
   const [showAllCounters, setShowAllCounters] = useState<boolean>(false);
-  const [pendingLogoutAfterAction, setPendingLogoutAfterAction] = useState<boolean>(false);
+  const [pendingLogoutAfterAction, setPendingLogoutAfterAction] =
+    useState<boolean>(false);
   const pendingLogoutRef = useRef<boolean>(false);
 
   // Professional POS Custom Alert / Confirmation Modal
@@ -633,8 +677,13 @@ export default function PosBillingScreen({
   const showActionsAlert = (
     title: string,
     message: string,
-    actions: { text: string; onPress: () => void; style?: "default" | "cancel" | "destructive" | "primary" | "warning"; icon?: string }[],
-    type: "success" | "warning" | "error" | "info" = "warning"
+    actions: {
+      text: string;
+      onPress: () => void;
+      style?: "default" | "cancel" | "destructive" | "primary" | "warning";
+      icon?: string;
+    }[],
+    type: "success" | "warning" | "error" | "info" = "warning",
   ) => {
     setCustomAlert({
       visible: true,
@@ -685,9 +734,11 @@ export default function PosBillingScreen({
       let timerId: ReturnType<typeof setTimeout> | null = null;
       const rafId = requestAnimationFrame(() => {
         timerId = setTimeout(() => {
-          const active = typeof document !== "undefined" ? document.activeElement : null;
+          const active =
+            typeof document !== "undefined" ? document.activeElement : null;
           const isTypingInAnotherInput =
-            active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA");
+            active &&
+            (active.tagName === "INPUT" || active.tagName === "TEXTAREA");
           if (!isTypingInAnotherInput) {
             skuInputRef.current?.focus();
           }
@@ -699,9 +750,14 @@ export default function PosBillingScreen({
       };
     };
 
-    if (typeof document !== "undefined" && typeof MutationObserver !== "undefined") {
+    if (
+      typeof document !== "undefined" &&
+      typeof MutationObserver !== "undefined"
+    ) {
       const observer = new MutationObserver((mutations) => {
-        const hasRemovedNodes = mutations.some((m) => m.removedNodes.length > 0);
+        const hasRemovedNodes = mutations.some(
+          (m) => m.removedNodes.length > 0,
+        );
         if (hasRemovedNodes) {
           focusSkuAfterClose();
         }
@@ -785,7 +841,10 @@ export default function PosBillingScreen({
   const [isExchangeMode, setIsExchangeMode] = useState<boolean>(false);
   const [isRefundMode, setIsRefundMode] = useState<boolean>(false);
   // JAVITH 02-12-2026,SuMu: Track active Deposit being converted into an Invoice (Sp_POS_PaymentByDeposit)
-  const [activeDeposit, setActiveDeposit] = useState<{ depositNo: string; depositPaidAmount: number } | null>(null);
+  const [activeDeposit, setActiveDeposit] = useState<{
+    depositNo: string;
+    depositPaidAmount: number;
+  } | null>(null);
 
   // Refs for auto-focusing inputs
   const skuInputRef = useRef<any>(null);
@@ -875,7 +934,9 @@ export default function PosBillingScreen({
   });
   const secondDisplayWindowRef = useRef<any>(null);
   const displayCompletionLockUntilRef = useRef<number>(0);
-  const displayResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const displayResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
   const autoOpenedDisplayRef = useRef<boolean>(false);
 
   // Load saved theme & typography preferences on mount
@@ -929,7 +990,7 @@ export default function PosBillingScreen({
       if (res.ok && data.success && data.billingConfig) {
         setBillingConfig(data.billingConfig);
       }
-    } catch { }
+    } catch {}
   };
 
   // JAVITH 04-12-2026,SuMu: Broadcast & sync live cart/payment/QR state to Second Display and RS-232 pole display
@@ -951,7 +1012,9 @@ export default function PosBillingScreen({
       qrCodeData?: string;
     };
   }) => {
-    const activeTerm = String(terminalCode || "").trim().toUpperCase();
+    const activeTerm = String(terminalCode || "")
+      .trim()
+      .toUpperCase();
     if (!activeTerm) return;
 
     const itemsToSend = overrides?.items ?? cart;
@@ -964,7 +1027,7 @@ export default function PosBillingScreen({
       totalQty,
     };
     const payModeUpper = String(
-      overrides?.payment?.payMode || selectedPayMode || ""
+      overrides?.payment?.payMode || selectedPayMode || "",
     )
       .trim()
       .toUpperCase();
@@ -1001,10 +1064,10 @@ export default function PosBillingScreen({
       },
       member: activeMember
         ? {
-          memberCode: activeMember.memberCode,
-          memberName: activeMember.memberName,
-          memberPoints: Number(activeMember.availableRewardPoints || 0),
-        }
+            memberCode: activeMember.memberCode,
+            memberName: activeMember.memberName,
+            memberPoints: Number(activeMember.availableRewardPoints || 0),
+          }
         : null,
       poleConfig: poleDisplayConfig,
       updatedAt: new Date().toISOString(),
@@ -1017,32 +1080,41 @@ export default function PosBillingScreen({
     ) {
       try {
         const ch = new (window as any).BroadcastChannel(
-          `retail_pos_display_${activeTerm}`
+          `retail_pos_display_${activeTerm}`,
         );
         ch.postMessage(payload);
         ch.close();
-      } catch { }
+      } catch {}
     }
 
     fetch(`${API_URL}/api/display/sync`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
-    }).catch(() => { });
+    }).catch(() => {});
   };
 
   // JAVITH 04-12-2026,SuMu: Open / focus Second Display window (DisplayNew.vb Screen.AllScreens(DisplayNo) parity)
-  const openSecondDisplay = async (isAutoLaunch = false, overrideTerminalCode?: string) => {
+  const openSecondDisplay = async (
+    isAutoLaunch = false,
+    overrideTerminalCode?: string,
+  ) => {
     if (Platform.OS !== "web" || typeof window === "undefined") return;
-    const activeTerm = String(overrideTerminalCode || terminalCode || "").trim().toUpperCase();
+    const activeTerm = String(overrideTerminalCode || terminalCode || "")
+      .trim()
+      .toUpperCase();
     if (!activeTerm) {
       if (!isAutoLaunch) {
-        showAlert("Terminal Missing", "Terminal code is required to open Customer Display.", "warning");
+        showAlert(
+          "Terminal Missing",
+          "Terminal code is required to open Customer Display.",
+          "warning",
+        );
       }
       return;
     }
     const url = `${window.location.origin}/?mode=customer-display&terminal=${encodeURIComponent(
-      activeTerm
+      activeTerm,
     )}${isAutoLaunch ? "&auto=1" : ""}`;
 
     // JAVITH 11-12-2026,SuMu: Match VB.NET frmPos.vb L664 (If Screen.AllScreens.Length > 1):
@@ -1091,7 +1163,7 @@ export default function PosBillingScreen({
             features = `popup=yes,left=${targetScreen.availLeft},top=${targetScreen.availTop},width=${targetScreen.availWidth},height=${targetScreen.availHeight}`;
           }
         }
-      } catch { }
+      } catch {}
     }
 
     const win = window.open(url, `retail_pos_display_${activeTerm}`, features);
@@ -1102,14 +1174,14 @@ export default function PosBillingScreen({
         showAlert(
           "Second Display Not Detected",
           "Only one monitor detected; opened Customer Display preview on the current screen.",
-          "warning"
+          "warning",
         );
       }
     } else if (!isAutoLaunch) {
       showAlert(
         "Popup Blocked",
         "Please allow popups for this POS site to open the Second Customer Display window.",
-        "warning"
+        "warning",
       );
     }
   };
@@ -1141,33 +1213,42 @@ export default function PosBillingScreen({
             sessionParams["HAVE MEMBER MODULE"] !== false &&
             sessionParams.MEMBER !== false,
           allowMultipleDiscount: sessionParams.ALLOWMULTIPLEDISCOUNT !== false,
-          allowClearDeletePrint: Boolean(sessionParams["ALLOWCLEAR&DELETEPRINT"]),
+          allowClearDeletePrint: Boolean(
+            sessionParams["ALLOWCLEAR&DELETEPRINT"],
+          ),
           cashierExitReport: Boolean(sessionParams.CASHIEREXITREPORT),
           salesmanReqInPos: Boolean(
-            sessionParams.SALESMANREQINPOS ?? sessionParams["SALESMAN REQUIRED"],
+            sessionParams.SALESMANREQINPOS ??
+            sessionParams["SALESMAN REQUIRED"],
           ),
           bonusPointEnabled: Boolean(sessionParams.BONUSPOINT),
         });
 
         if (session?.terminal) {
           const custDispReq = Boolean(session.terminal.custDisplayRequired);
-          const cusPort = String(session.terminal.cusDisplayPortNo || "").trim();
+          const cusPort = String(
+            session.terminal.cusDisplayPortNo || "",
+          ).trim();
           setPoleDisplayConfig({
             custDisplayRequired: custDispReq,
             cusDisplayPortNo: cusPort,
             customerDisplayType: String(
-              session.terminal.customerDisplayType || ""
+              session.terminal.customerDisplayType || "",
             ),
           });
           // JAVITH 04-12-2026,SuMu: Match frmPos1.vb L276-283 validation when CustDisplayRequired=1 without port
           if (custDispReq && !cusPort) {
-            showAlert("Customer Display", "Customer Display port not set.", "warning");
+            showAlert(
+              "Customer Display",
+              "Customer Display port not set.",
+              "warning",
+            );
           }
         }
 
         // JAVITH 11-12-2026,SuMu: Auto-open Customer Display on startup when DualDisplay/DinamiationDisplay is enabled AND terminalCode is ready (wait for terminalCode instead of locking ref early).
         const resolvedTerm = String(
-          terminalCode || session?.terminal?.terminalCode || ""
+          terminalCode || session?.terminal?.terminalCode || "",
         ).trim();
         if (
           isDual &&
@@ -1178,7 +1259,7 @@ export default function PosBillingScreen({
           autoOpenedDisplayRef.current = true;
           openSecondDisplay(true, resolvedTerm);
         }
-      } catch { }
+      } catch {}
     };
     initCustomerDisplaySetup();
     return () => {
@@ -1268,7 +1349,7 @@ export default function PosBillingScreen({
       if (res.ok && data.success) {
         setMaxPriceChangeAllowed(Number(data.maxPriceChangeAllowed) || 100);
       }
-    } catch { }
+    } catch {}
   };
 
   const fetchPayModes = async () => {
@@ -1483,6 +1564,12 @@ export default function PosBillingScreen({
     ? parseFloat(numpadValue)
     : parseFloat(tenderAmount) || 0.0;
   const balance = Math.max(0, currentTender - grandTotal);
+
+  useEffect(() => {
+    if (cart.length > 0 && lastCompletedTender) {
+      setLastCompletedTender(null);
+    }
+  }, [cart.length, lastCompletedTender]);
 
   // Sync active item when cart selection changes
   useEffect(() => {
@@ -1766,16 +1853,16 @@ export default function PosBillingScreen({
         const updated = prev.map((c, i) =>
           i === existingIdx
             ? {
-              ...c,
-              qty: c.qty + effectiveQtyToAdd,
-              disc: c.disc + discToAdd,
-              amount: parseFloat(
-                (
-                  (c.qty + effectiveQtyToAdd) * (c.normalPrice || c.price) -
-                  (c.disc + discToAdd)
-                ).toFixed(2),
-              ),
-            }
+                ...c,
+                qty: c.qty + effectiveQtyToAdd,
+                disc: c.disc + discToAdd,
+                amount: parseFloat(
+                  (
+                    (c.qty + effectiveQtyToAdd) * (c.normalPrice || c.price) -
+                    (c.disc + discToAdd)
+                  ).toFixed(2),
+                ),
+              }
             : c,
         );
         setSelectedCartIndex(existingIdx);
@@ -1788,7 +1875,9 @@ export default function PosBillingScreen({
           qty: effectiveQtyToAdd,
           price: finalPrice,
           disc: discToAdd,
-          amount: parseFloat((effectiveQtyToAdd * finalPrice - discToAdd).toFixed(2)),
+          amount: parseFloat(
+            (effectiveQtyToAdd * finalPrice - discToAdd).toFixed(2),
+          ),
           gst: 0.0,
           salesman: finalSalesman,
           uom: item.UOM || "PCS",
@@ -1831,8 +1920,8 @@ export default function PosBillingScreen({
             );
           }
         })
-        .catch(() => { });
-    } catch { }
+        .catch(() => {});
+    } catch {}
 
     // Reset top item-entry fields and clear exchange/refund mode (VB.NET subClearDetail)
     setSkuCode("");
@@ -2087,8 +2176,8 @@ export default function PosBillingScreen({
                 setCart(data.cartItems);
               }
             })
-            .catch(() => { });
-        } catch { }
+            .catch(() => {});
+        } catch {}
       }
     }
   };
@@ -2254,8 +2343,8 @@ export default function PosBillingScreen({
                 }
               }
             })
-            .catch(() => { });
-        } catch { }
+            .catch(() => {});
+        } catch {}
       }
     }
   };
@@ -2302,8 +2391,8 @@ export default function PosBillingScreen({
               inventoryCode: targetItem.code,
               discountPerc: parsed,
             }),
-          }).catch(() => { });
-        } catch { }
+          }).catch(() => {});
+        } catch {}
       }
     }
   };
@@ -2352,8 +2441,8 @@ export default function PosBillingScreen({
               inventoryCode: targetItem.code,
               discountAmount: discAmt,
             }),
-          }).catch(() => { });
-        } catch { }
+          }).catch(() => {});
+        } catch {}
       }
     }
   };
@@ -2685,8 +2774,11 @@ export default function PosBillingScreen({
         fetch(`${API_URL}/api/display/clear`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ terminalCode: activeTerm, poleConfig: poleDisplayConfig }),
-        }).catch(() => { });
+          body: JSON.stringify({
+            terminalCode: activeTerm,
+            poleConfig: poleDisplayConfig,
+          }),
+        }).catch(() => {});
       }
       const activeCashier = (cashierName || "").trim();
 
@@ -2706,11 +2798,15 @@ export default function PosBillingScreen({
       let data: any = null;
       try {
         data = JSON.parse(textResp);
-      } catch { }
+      } catch {}
 
       if (response.ok && data && data.success) {
         // JAVITH 11-12-2026,SuMu: Honor ALLOWCLEAR&DELETEPRINT ParamMaster flag — print void/clear slip when enabled.
-        if (paramMasterFlags.allowClearDeletePrint && cart.length > 0 && isPrintOn) {
+        if (
+          paramMasterFlags.allowClearDeletePrint &&
+          cart.length > 0 &&
+          isPrintOn
+        ) {
           fetch(`${API_URL}/api/print/receipt`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -2726,12 +2822,14 @@ export default function PosBillingScreen({
         }
         // Reset frontend screen ONLY after backend transaction commits
         resetPosScreenState();
+        setLastCompletedTender(null);
         if (pendingLogoutRef.current || pendingLogoutAfterAction) {
           pendingLogoutRef.current = false;
           setPendingLogoutAfterAction(false);
           if (onLogout) {
             onLogout({
-              message: "Cart items cleared and cashier signed out successfully.",
+              message:
+                "Cart items cleared and cashier signed out successfully.",
               type: "success",
             });
           }
@@ -2925,6 +3023,7 @@ export default function PosBillingScreen({
         }
         // Reset frontend screen (backend tblTempSales already parked to hold tables)
         resetPosScreenState();
+        setLastCompletedTender(null);
         fetchHoldList();
         if (pendingLogoutRef.current || pendingLogoutAfterAction) {
           pendingLogoutRef.current = false;
@@ -3412,8 +3511,8 @@ export default function PosBillingScreen({
             // Apply member discounts / special prices if configured
             fetch(
               `${API_URL}/api/members/discount-by-brand?memberType=${encodeURIComponent(m.memberType)}`,
-            ).catch(() => { });
-          } catch { }
+            ).catch(() => {});
+          } catch {}
         }
         return true;
       } else {
@@ -3515,8 +3614,7 @@ export default function PosBillingScreen({
         setFastPrice("");
         showAlert(
           "Amount Required",
-          data.message ||
-          "Please enter quantity and price for this item.",
+          data.message || "Please enter quantity and price for this item.",
           "warning",
           () => {
             focusAmountField();
@@ -3584,7 +3682,7 @@ export default function PosBillingScreen({
             data.quantity = scaleResolvedQty;
             data.isWeighingScale = true; // Lock weight from hardware scale
           }
-        } catch { }
+        } catch {}
       }
 
       // Complete cart insertion
@@ -3705,7 +3803,7 @@ export default function PosBillingScreen({
           showAlert(
             "Invalid SKU Code",
             lookupData.message ||
-            "Invalid SKU Code. Item not found in Inventory.",
+              "Invalid SKU Code. Item not found in Inventory.",
             "error",
           );
           setSkuCode("");
@@ -3723,7 +3821,8 @@ export default function PosBillingScreen({
         setSkuDesc(itemData.Description);
         setFastPrice(finalPrice.toFixed(2));
         // JAVITH 10-12-2026,SuMu: Use itemData.Qty from /api/inventory/lookup so Manual Mode preserves 2* quantity prefix.
-        const resolvedLookupQty = Number(itemData.Qty ?? lookupData.quantity ?? fastQty) || 1;
+        const resolvedLookupQty =
+          Number(itemData.Qty ?? lookupData.quantity ?? fastQty) || 1;
         setFastQty(String(resolvedLookupQty));
         setActiveItem({
           name: itemData.Description,
@@ -3801,12 +3900,16 @@ export default function PosBillingScreen({
             `${API_URL}/api/members/details/${encodeURIComponent(enteredSku)}`,
           );
           const memberCheckData = await memberCheckRes.json();
-          if (memberCheckRes.ok && memberCheckData.success && memberCheckData.member) {
+          if (
+            memberCheckRes.ok &&
+            memberCheckData.success &&
+            memberCheckData.member
+          ) {
             setSkuCode("");
             await subGetMemberDetail(enteredSku);
             return;
           }
-        } catch { }
+        } catch {}
 
         showAlert(
           "Invalid SKU Code",
@@ -3865,8 +3968,7 @@ export default function PosBillingScreen({
         setFastPrice("");
         showAlert(
           "Amount Required",
-          data.message ||
-          "Please enter quantity and price for this item.",
+          data.message || "Please enter quantity and price for this item.",
           "warning",
           () => {
             focusAmountField();
@@ -3885,7 +3987,9 @@ export default function PosBillingScreen({
           const prefixQty = parseFloat(
             enteredSku.slice(0, starIdx).replace(/,/g, "."),
           );
-          const itemUom = String(data.item?.UOM || "").trim().toUpperCase();
+          const itemUom = String(data.item?.UOM || "")
+            .trim()
+            .toUpperCase();
           if (
             !isNaN(prefixQty) &&
             prefixQty !== 0 &&
@@ -3901,7 +4005,10 @@ export default function PosBillingScreen({
                   ...ci,
                   qty: prefixQty,
                   amount: parseFloat(
-                    (prefixQty * Number(ci.price) - Number(ci.disc || 0)).toFixed(2),
+                    (
+                      prefixQty * Number(ci.price) -
+                      Number(ci.disc || 0)
+                    ).toFixed(2),
                   ),
                 };
               }
@@ -3973,17 +4080,24 @@ export default function PosBillingScreen({
   // ---------------------------------------------------------------------------
   const handleDirectTender = async (modeName: string) => {
     if (cart.length === 0) {
-      showAlert("Cart Empty", "Please add items to cart before tendering.", "info");
+      showAlert(
+        "Cart Empty",
+        "Please add items to cart before tendering.",
+        "info",
+      );
       return;
     }
     const tenderVal = currentTender > 0 ? currentTender : grandTotal;
-    const changeVal = tenderVal > grandTotal ? parseFloat((tenderVal - grandTotal).toFixed(2)) : 0;
+    const changeVal =
+      tenderVal > grandTotal
+        ? parseFloat((tenderVal - grandTotal).toFixed(2))
+        : 0;
 
     await handleCompleteSaleWithSplit(
       [{ payMode: modeName, amount: grandTotal }],
       tenderVal,
       changeVal,
-      isPrintOn
+      isPrintOn,
     );
   };
 
@@ -4003,7 +4117,9 @@ export default function PosBillingScreen({
     if (isFastPriceFocused) {
       if (key === "ENTER") {
         activeNumpadTargetRef.current = "tender";
-        keyboardActionsRef.current?.handleFastPriceCommit?.(fastPriceRef.current);
+        keyboardActionsRef.current?.handleFastPriceCommit?.(
+          fastPriceRef.current,
+        );
         return;
       }
       if (key === "CLEAR" || key === "C") {
@@ -4013,7 +4129,9 @@ export default function PosBillingScreen({
       }
       if (key === "*" || key === "+" || key === "-") return;
       if (key === "." && fastPriceRef.current.includes(".")) return;
-      setFastPrice((prev) => (key === "." && prev === "" ? "0." : `${prev}${key}`));
+      setFastPrice((prev) =>
+        key === "." && prev === "" ? "0." : `${prev}${key}`,
+      );
       requestAnimationFrame(() => fastPriceInputRef.current?.focus());
       return;
     }
@@ -4037,7 +4155,10 @@ export default function PosBillingScreen({
       }
       if (key === "+" || key === "-") {
         const cur = parseFloat(fastQtyRef.current) || 0;
-        const next = Math.max(0, parseFloat((cur + (key === "+" ? 1 : -1)).toFixed(2)));
+        const next = Math.max(
+          0,
+          parseFloat((cur + (key === "+" ? 1 : -1)).toFixed(2)),
+        );
         isManualFastQtyEnteredRef.current = true;
         setFastQty(String(next));
         return;
@@ -4046,17 +4167,22 @@ export default function PosBillingScreen({
       if (key === "." && fastQtyRef.current.includes(".")) return;
       isManualFastQtyEnteredRef.current = true;
       setFastQty((prev) => {
-        const base = prev === "1" && !isManualFastQtyEnteredRef.current ? "" : prev;
+        const base =
+          prev === "1" && !isManualFastQtyEnteredRef.current ? "" : prev;
         return key === "." && base === "" ? "0." : `${base}${key}`;
       });
       requestAnimationFrame(() => fastQtyInputRef.current?.focus());
       return;
     }
 
+    // JAVITH 11-12-2026,SuMu: Match VB.NET frmPos1.vb — main-screen numpad types into SKU input (supports Qty*SKU like 10*136474) instead of piling into TENDERED; ENTER submits SKU or opens F4 Checkout when SKU is empty.
     if (key === "ENTER") {
+      if (skuCode.trim().length > 0) {
+        handleSkuSubmit();
+        return;
+      }
       if (cart.length === 0) return;
       if (currentTender > 0) {
-        // Direct Cash Settlement with change calculation
         handleDirectTender(selectedPayMode || "CASH");
       } else {
         handleCheckout();
@@ -4064,16 +4190,18 @@ export default function PosBillingScreen({
       return;
     }
     if (key === "CLEAR" || key === "C") {
+      setSkuCode("");
       setNumpadValue("");
       setTenderAmount("0.00");
+      requestAnimationFrame(() => skuInputRef.current?.focus());
       return;
     }
     if (key === "+" || key === "-") {
       handleQtyChange(key === "+" ? 1 : -1);
       return;
     }
-    if (key === "." && numpadValue.includes(".")) return;
-    setNumpadValue((prev) => prev + key);
+    setSkuCode((prev) => `${prev}${key}`);
+    requestAnimationFrame(() => skuInputRef.current?.focus());
   };
 
   // ---------------------------------------------------------------------------
@@ -4141,15 +4269,15 @@ export default function PosBillingScreen({
             payments:
               billData.payments && billData.payments.length > 0
                 ? billData.payments.map((p: any) => ({
-                  mode: p.payMode || p.PayMode,
-                  amount: p.amount || p.Amount,
-                }))
+                    mode: p.payMode || p.PayMode,
+                    amount: p.amount || p.Amount,
+                  }))
                 : [
-                  {
-                    mode: h.salesType || h.SalesType || "CASH",
-                    amount: h.netTotal || h.NetTotal,
-                  },
-                ],
+                    {
+                      mode: h.salesType || h.SalesType || "CASH",
+                      amount: h.netTotal || h.NetTotal,
+                    },
+                  ],
             tendered:
               h.tenderAmount !== undefined
                 ? h.tenderAmount
@@ -4202,9 +4330,17 @@ export default function PosBillingScreen({
       // JAVITH 02-12-2026,SuMu, Bavani 02-12-2026,SuMu: Kept existing split checkout math;
       // added voucher discount & member point voucher payloads for tblVoucherDetailCur / tblVoucherDiscountDetailCur.
       const voucherDiscApplied = Number(voucherPayload?.appliedAsDiscount || 0);
-      const finalNet = Math.max(0, parseFloat((grandTotal - voucherDiscApplied).toFixed(2)));
-      const effectiveBillDiscount = parseFloat(((billDiscountAmount || 0) + voucherDiscApplied).toFixed(2));
-      const effectiveDiscountRemarks = [billDiscountRemarks, voucherPayload?.discountRemarks]
+      const finalNet = Math.max(
+        0,
+        parseFloat((grandTotal - voucherDiscApplied).toFixed(2)),
+      );
+      const effectiveBillDiscount = parseFloat(
+        ((billDiscountAmount || 0) + voucherDiscApplied).toFixed(2),
+      );
+      const effectiveDiscountRemarks = [
+        billDiscountRemarks,
+        voucherPayload?.discountRemarks,
+      ]
         .filter(Boolean)
         .join(" | ");
       const finalTender = totalTendered > 0 ? totalTendered : finalNet;
@@ -4238,17 +4374,25 @@ export default function PosBillingScreen({
           tax: taxAmount || 0,
           roundOff: roundOff || 0,
           balance: changeDue,
-          customerCode: activeMember?.memberCode || (currentCustomer ? currentCustomer.CustomerCode : "CASH"),
-          customerName: activeMember?.memberName || (currentCustomer ? currentCustomer.CustomerName : "CASH"),
+          customerCode:
+            activeMember?.memberCode ||
+            (currentCustomer ? currentCustomer.CustomerCode : "CASH"),
+          customerName:
+            activeMember?.memberName ||
+            (currentCustomer ? currentCustomer.CustomerName : "CASH"),
           memberCode: activeMember?.memberCode || "",
           memberPoints: Number(activeMember?.availableRewardPoints || 0),
           memberDiscount: cartSnapshot.reduce(
-            (acc, c) => acc + (Number((c as any).memDisc || (c as any).memberDiscount) || 0),
+            (acc, c) =>
+              acc +
+              (Number((c as any).memDisc || (c as any).memberDiscount) || 0),
             0,
           ),
           voucherDiscounts: voucherPayload?.voucherDiscounts || [],
           memberVouchers: voucherPayload?.memberVouchers || [],
-          isMemberRedemption: Boolean((voucherPayload?.memberVouchers?.length || 0) > 0),
+          isMemberRedemption: Boolean(
+            (voucherPayload?.memberVouchers?.length || 0) > 0,
+          ),
           depositNo: activeDeposit?.depositNo || "",
           salesType: primaryPayMode,
           gstType: billingConfig.gstType || "Z",
@@ -4282,7 +4426,10 @@ export default function PosBillingScreen({
           tax: taxAmount,
           roundOff,
           netTotal: finalNet,
-          totalQty: cartSnapshot.reduce((acc, c) => acc + (Number(c.qty) || 0), 0),
+          totalQty: cartSnapshot.reduce(
+            (acc, c) => acc + (Number(c.qty) || 0),
+            0,
+          ),
         },
         payment: {
           payMode: primaryPayMode,
@@ -4299,7 +4446,7 @@ export default function PosBillingScreen({
             terminalCode: activeTerm,
             poleConfig: poleDisplayConfig,
           }),
-        }).catch(() => { });
+        }).catch(() => {});
         pushCustomerDisplay({
           status: "IDLE",
           items: [],
@@ -4315,6 +4462,7 @@ export default function PosBillingScreen({
         });
       }, 4500);
       resetPosScreenState();
+      setLastCompletedTender({ tendered: finalTender, changeDue });
 
       // 2. Direct Spooler Print + Cash Drawer Kick (non-blocking in background)
       if (shouldPrintReceipt || isEnabled("PrintReceipt")) {
@@ -4384,17 +4532,26 @@ export default function PosBillingScreen({
         tenderAmount: totalTendered,
         totalValue: subTotal,
         netTotal: grandTotal,
-        detailDiscount: cartSnapshot.reduce((acc, c) => acc + (Number(c.disc) || 0), 0),
+        detailDiscount: cartSnapshot.reduce(
+          (acc, c) => acc + (Number(c.disc) || 0),
+          0,
+        ),
         billDiscount: billDiscountAmount || 0,
         discountRemarks: billDiscountRemarks || "",
         tax: taxAmount || 0,
         roundOff: roundOff || 0,
         balance: changeDue,
-        customerCode: activeMember?.memberCode || (currentCustomer ? currentCustomer.CustomerCode : "CASH"),
-        customerName: activeMember?.memberName || (currentCustomer ? currentCustomer.CustomerName : "CASH"),
+        customerCode:
+          activeMember?.memberCode ||
+          (currentCustomer ? currentCustomer.CustomerCode : "CASH"),
+        customerName:
+          activeMember?.memberName ||
+          (currentCustomer ? currentCustomer.CustomerName : "CASH"),
         memberCode: activeMember?.memberCode || "",
         memberDiscount: cartSnapshot.reduce(
-          (acc, c) => acc + (Number((c as any).memDisc || (c as any).memberDiscount) || 0),
+          (acc, c) =>
+            acc +
+            (Number((c as any).memDisc || (c as any).memberDiscount) || 0),
           0,
         ),
         gstType: billingConfig.gstType || "Z",
@@ -4416,24 +4573,28 @@ export default function PosBillingScreen({
   };
 
   const handleLoadDeposit = async (depositNo: string) => {
-    const res = await fetch(`${API_URL}/api/cart/deposits/${encodeURIComponent(depositNo)}`);
+    const res = await fetch(
+      `${API_URL}/api/cart/deposits/${encodeURIComponent(depositNo)}`,
+    );
     const data = await res.json();
     if (!res.ok || !data.success || !data.deposit) {
       throw new Error(data.message || "Failed to load deposit details.");
     }
     const dep = data.deposit;
-    const loadedItems: CartItem[] = (dep.items || []).map((it: any, idx: number) => ({
-      id: `dep_${dep.DepositNo}_${idx}`,
-      code: String(it.code || "").trim(),
-      description: String(it.description || "").trim(),
-      qty: Number(it.qty) || 1,
-      price: Number(it.price) || 0,
-      disc: Number(it.disc) || 0,
-      amount: Number(it.amount) || 0,
-      gstPrec: Number(it.gstPrec) || 0,
-      salesman: String(it.salesman || "").trim(),
-      memberDiscount: Number(it.memberDiscount) || 0,
-    }));
+    const loadedItems: CartItem[] = (dep.items || []).map(
+      (it: any, idx: number) => ({
+        id: `dep_${dep.DepositNo}_${idx}`,
+        code: String(it.code || "").trim(),
+        description: String(it.description || "").trim(),
+        qty: Number(it.qty) || 1,
+        price: Number(it.price) || 0,
+        disc: Number(it.disc) || 0,
+        amount: Number(it.amount) || 0,
+        gstPrec: Number(it.gstPrec) || 0,
+        salesman: String(it.salesman || "").trim(),
+        memberDiscount: Number(it.memberDiscount) || 0,
+      }),
+    );
     setCart(loadedItems);
     setBillDiscountAmount(Number(dep.NetDiscount || 0));
     setBillDiscountRemarks(String(dep.DiscountRemarks || ""));
@@ -4492,12 +4653,18 @@ export default function PosBillingScreen({
           tax: taxAmount || 0,
           roundOff: roundOff || 0,
           balance: finalBal,
-          customerCode: activeMember?.memberCode || (currentCustomer ? currentCustomer.CustomerCode : "CASH"),
-          customerName: activeMember?.memberName || (currentCustomer ? currentCustomer.CustomerName : "CASH"),
+          customerCode:
+            activeMember?.memberCode ||
+            (currentCustomer ? currentCustomer.CustomerCode : "CASH"),
+          customerName:
+            activeMember?.memberName ||
+            (currentCustomer ? currentCustomer.CustomerName : "CASH"),
           memberCode: activeMember?.memberCode || "",
           memberPoints: Number(activeMember?.availableRewardPoints || 0),
           memberDiscount: cartSnapshot.reduce(
-            (acc, c) => acc + (Number((c as any).memDisc || (c as any).memberDiscount) || 0),
+            (acc, c) =>
+              acc +
+              (Number((c as any).memDisc || (c as any).memberDiscount) || 0),
             0,
           ),
           salesType: finalPayMode,
@@ -4854,7 +5021,7 @@ export default function PosBillingScreen({
             },
           },
         ],
-        "warning"
+        "warning",
       );
       return;
     }
@@ -4871,8 +5038,9 @@ export default function PosBillingScreen({
       if (res.ok && data.canLogout === false) {
         showAlert(
           "Unsaved Transaction Found",
-          data.message || "An incomplete sale was detected on this counter. Please complete, hold [F6], or clear [F2] the bill before signing out.",
-          "warning"
+          data.message ||
+            "An incomplete sale was detected on this counter. Please complete, hold [F6], or clear [F2] the bill before signing out.",
+          "warning",
         );
         return;
       }
@@ -4900,7 +5068,7 @@ export default function PosBillingScreen({
         },
         undefined,
         "Yes, Sign Out",
-        "Cancel"
+        "Cancel",
       );
     }
   };
@@ -5002,7 +5170,8 @@ export default function PosBillingScreen({
         }
         setShowFindMemberModal(true);
       },
-      toggleMemberDetailsPanel: () => setShowMemberDetailsPanel((prev) => !prev),
+      toggleMemberDetailsPanel: () =>
+        setShowMemberDetailsPanel((prev) => !prev),
     };
   });
 
@@ -5158,7 +5327,12 @@ export default function PosBillingScreen({
           e.preventDefault();
           keyboardActionsRef.current.handleDeleteItem();
         }
-      } else if (key === "TAB" || code === "TAB" || key === "ENTER" || code === "ENTER") {
+      } else if (
+        key === "TAB" ||
+        code === "TAB" ||
+        key === "ENTER" ||
+        code === "ENTER"
+      ) {
         const isSkuFocused =
           typeof document !== "undefined" &&
           document.activeElement &&
@@ -5214,7 +5388,9 @@ export default function PosBillingScreen({
           }
         } else if (isFastDiscFocused) {
           e.preventDefault();
-          keyboardActionsRef.current.handleFastDiscAmountCommit(fastDiscRef.current);
+          keyboardActionsRef.current.handleFastDiscAmountCommit(
+            fastDiscRef.current,
+          );
           skuInputRef.current?.focus();
         }
       }
@@ -5297,7 +5473,7 @@ export default function PosBillingScreen({
         >
           <Image
             source={require("../../assets/unipro_logo.jpg")}
-            style={{ width: 95, height: 26 }}
+            style={{ width: isCompactW ? 72 : 95, height: 26 }}
             resizeMode="contain"
           />
         </TouchableOpacity>
@@ -5334,7 +5510,7 @@ export default function PosBillingScreen({
         </View>
 
         {/* SKU Code Input (lifted next to Stock) */}
-        <View style={styles.skuCodeBox}>
+        <View style={[styles.skuCodeBox, isCompactW && { width: 78 }]}>
           <TextInput
             ref={skuInputRef}
             autoFocus={true}
@@ -5496,9 +5672,7 @@ export default function PosBillingScreen({
                 .trim()
                 .toUpperCase();
               const isFractionalUom = activeUom === "KG" || activeUom === "MTR";
-              const pattern = isFractionalUom
-                ? /^-?\d*(\.\d*)?$/
-                : /^-?\d*$/;
+              const pattern = isFractionalUom ? /^-?\d*(\.\d*)?$/ : /^-?\d*$/;
               if (normalizedTxt !== "" && !pattern.test(normalizedTxt)) return;
               isManualFastQtyEnteredRef.current = true;
               fastQtyDirtyRef.current = true;
@@ -5513,7 +5687,8 @@ export default function PosBillingScreen({
                   e.key === "Enter")
               ) {
                 if (typeof e.preventDefault === "function") e.preventDefault();
-                if (typeof e.stopPropagation === "function") e.stopPropagation();
+                if (typeof e.stopPropagation === "function")
+                  e.stopPropagation();
                 handleFastQtyCommit(fastQtyRef.current, "submit");
                 skuInputRef.current?.focus();
               }
@@ -5569,7 +5744,8 @@ export default function PosBillingScreen({
                   e.key === "Enter")
               ) {
                 if (typeof e.preventDefault === "function") e.preventDefault();
-                if (typeof e.stopPropagation === "function") e.stopPropagation();
+                if (typeof e.stopPropagation === "function")
+                  e.stopPropagation();
                 handleFastPriceCommit(fastPriceRef.current);
               }
             }}
@@ -5603,7 +5779,8 @@ export default function PosBillingScreen({
                   e.key === "Enter")
               ) {
                 if (typeof e.preventDefault === "function") e.preventDefault();
-                if (typeof e.stopPropagation === "function") e.stopPropagation();
+                if (typeof e.stopPropagation === "function")
+                  e.stopPropagation();
                 handleFastDiscAmountCommit(fastDiscRef.current);
                 skuInputRef.current?.focus();
               }
@@ -5865,35 +6042,75 @@ export default function PosBillingScreen({
               {/* Body: Fields matching VB.NET frmPos1.vb subGetMemberDetail */}
               {activeMember ? (
                 /* JAVITH 09-12-2026,SuMu: Compacted Member Details into a single horizontal line per user request. */
-                <View style={[styles.memberDetailsBody, { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingVertical: 2, paddingHorizontal: 10, gap: 8 }]}>
+                <View
+                  style={[
+                    styles.memberDetailsBody,
+                    {
+                      flexDirection: "row",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      paddingVertical: 2,
+                      paddingHorizontal: 10,
+                      gap: 8,
+                    },
+                  ]}
+                >
                   <View style={{ flex: 1 }}>
                     <Text style={styles.memberFieldLabel}>Code</Text>
-                    <Text style={styles.memberFieldValueCode} numberOfLines={1}>{activeMember.memberCode}</Text>
+                    <Text style={styles.memberFieldValueCode} numberOfLines={1}>
+                      {activeMember.memberCode}
+                    </Text>
                   </View>
                   <View style={{ flex: 1.4 }}>
                     <Text style={styles.memberFieldLabel}>Name</Text>
-                    <Text style={[styles.memberFieldValue, { fontWeight: "800", color: currentTheme.primary }]} numberOfLines={1}>{activeMember.memberName}</Text>
+                    <Text
+                      style={[
+                        styles.memberFieldValue,
+                        { fontWeight: "800", color: currentTheme.primary },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {activeMember.memberName}
+                    </Text>
                   </View>
                   <View style={{ flex: 0.8 }}>
                     <Text style={styles.memberFieldLabel}>NRIC</Text>
-                    <Text style={styles.memberFieldValue} numberOfLines={1}>{activeMember.nricNo || "—"}</Text>
+                    <Text style={styles.memberFieldValue} numberOfLines={1}>
+                      {activeMember.nricNo || "—"}
+                    </Text>
                   </View>
                   <View style={{ flex: 1 }}>
                     <Text style={styles.memberFieldLabel}>Join Date</Text>
-                    <Text style={styles.memberFieldValue} numberOfLines={1}>{activeMember.dateOfJoin || "—"}</Text>
+                    <Text style={styles.memberFieldValue} numberOfLines={1}>
+                      {activeMember.dateOfJoin || "—"}
+                    </Text>
                   </View>
                   <View style={{ flex: 0.9 }}>
                     <Text style={styles.memberFieldLabel}>Spent</Text>
-                    <Text style={styles.memberFieldValueSpent} numberOfLines={1}>${Number(activeMember.totalSpent || 0).toFixed(2)}</Text>
+                    <Text
+                      style={styles.memberFieldValueSpent}
+                      numberOfLines={1}
+                    >
+                      ${Number(activeMember.totalSpent || 0).toFixed(2)}
+                    </Text>
                   </View>
                   <View style={{ flex: 1 }}>
                     <Text style={styles.memberFieldLabel}>Type</Text>
-                    <Text style={styles.memberFieldValue} numberOfLines={1}>{activeMember.memberType || "NORMAL"}</Text>
+                    <Text style={styles.memberFieldValue} numberOfLines={1}>
+                      {activeMember.memberType || "NORMAL"}
+                    </Text>
                   </View>
                   <View style={{ alignItems: "flex-end" }}>
                     <Text style={styles.memberPointsLabel}>Points</Text>
-                    <Text style={[styles.memberPointsValue, { color: currentTheme.primary, fontSize: 16 }]}>
-                      {Number(activeMember.availableRewardPoints || 0).toFixed(0)}
+                    <Text
+                      style={[
+                        styles.memberPointsValue,
+                        { color: currentTheme.primary, fontSize: 16 },
+                      ]}
+                    >
+                      {Number(activeMember.availableRewardPoints || 0).toFixed(
+                        0,
+                      )}
                     </Text>
                   </View>
                   <TouchableOpacity
@@ -5924,7 +6141,9 @@ export default function PosBillingScreen({
                       size={14}
                       color="#ffffff"
                     />
-                    <Text style={styles.memberSelectBtnText}>Find Member (F8)</Text>
+                    <Text style={styles.memberSelectBtnText}>
+                      Find Member (F8)
+                    </Text>
                   </TouchableOpacity>
                 </View>
               )}
@@ -6145,38 +6364,38 @@ export default function PosBillingScreen({
                           item.promoDisc ||
                           item.pairDisc,
                         ) && (
+                          <View
+                            style={{
+                              flexDirection: "row",
+                              alignItems: "center",
+                              marginTop: 2,
+                            }}
+                          >
                             <View
                               style={{
-                                flexDirection: "row",
-                                alignItems: "center",
-                                marginTop: 2,
+                                backgroundColor: "#ffedd5",
+                                borderColor: "#ea580c",
+                                borderWidth: 1,
+                                borderRadius: 4,
+                                paddingHorizontal: 6,
+                                paddingVertical: 1,
                               }}
                             >
-                              <View
+                              <Text
                                 style={{
-                                  backgroundColor: "#ffedd5",
-                                  borderColor: "#ea580c",
-                                  borderWidth: 1,
-                                  borderRadius: 4,
-                                  paddingHorizontal: 6,
-                                  paddingVertical: 1,
+                                  color: "#c2410c",
+                                  fontSize: 10,
+                                  fontWeight: "700",
                                 }}
                               >
-                                <Text
-                                  style={{
-                                    color: "#c2410c",
-                                    fontSize: 10,
-                                    fontWeight: "700",
-                                  }}
-                                >
-                                  🏷️ {item.promoName || "PROMOTION"}{" "}
-                                  {item.disc > 0
-                                    ? `(-${item.disc.toFixed(2)})`
-                                    : ""}
-                                </Text>
-                              </View>
+                                🏷️ {item.promoName || "PROMOTION"}{" "}
+                                {item.disc > 0
+                                  ? `(-${item.disc.toFixed(2)})`
+                                  : ""}
+                              </Text>
                             </View>
-                          )}
+                          </View>
+                        )}
                       </View>
 
                       <Text
@@ -6257,9 +6476,7 @@ export default function PosBillingScreen({
               </View>
               <View style={styles.summaryChip}>
                 <Text style={styles.summaryChipLabel}>Items: </Text>
-                <Text style={styles.summaryChipVal}>
-                  {totalQty.toFixed(2)}
-                </Text>
+                <Text style={styles.summaryChipVal}>{totalQty.toFixed(2)}</Text>
               </View>
               <View style={styles.summaryChip}>
                 <Text style={styles.summaryChipLabel}>Disc: </Text>
@@ -6289,7 +6506,9 @@ export default function PosBillingScreen({
           </View>
 
           {/* LOWER POS CONTROL BLOCK: 12 Actions + Net Total to Pay + Numpad */}
-          <View style={[styles.lowerControlBlock, { height: lowerBlockHeight }]}>
+          <View
+            style={[styles.lowerControlBlock, { height: lowerBlockHeight }]}
+          >
             {/* 1. POS Action & Payment Function Buttons (4x3 Modern Grid) */}
             <View style={styles.actionGrid}>
               {/* Row 1 */}
@@ -6507,7 +6726,7 @@ export default function PosBillingScreen({
                   style={[
                     styles.posBtnTitle,
                     selectedPayMode === payMode3Name &&
-                    styles.posBtnTitleActive,
+                      styles.posBtnTitleActive,
                   ]}
                   numberOfLines={1}
                 >
@@ -6596,7 +6815,7 @@ export default function PosBillingScreen({
                   style={[
                     styles.posBtnTitle,
                     selectedPayMode === payMode4Name &&
-                    styles.posBtnTitleActive,
+                      styles.posBtnTitleActive,
                   ]}
                   numberOfLines={1}
                 >
@@ -6644,8 +6863,22 @@ export default function PosBillingScreen({
 
               {/* Big Hero Amount */}
               <View style={styles.netTotalNumberRow}>
-                <Text style={styles.netTotalCurrencySymbol}>$</Text>
-                <Text style={styles.netTotalBigAmount}>
+                <Text
+                  style={[
+                    styles.netTotalCurrencySymbol,
+                    (isCompactW || isCompactH) && { fontSize: 18 },
+                  ]}
+                >
+                  $
+                </Text>
+                <Text
+                  style={[
+                    styles.netTotalBigAmount,
+                    (isCompactW || isCompactH) && { fontSize: 30 },
+                  ]}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                >
                   {grandTotal.toFixed(2)}
                 </Text>
               </View>
@@ -6655,7 +6888,11 @@ export default function PosBillingScreen({
                 <View style={styles.tenderCol}>
                   <Text style={styles.tenderColLabel}>TENDERED</Text>
                   <Text style={styles.tenderColVal}>
-                    ${parseFloat(numpadValue || tenderAmount || "0").toFixed(2)}
+                    $
+                    {(cart.length === 0 && lastCompletedTender
+                      ? lastCompletedTender.tendered
+                      : currentTender
+                    ).toFixed(2)}
                   </Text>
                 </View>
 
@@ -6663,17 +6900,26 @@ export default function PosBillingScreen({
 
                 <View style={styles.tenderCol}>
                   <Text style={styles.tenderColLabel}>
-                    {currentTender >= grandTotal ? "CHANGE DUE" : "BALANCE"}
+                    {cart.length === 0 && lastCompletedTender
+                      ? "CHANGE DUE"
+                      : currentTender >= grandTotal
+                        ? "CHANGE DUE"
+                        : "BALANCE"}
                   </Text>
                   <Text
                     style={[
                       styles.tenderColVal,
+                      (cart.length === 0 && lastCompletedTender) ||
                       currentTender >= grandTotal
                         ? styles.balanceColValGreen
                         : styles.balanceColValRed,
                     ]}
                   >
-                    ${balance.toFixed(2)}
+                    $
+                    {(cart.length === 0 && lastCompletedTender
+                      ? lastCompletedTender.changeDue
+                      : balance
+                    ).toFixed(2)}
                   </Text>
                 </View>
               </View>
@@ -6800,9 +7046,13 @@ export default function PosBillingScreen({
         </View>
 
         {/* ---------------- RIGHT PANEL: Vertical Category Rail + 4-Column Touch Grid ---------------- */}
-        <View style={[styles.rightPanel, { flex: rightPanelFlex, minWidth: 0 }]}>
+        <View
+          style={[styles.rightPanel, { flex: rightPanelFlex, minWidth: 0 }]}
+        >
           {/* Vertical Category Rail (No scrolling, touch Up/Down buttons) */}
-          <View style={[styles.categoryRailContainer, { width: categoryRailWidth }]}>
+          <View
+            style={[styles.categoryRailContainer, { width: categoryRailWidth }]}
+          >
             {/* Up / Previous Button for Item Groups */}
             <TouchableOpacity
               style={[
@@ -6810,9 +7060,9 @@ export default function PosBillingScreen({
                 groupPageIndex === 0
                   ? styles.railArrowBtnDisabled
                   : {
-                    backgroundColor: currentTheme.primary,
-                    borderColor: currentTheme.primary,
-                  },
+                      backgroundColor: currentTheme.primary,
+                      borderColor: currentTheme.primary,
+                    },
               ]}
               disabled={groupPageIndex === 0}
               onPress={() => setGroupPageIndex((prev) => Math.max(0, prev - 1))}
@@ -6922,9 +7172,9 @@ export default function PosBillingScreen({
                 groupPageIndex >= totalGroupPages - 1
                   ? styles.railArrowBtnDisabled
                   : {
-                    backgroundColor: currentTheme.primary,
-                    borderColor: currentTheme.primary,
-                  },
+                      backgroundColor: currentTheme.primary,
+                      borderColor: currentTheme.primary,
+                    },
               ]}
               disabled={groupPageIndex >= totalGroupPages - 1}
               onPress={() =>
@@ -7006,6 +7256,10 @@ export default function PosBillingScreen({
                     ];
                     const iCol = itemColors[pIdx % itemColors.length];
 
+                    const hasTileImage =
+                      isEnabled("EnableImageforTouchPad") &&
+                      !imageErrorCodes.current.has(prod.InventoryCode);
+
                     return (
                       <TouchableOpacity
                         key={prod.InventoryCode}
@@ -7016,80 +7270,90 @@ export default function PosBillingScreen({
                             borderColor: iCol.border,
                             width: tileWidthPct,
                             flexBasis: tileWidthPct,
+                            marginHorizontal: "0.4%",
                             minWidth: 0,
                             minHeight: tileHeight,
-                            paddingVertical: tileHeight < 68 ? 2 : 4,
-                            justifyContent: "space-between",
+                            paddingVertical: hasTileImage ? 0 : tileHeight < 68 ? 2 : 4,
+                            paddingHorizontal: hasTileImage ? 0 : 4,
+                            justifyContent: hasTileImage ? "flex-end" : "center",
+                            overflow: "hidden",
                           },
                         ]}
                         onPress={() => handleAddItem(prod)}
                         activeOpacity={0.85}
                       >
-                        {/* JAVITH 10-12-2026,SuMu: 4-column simple rectangular cards showing only product name & price (no images/icons). */}
-                        {isEnabled("EnableImageforTouchPad") && (
-                          <View
-                            style={[
-                              styles.touchTilePlaceholder,
-                              { height: tileImageHeight },
-                            ]}
-                          >
-                            {!imageErrorCodes.current.has(
-                              prod.InventoryCode,
-                            ) ? (
-                              <Image
-                                source={{
-                                  uri: `${API_URL}/api/inventory/image/${encodeURIComponent(prod.InventoryCode.trim())}`,
-                                }}
-                                style={{
-                                  width: "100%",
-                                  height: "100%",
-                                  borderRadius: 6,
-                                }}
-                                resizeMode="contain"
-                                onError={() => {
-                                  imageErrorCodes.current.add(
-                                    prod.InventoryCode,
-                                  );
-                                  setImageErrorTick((t) => t + 1); // trigger re-render to show icon
-                                }}
-                              />
-                            ) : (
-                              <MaterialCommunityIcons
-                                name={iconName}
-                                size={18}
-                                color="#64748b"
-                              />
-                            )}
-                          </View>
+                        {/* JAVITH 14-12-2026,SuMu: Full-bleed image + price badge when item has an image (VB.NET parity); clean Name + Price when no image. */}
+                        {hasTileImage ? (
+                          <>
+                            <Image
+                              source={{
+                                uri: `${API_URL}/api/inventory/image/${encodeURIComponent(prod.InventoryCode.trim())}`,
+                              }}
+                              style={{
+                                position: "absolute",
+                                top: 0,
+                                left: 0,
+                                right: 0,
+                                bottom: 0,
+                                width: "100%",
+                                height: "100%",
+                              }}
+                              resizeMode="cover"
+                              onError={() => {
+                                imageErrorCodes.current.add(
+                                  prod.InventoryCode,
+                                );
+                                setImageErrorTick((t) => t + 1);
+                              }}
+                            />
+                            <View
+                              style={{
+                                alignSelf: "flex-end",
+                                margin: 4,
+                                backgroundColor: "rgba(15, 23, 42, 0.84)",
+                                paddingHorizontal: 7,
+                                paddingVertical: 2,
+                                borderRadius: 5,
+                              }}
+                            >
+                              <Text
+                                style={[
+                                  styles.touchTilePrice,
+                                  { color: "#ffffff", fontSize: 11.5 },
+                                ]}
+                              >
+                                ${prod.SellingPrice.toFixed(2)}
+                              </Text>
+                            </View>
+                          </>
+                        ) : (
+                          <>
+                            <Text
+                              style={[
+                                styles.touchTileTitle,
+                                {
+                                  fontSize: tileFontSize,
+                                  lineHeight: tileLineHeight,
+                                  minHeight: tileLineHeight * 2,
+                                  marginTop: 1,
+                                },
+                              ]}
+                              numberOfLines={2}
+                            >
+                              {prod.Description}
+                            </Text>
+                            <View style={styles.touchTileBottomRow}>
+                              <Text
+                                style={[
+                                  styles.touchTilePrice,
+                                  { color: currentTheme.primary },
+                                ]}
+                              >
+                                ${prod.SellingPrice.toFixed(2)}
+                              </Text>
+                            </View>
+                          </>
                         )}
-
-                        {/* Product Name (2 Lines for Full Readability) */}
-                        <Text
-                          style={[
-                            styles.touchTileTitle,
-                            {
-                              fontSize: tileFontSize,
-                              lineHeight: tileLineHeight,
-                              minHeight: tileLineHeight * 2,
-                              marginTop: 1,
-                            },
-                          ]}
-                          numberOfLines={2}
-                        >
-                          {prod.Description}
-                        </Text>
-
-                        {/* Price Row */}
-                        <View style={styles.touchTileBottomRow}>
-                          <Text
-                            style={[
-                              styles.touchTilePrice,
-                              { color: currentTheme.primary },
-                            ]}
-                          >
-                            ${prod.SellingPrice.toFixed(2)}
-                          </Text>
-                        </View>
                       </TouchableOpacity>
                     );
                   })}
@@ -7162,7 +7426,7 @@ export default function PosBillingScreen({
                       style={[
                         styles.itemNavBtnText,
                         itemPageIndex >= totalItemPages - 1 &&
-                        styles.itemNavBtnTextDisabled,
+                          styles.itemNavBtnTextDisabled,
                       ]}
                     >
                       DOWN
@@ -7269,7 +7533,7 @@ export default function PosBillingScreen({
                   </Text>
                   {priceCheckResult.RetailPrice &&
                     priceCheckResult.RetailPrice >
-                    priceCheckResult.SellingPrice && (
+                      priceCheckResult.SellingPrice && (
                       <Text
                         style={{
                           fontSize: 12,
@@ -7282,10 +7546,10 @@ export default function PosBillingScreen({
                     )}
                 </View>
                 {/* JAVITH 09-12-2026,SuMu: Show promotion details or "No Active Promotions" in Price Check modal. */}
-                {((priceCheckResult as any).PromoName ||
-                  (priceCheckResult as any).PromotionName ||
-                  (priceCheckResult as any).EventDesc ||
-                  Number((priceCheckResult as any).PromoPrice || 0) > 0) ? (
+                {(priceCheckResult as any).PromoName ||
+                (priceCheckResult as any).PromotionName ||
+                (priceCheckResult as any).EventDesc ||
+                Number((priceCheckResult as any).PromoPrice || 0) > 0 ? (
                   <View
                     style={{
                       marginTop: 8,
@@ -7313,9 +7577,13 @@ export default function PosBillingScreen({
                         ? ` ($${Number((priceCheckResult as any).PromoPrice).toFixed(2)})`
                         : ""}
                     </Text>
-                    {((priceCheckResult as any).FromDate || (priceCheckResult as any).ToDate) && (
-                      <Text style={{ fontSize: 11, color: "#92400E", marginTop: 2 }}>
-                        Valid: {(priceCheckResult as any).FromDate || ""} - {(priceCheckResult as any).ToDate || ""}
+                    {((priceCheckResult as any).FromDate ||
+                      (priceCheckResult as any).ToDate) && (
+                      <Text
+                        style={{ fontSize: 11, color: "#92400E", marginTop: 2 }}
+                      >
+                        Valid: {(priceCheckResult as any).FromDate || ""} -{" "}
+                        {(priceCheckResult as any).ToDate || ""}
                       </Text>
                     )}
                   </View>
@@ -7331,7 +7599,13 @@ export default function PosBillingScreen({
                       borderColor: "#CBD5E1",
                     }}
                   >
-                    <Text style={{ fontSize: 12, fontWeight: "600", color: "#64748B" }}>
+                    <Text
+                      style={{
+                        fontSize: 12,
+                        fontWeight: "600",
+                        color: "#64748B",
+                      }}
+                    >
                       No Active Promotions
                     </Text>
                   </View>
@@ -7434,7 +7708,11 @@ export default function PosBillingScreen({
         customerCode={currentCustomer ? currentCustomer.CustomerCode : "CASH"}
         availableCredit={
           currentCustomer
-            ? Number(currentCustomer.availableCredit ?? currentCustomer.CreditLimit ?? 0)
+            ? Number(
+                currentCustomer.availableCredit ??
+                  currentCustomer.CreditLimit ??
+                  0,
+              )
             : undefined
         }
         backendUrl={API_URL}
@@ -7517,11 +7795,15 @@ export default function PosBillingScreen({
                 justifyContent: "space-between",
               }}
             >
-              <Text style={{ color: "#FFFFFF", fontSize: 17, fontWeight: "700" }}>
+              <Text
+                style={{ color: "#FFFFFF", fontSize: 17, fontWeight: "700" }}
+              >
                 Day End Notice
               </Text>
               <TouchableOpacity onPress={() => setDayEndPendingTerminals(null)}>
-                <Text style={{ color: "#FFFFFF", fontSize: 18, fontWeight: "700" }}>
+                <Text
+                  style={{ color: "#FFFFFF", fontSize: 18, fontWeight: "700" }}
+                >
                   ✕
                 </Text>
               </TouchableOpacity>
@@ -7609,7 +7891,8 @@ export default function PosBillingScreen({
                   lineHeight: 18,
                 }}
               >
-                Please complete settlement on all pending terminals before proceeding with Day End.
+                Please complete settlement on all pending terminals before
+                proceeding with Day End.
               </Text>
 
               <TouchableOpacity
@@ -7755,7 +8038,7 @@ export default function PosBillingScreen({
                   style={[
                     styles.payModeModalBtn,
                     selectedPayMode.toUpperCase() ===
-                    pm.PayMode.toUpperCase() && styles.payModeModalBtnActive,
+                      pm.PayMode.toUpperCase() && styles.payModeModalBtnActive,
                   ]}
                   onPress={() => {
                     setSelectedPayMode(pm.PayMode);
@@ -8177,7 +8460,7 @@ export default function PosBillingScreen({
               roundOff: nextSum.roundOff,
               netTotal: nextSum.grandTotal,
             }),
-          }).catch(() => { });
+          }).catch(() => {});
 
           showAlert(
             "Discount Applied",
@@ -8204,7 +8487,7 @@ export default function PosBillingScreen({
               roundOff: nextSum.roundOff,
               netTotal: nextSum.grandTotal,
             }),
-          }).catch(() => { });
+          }).catch(() => {});
         }}
         showAlert={showAlert}
       />
@@ -8361,12 +8644,32 @@ export default function PosBillingScreen({
                   activeOpacity={0.8}
                 >
                   <View style={styles.menuGridTileTop}>
-                    <MaterialCommunityIcons name="file-cancel-outline" size={20} color="#dc2626" />
-                    <View style={[styles.menuGridKeyPill, { backgroundColor: "#fee2e2" }]}>
-                      <Text style={[styles.menuGridKeyPillText, { color: "#b91c1c" }]}>F3</Text>
+                    <MaterialCommunityIcons
+                      name="file-cancel-outline"
+                      size={20}
+                      color="#dc2626"
+                    />
+                    <View
+                      style={[
+                        styles.menuGridKeyPill,
+                        { backgroundColor: "#fee2e2" },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.menuGridKeyPillText,
+                          { color: "#b91c1c" },
+                        ]}
+                      >
+                        F3
+                      </Text>
                     </View>
                   </View>
-                  <Text style={[styles.menuGridTileLabel, { color: "#7f1d1d" }]}>Void Bill</Text>
+                  <Text
+                    style={[styles.menuGridTileLabel, { color: "#7f1d1d" }]}
+                  >
+                    Void Bill
+                  </Text>
                 </TouchableOpacity>
 
                 {/* Sales Man */}
@@ -8379,9 +8682,17 @@ export default function PosBillingScreen({
                   activeOpacity={0.8}
                 >
                   <View style={styles.menuGridTileTop}>
-                    <MaterialCommunityIcons name="account-tie-outline" size={20} color="#7c3aed" />
+                    <MaterialCommunityIcons
+                      name="account-tie-outline"
+                      size={20}
+                      color="#7c3aed"
+                    />
                   </View>
-                  <Text style={[styles.menuGridTileLabel, { color: "#4c1d95" }]}>Sales Man</Text>
+                  <Text
+                    style={[styles.menuGridTileLabel, { color: "#4c1d95" }]}
+                  >
+                    Sales Man
+                  </Text>
                 </TouchableOpacity>
 
                 {/* F9 Exchange */}
@@ -8395,12 +8706,32 @@ export default function PosBillingScreen({
                   activeOpacity={0.8}
                 >
                   <View style={styles.menuGridTileTop}>
-                    <MaterialCommunityIcons name="swap-horizontal" size={20} color="#d97706" />
-                    <View style={[styles.menuGridKeyPill, { backgroundColor: "#fef3c7" }]}>
-                      <Text style={[styles.menuGridKeyPillText, { color: "#b45309" }]}>F9</Text>
+                    <MaterialCommunityIcons
+                      name="swap-horizontal"
+                      size={20}
+                      color="#d97706"
+                    />
+                    <View
+                      style={[
+                        styles.menuGridKeyPill,
+                        { backgroundColor: "#fef3c7" },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.menuGridKeyPillText,
+                          { color: "#b45309" },
+                        ]}
+                      >
+                        F9
+                      </Text>
                     </View>
                   </View>
-                  <Text style={[styles.menuGridTileLabel, { color: "#78350f" }]}>Exchange</Text>
+                  <Text
+                    style={[styles.menuGridTileLabel, { color: "#78350f" }]}
+                  >
+                    Exchange
+                  </Text>
                 </TouchableOpacity>
 
                 {/* Total Sales */}
@@ -8413,9 +8744,17 @@ export default function PosBillingScreen({
                   activeOpacity={0.8}
                 >
                   <View style={styles.menuGridTileTop}>
-                    <MaterialCommunityIcons name="chart-bar" size={20} color="#2563eb" />
+                    <MaterialCommunityIcons
+                      name="chart-bar"
+                      size={20}
+                      color="#2563eb"
+                    />
                   </View>
-                  <Text style={[styles.menuGridTileLabel, { color: "#1e3a8a" }]}>Total Sales</Text>
+                  <Text
+                    style={[styles.menuGridTileLabel, { color: "#1e3a8a" }]}
+                  >
+                    Total Sales
+                  </Text>
                 </TouchableOpacity>
 
                 {/* F1 RePrint */}
@@ -8428,12 +8767,32 @@ export default function PosBillingScreen({
                   activeOpacity={0.8}
                 >
                   <View style={styles.menuGridTileTop}>
-                    <MaterialCommunityIcons name="printer-outline" size={20} color="#059669" />
-                    <View style={[styles.menuGridKeyPill, { backgroundColor: "#d1fae5" }]}>
-                      <Text style={[styles.menuGridKeyPillText, { color: "#047857" }]}>F1</Text>
+                    <MaterialCommunityIcons
+                      name="printer-outline"
+                      size={20}
+                      color="#059669"
+                    />
+                    <View
+                      style={[
+                        styles.menuGridKeyPill,
+                        { backgroundColor: "#d1fae5" },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.menuGridKeyPillText,
+                          { color: "#047857" },
+                        ]}
+                      >
+                        F1
+                      </Text>
                     </View>
                   </View>
-                  <Text style={[styles.menuGridTileLabel, { color: "#064e3b" }]}>RePrint</Text>
+                  <Text
+                    style={[styles.menuGridTileLabel, { color: "#064e3b" }]}
+                  >
+                    RePrint
+                  </Text>
                 </TouchableOpacity>
               </View>
 
@@ -8457,9 +8816,17 @@ export default function PosBillingScreen({
                   activeOpacity={0.8}
                 >
                   <View style={styles.menuGridTileTop}>
-                    <MaterialCommunityIcons name="printer-check" size={20} color="#059669" />
+                    <MaterialCommunityIcons
+                      name="printer-check"
+                      size={20}
+                      color="#059669"
+                    />
                   </View>
-                  <Text style={[styles.menuGridTileLabel, { color: "#064e3b" }]}>Print ON</Text>
+                  <Text
+                    style={[styles.menuGridTileLabel, { color: "#064e3b" }]}
+                  >
+                    Print ON
+                  </Text>
                 </TouchableOpacity>
 
                 {/* Print OFF */}
@@ -8480,9 +8847,17 @@ export default function PosBillingScreen({
                   activeOpacity={0.8}
                 >
                   <View style={styles.menuGridTileTop}>
-                    <MaterialCommunityIcons name="printer-off-outline" size={20} color="#059669" />
+                    <MaterialCommunityIcons
+                      name="printer-off-outline"
+                      size={20}
+                      color="#059669"
+                    />
                   </View>
-                  <Text style={[styles.menuGridTileLabel, { color: "#064e3b" }]}>Print OFF</Text>
+                  <Text
+                    style={[styles.menuGridTileLabel, { color: "#064e3b" }]}
+                  >
+                    Print OFF
+                  </Text>
                 </TouchableOpacity>
 
                 {/* Settlement */}
@@ -8495,9 +8870,17 @@ export default function PosBillingScreen({
                   activeOpacity={0.8}
                 >
                   <View style={styles.menuGridTileTop}>
-                    <MaterialCommunityIcons name="calculator-variant-outline" size={20} color="#2563eb" />
+                    <MaterialCommunityIcons
+                      name="calculator-variant-outline"
+                      size={20}
+                      color="#2563eb"
+                    />
                   </View>
-                  <Text style={[styles.menuGridTileLabel, { color: "#1e3a8a" }]}>Settlement</Text>
+                  <Text
+                    style={[styles.menuGridTileLabel, { color: "#1e3a8a" }]}
+                  >
+                    Settlement
+                  </Text>
                 </TouchableOpacity>
 
                 {/* F11 Price Change */}
@@ -8510,12 +8893,32 @@ export default function PosBillingScreen({
                   activeOpacity={0.8}
                 >
                   <View style={styles.menuGridTileTop}>
-                    <MaterialCommunityIcons name="tag-edit-outline" size={20} color="#d97706" />
-                    <View style={[styles.menuGridKeyPill, { backgroundColor: "#fef3c7" }]}>
-                      <Text style={[styles.menuGridKeyPillText, { color: "#b45309" }]}>F11</Text>
+                    <MaterialCommunityIcons
+                      name="tag-edit-outline"
+                      size={20}
+                      color="#d97706"
+                    />
+                    <View
+                      style={[
+                        styles.menuGridKeyPill,
+                        { backgroundColor: "#fef3c7" },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.menuGridKeyPillText,
+                          { color: "#b45309" },
+                        ]}
+                      >
+                        F11
+                      </Text>
                     </View>
                   </View>
-                  <Text style={[styles.menuGridTileLabel, { color: "#78350f" }]}>Price Change</Text>
+                  <Text
+                    style={[styles.menuGridTileLabel, { color: "#78350f" }]}
+                  >
+                    Price Change
+                  </Text>
                 </TouchableOpacity>
 
                 {/* Paymode Change */}
@@ -8528,12 +8931,32 @@ export default function PosBillingScreen({
                   activeOpacity={0.8}
                 >
                   <View style={styles.menuGridTileTop}>
-                    <MaterialCommunityIcons name="credit-card-sync-outline" size={20} color="#0891b2" />
-                    <View style={[styles.menuGridKeyPill, { backgroundColor: "#cffafe" }]}>
-                      <Text style={[styles.menuGridKeyPillText, { color: "#0e7490" }]}>Shft+PgDn</Text>
+                    <MaterialCommunityIcons
+                      name="credit-card-sync-outline"
+                      size={20}
+                      color="#0891b2"
+                    />
+                    <View
+                      style={[
+                        styles.menuGridKeyPill,
+                        { backgroundColor: "#cffafe" },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.menuGridKeyPillText,
+                          { color: "#0e7490" },
+                        ]}
+                      >
+                        Shft+PgDn
+                      </Text>
                     </View>
                   </View>
-                  <Text style={[styles.menuGridTileLabel, { color: "#164e63" }]}>Paymode Chg</Text>
+                  <Text
+                    style={[styles.menuGridTileLabel, { color: "#164e63" }]}
+                  >
+                    Paymode Chg
+                  </Text>
                 </TouchableOpacity>
               </View>
 
@@ -8549,12 +8972,32 @@ export default function PosBillingScreen({
                   activeOpacity={0.8}
                 >
                   <View style={styles.menuGridTileTop}>
-                    <MaterialCommunityIcons name="cash-minus" size={20} color="#0891b2" />
-                    <View style={[styles.menuGridKeyPill, { backgroundColor: "#cffafe" }]}>
-                      <Text style={[styles.menuGridKeyPillText, { color: "#0e7490" }]}>Ctrl+E</Text>
+                    <MaterialCommunityIcons
+                      name="cash-minus"
+                      size={20}
+                      color="#0891b2"
+                    />
+                    <View
+                      style={[
+                        styles.menuGridKeyPill,
+                        { backgroundColor: "#cffafe" },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.menuGridKeyPillText,
+                          { color: "#0e7490" },
+                        ]}
+                      >
+                        Ctrl+E
+                      </Text>
                     </View>
                   </View>
-                  <Text style={[styles.menuGridTileLabel, { color: "#164e63" }]}>Expenses</Text>
+                  <Text
+                    style={[styles.menuGridTileLabel, { color: "#164e63" }]}
+                  >
+                    Expenses
+                  </Text>
                 </TouchableOpacity>
 
                 {/* F5 Discount */}
@@ -8586,12 +9029,32 @@ export default function PosBillingScreen({
                   activeOpacity={0.8}
                 >
                   <View style={styles.menuGridTileTop}>
-                    <MaterialCommunityIcons name="percent-outline" size={20} color="#d97706" />
-                    <View style={[styles.menuGridKeyPill, { backgroundColor: "#fef3c7" }]}>
-                      <Text style={[styles.menuGridKeyPillText, { color: "#b45309" }]}>F5</Text>
+                    <MaterialCommunityIcons
+                      name="percent-outline"
+                      size={20}
+                      color="#d97706"
+                    />
+                    <View
+                      style={[
+                        styles.menuGridKeyPill,
+                        { backgroundColor: "#fef3c7" },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.menuGridKeyPillText,
+                          { color: "#b45309" },
+                        ]}
+                      >
+                        F5
+                      </Text>
                     </View>
                   </View>
-                  <Text style={[styles.menuGridTileLabel, { color: "#78350f" }]}>Discount</Text>
+                  <Text
+                    style={[styles.menuGridTileLabel, { color: "#78350f" }]}
+                  >
+                    Discount
+                  </Text>
                 </TouchableOpacity>
 
                 {/* Denomination Check */}
@@ -8604,9 +9067,17 @@ export default function PosBillingScreen({
                   activeOpacity={0.8}
                 >
                   <View style={styles.menuGridTileTop}>
-                    <MaterialCommunityIcons name="cash-multiple" size={20} color="#2563eb" />
+                    <MaterialCommunityIcons
+                      name="cash-multiple"
+                      size={20}
+                      color="#2563eb"
+                    />
                   </View>
-                  <Text style={[styles.menuGridTileLabel, { color: "#1e3a8a" }]}>Denomination</Text>
+                  <Text
+                    style={[styles.menuGridTileLabel, { color: "#1e3a8a" }]}
+                  >
+                    Denomination
+                  </Text>
                 </TouchableOpacity>
 
                 {/* F12 Auto / Manual Toggle */}
@@ -8617,10 +9088,10 @@ export default function PosBillingScreen({
                     isAutoMode
                       ? styles.menuGridTileActiveBorder
                       : {
-                        borderColor: "#f59e0b",
-                        borderWidth: 2,
-                        backgroundColor: "#fffbeb",
-                      },
+                          borderColor: "#f59e0b",
+                          borderWidth: 2,
+                          backgroundColor: "#fffbeb",
+                        },
                   ]}
                   onPress={() => {
                     setShowMoreMenuModal(false);
@@ -8630,15 +9101,36 @@ export default function PosBillingScreen({
                 >
                   <View style={styles.menuGridTileTop}>
                     <MaterialCommunityIcons
-                      name={isAutoMode ? "lightning-bolt" : "hand-back-right-outline"}
+                      name={
+                        isAutoMode
+                          ? "lightning-bolt"
+                          : "hand-back-right-outline"
+                      }
                       size={20}
                       color={isAutoMode ? "#059669" : "#d97706"}
                     />
-                    <View style={[styles.menuGridKeyPill, { backgroundColor: isAutoMode ? "#d1fae5" : "#fef3c7" }]}>
-                      <Text style={[styles.menuGridKeyPillText, { color: isAutoMode ? "#047857" : "#b45309" }]}>F12</Text>
+                    <View
+                      style={[
+                        styles.menuGridKeyPill,
+                        { backgroundColor: isAutoMode ? "#d1fae5" : "#fef3c7" },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.menuGridKeyPillText,
+                          { color: isAutoMode ? "#047857" : "#b45309" },
+                        ]}
+                      >
+                        F12
+                      </Text>
                     </View>
                   </View>
-                  <Text style={[styles.menuGridTileLabel, { color: isAutoMode ? "#064e3b" : "#92400e" }]}>
+                  <Text
+                    style={[
+                      styles.menuGridTileLabel,
+                      { color: isAutoMode ? "#064e3b" : "#92400e" },
+                    ]}
+                  >
                     {isAutoMode ? "Auto Mode" : "Manual"}
                   </Text>
                 </TouchableOpacity>
@@ -8650,12 +9142,32 @@ export default function PosBillingScreen({
                   activeOpacity={0.8}
                 >
                   <View style={styles.menuGridTileTop}>
-                    <MaterialCommunityIcons name="inbox-arrow-up-outline" size={20} color="#059669" />
-                    <View style={[styles.menuGridKeyPill, { backgroundColor: "#d1fae5" }]}>
-                      <Text style={[styles.menuGridKeyPillText, { color: "#047857" }]}>PgUp</Text>
+                    <MaterialCommunityIcons
+                      name="inbox-arrow-up-outline"
+                      size={20}
+                      color="#059669"
+                    />
+                    <View
+                      style={[
+                        styles.menuGridKeyPill,
+                        { backgroundColor: "#d1fae5" },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.menuGridKeyPillText,
+                          { color: "#047857" },
+                        ]}
+                      >
+                        PgUp
+                      </Text>
                     </View>
                   </View>
-                  <Text style={[styles.menuGridTileLabel, { color: "#064e3b" }]}>Cash Drawer</Text>
+                  <Text
+                    style={[styles.menuGridTileLabel, { color: "#064e3b" }]}
+                  >
+                    Cash Drawer
+                  </Text>
                 </TouchableOpacity>
               </View>
 
@@ -8739,9 +9251,17 @@ export default function PosBillingScreen({
                   activeOpacity={0.8}
                 >
                   <View style={styles.menuGridTileTop}>
-                    <MaterialCommunityIcons name="calendar-check-outline" size={20} color="#2563eb" />
+                    <MaterialCommunityIcons
+                      name="calendar-check-outline"
+                      size={20}
+                      color="#2563eb"
+                    />
                   </View>
-                  <Text style={[styles.menuGridTileLabel, { color: "#1e3a8a" }]}>Day End</Text>
+                  <Text
+                    style={[styles.menuGridTileLabel, { color: "#1e3a8a" }]}
+                  >
+                    Day End
+                  </Text>
                 </TouchableOpacity>
 
                 {/* Reset */}
@@ -8762,9 +9282,17 @@ export default function PosBillingScreen({
                   activeOpacity={0.8}
                 >
                   <View style={styles.menuGridTileTop}>
-                    <MaterialCommunityIcons name="refresh" size={20} color="#dc2626" />
+                    <MaterialCommunityIcons
+                      name="refresh"
+                      size={20}
+                      color="#dc2626"
+                    />
                   </View>
-                  <Text style={[styles.menuGridTileLabel, { color: "#7f1d1d" }]}>Reset</Text>
+                  <Text
+                    style={[styles.menuGridTileLabel, { color: "#7f1d1d" }]}
+                  >
+                    Reset
+                  </Text>
                 </TouchableOpacity>
 
                 {/* Refund */}
@@ -8778,9 +9306,17 @@ export default function PosBillingScreen({
                   activeOpacity={0.8}
                 >
                   <View style={styles.menuGridTileTop}>
-                    <MaterialCommunityIcons name="cash-refund" size={20} color="#dc2626" />
+                    <MaterialCommunityIcons
+                      name="cash-refund"
+                      size={20}
+                      color="#dc2626"
+                    />
                   </View>
-                  <Text style={[styles.menuGridTileLabel, { color: "#7f1d1d" }]}>Refund</Text>
+                  <Text
+                    style={[styles.menuGridTileLabel, { color: "#7f1d1d" }]}
+                  >
+                    Refund
+                  </Text>
                 </TouchableOpacity>
 
                 {/* Customer Receipts */}
@@ -8793,9 +9329,17 @@ export default function PosBillingScreen({
                   activeOpacity={0.8}
                 >
                   <View style={styles.menuGridTileTop}>
-                    <MaterialCommunityIcons name="receipt-text-outline" size={20} color="#7c3aed" />
+                    <MaterialCommunityIcons
+                      name="receipt-text-outline"
+                      size={20}
+                      color="#7c3aed"
+                    />
                   </View>
-                  <Text style={[styles.menuGridTileLabel, { color: "#4c1d95" }]}>Cust Receipts</Text>
+                  <Text
+                    style={[styles.menuGridTileLabel, { color: "#4c1d95" }]}
+                  >
+                    Cust Receipts
+                  </Text>
                 </TouchableOpacity>
 
                 {/* F8 Member */}
@@ -8816,12 +9360,32 @@ export default function PosBillingScreen({
                   activeOpacity={0.8}
                 >
                   <View style={styles.menuGridTileTop}>
-                    <MaterialCommunityIcons name="account-star-outline" size={20} color="#7c3aed" />
-                    <View style={[styles.menuGridKeyPill, { backgroundColor: "#ede9fe" }]}>
-                      <Text style={[styles.menuGridKeyPillText, { color: "#6d28d9" }]}>F8</Text>
+                    <MaterialCommunityIcons
+                      name="account-star-outline"
+                      size={20}
+                      color="#7c3aed"
+                    />
+                    <View
+                      style={[
+                        styles.menuGridKeyPill,
+                        { backgroundColor: "#ede9fe" },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.menuGridKeyPillText,
+                          { color: "#6d28d9" },
+                        ]}
+                      >
+                        F8
+                      </Text>
                     </View>
                   </View>
-                  <Text style={[styles.menuGridTileLabel, { color: "#4c1d95" }]}>Member</Text>
+                  <Text
+                    style={[styles.menuGridTileLabel, { color: "#4c1d95" }]}
+                  >
+                    Member
+                  </Text>
                 </TouchableOpacity>
               </View>
 
@@ -8840,9 +9404,18 @@ export default function PosBillingScreen({
                   activeOpacity={0.8}
                 >
                   <View style={styles.menuGridTileTop}>
-                    <MaterialCommunityIcons name="cloud-upload-outline" size={20} color="#0891b2" />
+                    <MaterialCommunityIcons
+                      name="cloud-upload-outline"
+                      size={20}
+                      color="#0891b2"
+                    />
                   </View>
-                  <Text style={[styles.menuGridTileLabelSmall, { color: "#164e63" }]}>
+                  <Text
+                    style={[
+                      styles.menuGridTileLabelSmall,
+                      { color: "#164e63" },
+                    ]}
+                  >
                     Upload Offline
                   </Text>
                 </TouchableOpacity>
@@ -8857,9 +9430,17 @@ export default function PosBillingScreen({
                   activeOpacity={0.8}
                 >
                   <View style={styles.menuGridTileTop}>
-                    <MaterialCommunityIcons name="barcode-scan" size={20} color="#d97706" />
+                    <MaterialCommunityIcons
+                      name="barcode-scan"
+                      size={20}
+                      color="#d97706"
+                    />
                   </View>
-                  <Text style={[styles.menuGridTileLabel, { color: "#78350f" }]}>Price Check</Text>
+                  <Text
+                    style={[styles.menuGridTileLabel, { color: "#78350f" }]}
+                  >
+                    Price Check
+                  </Text>
                 </TouchableOpacity>
 
                 {/* Repeat Item (Ctrl + X / subRepeatItem) */}
@@ -8872,12 +9453,32 @@ export default function PosBillingScreen({
                   activeOpacity={0.8}
                 >
                   <View style={styles.menuGridTileTop}>
-                    <MaterialCommunityIcons name="repeat" size={20} color="#0891b2" />
-                    <View style={[styles.menuGridKeyPill, { backgroundColor: "#cffafe" }]}>
-                      <Text style={[styles.menuGridKeyPillText, { color: "#0e7490" }]}>Ctrl+X</Text>
+                    <MaterialCommunityIcons
+                      name="repeat"
+                      size={20}
+                      color="#0891b2"
+                    />
+                    <View
+                      style={[
+                        styles.menuGridKeyPill,
+                        { backgroundColor: "#cffafe" },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.menuGridKeyPillText,
+                          { color: "#0e7490" },
+                        ]}
+                      >
+                        Ctrl+X
+                      </Text>
                     </View>
                   </View>
-                  <Text style={[styles.menuGridTileLabel, { color: "#164e63" }]}>Repeat Item</Text>
+                  <Text
+                    style={[styles.menuGridTileLabel, { color: "#164e63" }]}
+                  >
+                    Repeat Item
+                  </Text>
                 </TouchableOpacity>
 
                 {/* Close (Red/Rose Button) */}
@@ -8886,7 +9487,11 @@ export default function PosBillingScreen({
                   onPress={() => setShowMoreMenuModal(false)}
                   activeOpacity={0.8}
                 >
-                  <MaterialCommunityIcons name="close-circle-outline" size={20} color="#ffffff" />
+                  <MaterialCommunityIcons
+                    name="close-circle-outline"
+                    size={20}
+                    color="#ffffff"
+                  />
                   <Text style={styles.menuGridTileCloseText}>Close</Text>
                 </TouchableOpacity>
 
@@ -9177,9 +9782,9 @@ const styles = StyleSheet.create({
     fontFamily: FONT_FAMILY,
     ...(Platform.OS === "web"
       ? {
-        height: "100vh",
-        userSelect: "none",
-      }
+          height: "100vh",
+          userSelect: "none",
+        }
       : {}),
   },
 
@@ -9403,7 +10008,9 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   skuDescBox: {
-    width: 350,
+    flex: 1,
+    minWidth: 110,
+    maxWidth: 350,
     height: 36,
     backgroundColor: "#FFFBEB",
     borderRadius: 6,
@@ -9676,9 +10283,9 @@ const styles = StyleSheet.create({
     flex: 1,
     ...(Platform.OS === "web"
       ? {
-        scrollbarWidth: "none" as any,
-        msOverflowStyle: "none" as any,
-      }
+          scrollbarWidth: "none" as any,
+          msOverflowStyle: "none" as any,
+        }
       : {}),
   },
   tableRow: {
@@ -9778,19 +10385,19 @@ const styles = StyleSheet.create({
     backgroundColor: "#f8fafc",
     borderTopWidth: 1,
     borderTopColor: "#e2e8f0",
-    paddingHorizontal: 6,
-    paddingVertical: 4,
-    gap: 5,
+    paddingHorizontal: 5,
+    paddingVertical: 3,
+    gap: 4,
   },
   summaryChip: {
     flex: 1,
     minWidth: 0,
     flexDirection: "row",
-    height: 28,
+    height: 23,
     backgroundColor: "#ffffff",
     borderWidth: 1,
     borderColor: "#cbd5e1",
-    borderRadius: 5,
+    borderRadius: 4,
     paddingHorizontal: 3,
     alignItems: "center",
     justifyContent: "center",
@@ -9802,13 +10409,13 @@ const styles = StyleSheet.create({
     elevation: 1,
   },
   summaryChipLabel: {
-    fontSize: 10.5,
+    fontSize: 9.5,
     fontWeight: "800",
     color: "#475569",
     fontFamily: FONT_FAMILY,
   },
   summaryChipVal: {
-    fontSize: 11.5,
+    fontSize: 10.5,
     fontWeight: "900",
     color: "#0f172a",
     fontFamily: FONT_MONO,
@@ -9831,25 +10438,28 @@ const styles = StyleSheet.create({
   lowerControlBlock: {
     flexDirection: "row",
     height: 195,
+    marginTop: 0,
     gap: 6,
   },
 
   // 12 Actions Grid (4 rows x 3 columns)
   actionGrid: {
-    flex: 1.3,
+    flex: 1.5,
     flexDirection: "row",
     flexWrap: "wrap",
-    gap: 3,
+    justifyContent: "space-between",
     alignContent: "space-between",
+    rowGap: 4,
+    columnGap: 0,
   },
   posBtn: {
-    width: "31%",
+    width: "32.4%",
     minHeight: 38,
-    height: "23.5%",
+    height: "23.4%",
     borderRadius: 8,
     justifyContent: "center",
     alignItems: "center",
-    paddingHorizontal: 3,
+    paddingHorizontal: 4,
     position: "relative",
     borderWidth: 1,
     borderColor: "rgba(0, 0, 0, 0.08)",
@@ -9860,15 +10470,15 @@ const styles = StyleSheet.create({
     elevation: 1,
   },
   posBtnIcon: {
-    marginBottom: 0,
+    marginBottom: 1,
   },
   posBtnTitle: {
-    fontSize: 10.5,
+    fontSize: 11,
     fontWeight: "800",
     color: "#ffffff",
     textAlign: "center",
     fontFamily: FONT_FAMILY,
-    lineHeight: 12,
+    lineHeight: 13,
     letterSpacing: 0.2,
   },
   posBtnTitleActive: {
@@ -9929,7 +10539,7 @@ const styles = StyleSheet.create({
 
   // Net Total to Pay Hero Display
   netTotalBox: {
-    flex: 1.5,
+    flex: 1.15,
     backgroundColor: "#0e4a2a", // Deep luxury forest green
     borderRadius: 10,
     padding: 10,
@@ -10053,15 +10663,18 @@ const styles = StyleSheet.create({
 
   // 4x4 Numpad
   numpadGrid: {
-    flex: 1.2,
+    flex: 1.28,
     flexDirection: "row",
     flexWrap: "wrap",
-    gap: 4,
+    justifyContent: "space-between",
+    alignContent: "space-between",
+    rowGap: 4,
+    columnGap: 0,
   },
   numKey: {
-    width: "23%",
+    width: "24%",
     minHeight: 38,
-    height: "23.5%",
+    height: "23.4%",
     backgroundColor: "#ffffff",
     borderRadius: 6,
     borderWidth: 1,
@@ -10077,7 +10690,7 @@ const styles = StyleSheet.create({
     borderColor: "#155d36",
   },
   numKeyText: {
-    fontSize: 16,
+    fontSize: 17,
     fontWeight: "800",
     color: "#0f172a",
     fontFamily: FONT_FAMILY,
@@ -10202,7 +10815,8 @@ const styles = StyleSheet.create({
   touchTilesContainer: {
     flexDirection: "row",
     flexWrap: "wrap",
-    gap: 5,
+    rowGap: 5,
+    columnGap: 0,
     paddingBottom: 4,
   },
   touchTile: {

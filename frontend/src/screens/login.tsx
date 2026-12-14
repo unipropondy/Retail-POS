@@ -20,6 +20,7 @@ import {
   Modal,
   ScrollView,
   Animated,
+  Image,
 } from "react-native";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import ThemeModal from "../components/ThemeModal";
@@ -553,18 +554,11 @@ export default function LoginScreen({
         ]}
       >
         <View style={styles.brandRow}>
-          <View
-            style={[
-              styles.brandIconBox,
-              { backgroundColor: currentTheme.primary },
-            ]}
-          >
-            <MaterialCommunityIcons
-              name="storefront-outline"
-              size={22}
-              color="#ffffff"
-            />
-          </View>
+          <Image
+            source={require("../../assets/app_logo.png")}
+            style={{ width: 38, height: 38, borderRadius: 10 }}
+            resizeMode="contain"
+          />
           <View>
             <Text
               style={[

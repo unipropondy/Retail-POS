@@ -129,6 +129,7 @@ function openCustomerDisplayWindow(url, isAutoLaunch = false) {
     frame: !isSecondMonitor,
     alwaysOnTop: isSecondMonitor,
     autoHideMenuBar: true,
+    icon: path.join(__dirname, 'icon.png'),
     title: 'Retail POS - Customer Display',
     webPreferences: {
       nodeIntegration: false,
@@ -158,6 +159,7 @@ function createMainWindow() {
     maximizable: true,
     resizable: true,
     autoHideMenuBar: true,
+    icon: path.join(__dirname, 'icon.png'),
     title: 'Retail POS',
     backgroundColor: '#f4f6f8',
     webPreferences: {

@@ -1465,9 +1465,10 @@ const styles = StyleSheet.create({
   },
   bodySplit: {
     flex: 1,
+    minHeight: 0,
     flexDirection: 'row',
-    padding: 14,
-    gap: 14,
+    padding: 12,
+    gap: 12,
     backgroundColor: '#F8FAFC',
   },
 
@@ -1700,15 +1701,17 @@ const styles = StyleSheet.create({
   // Controls Row: Quick Cash Presets + Modern 4x4 Keypad
   controlsRow: {
     flex: 1,
-    minHeight: 280,
+    minHeight: 190,
     flexDirection: 'row',
-    gap: 10,
+    gap: 8,
   },
   presetsStack: {
-    width: 124,
+    width: '24%',
+    minWidth: 88,
+    maxWidth: 124,
     display: 'flex',
     flexDirection: 'column',
-    gap: 8,
+    gap: 6,
     justifyContent: 'space-between',
   },
   presetCashBtn: {

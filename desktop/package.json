@@ -20,7 +20,9 @@
     },
     "files": [
       "main.js",
-      "package.json"
+      "package.json",
+      "icon.png",
+      "icon.ico"
     ],
     "extraResources": [
       {
@@ -38,6 +40,7 @@
       }
     ],
     "win": {
+      "icon": "icon.ico",
       "target": [
         "dir",
         "nsis"
@@ -45,7 +48,10 @@
     },
     "nsis": {
       "oneClick": false,
-      "allowToChangeInstallationDirectory": true
+      "allowToChangeInstallationDirectory": true,
+      "installerIcon": "icon.ico",
+      "uninstallerIcon": "icon.ico",
+      "installerHeaderIcon": "icon.ico"
     }
   }
 }
