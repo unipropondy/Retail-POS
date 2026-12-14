@@ -233,27 +233,27 @@ export default function PosBillingScreen({
     38,
     Math.min(44, Math.round(viewportHeight * 0.048)),
   );
-  const categoryRailWidth = Math.max(
-    82,
-    Math.min(116, Math.round(viewportWidth * 0.075)),
-  );
+  const categoryRailWidth =
+    viewportWidth < 1200
+      ? 96
+      : Math.max(88, Math.min(108, Math.round(viewportWidth * 0.075)));
   const tileColumns = viewportWidth < 760 ? 2 : viewportWidth < 1080 ? 3 : 4;
   const tileWidthPct =
     tileColumns === 2 ? "49.2%" : tileColumns === 3 ? "32.5%" : "24.2%";
   const tileHeight = Math.max(
-    64,
-    Math.min(84, Math.round((viewportHeight - topBarHeight - 90) / 7.5)),
+    54,
+    Math.min(70, Math.round((viewportHeight - topBarHeight - 90) / 9)),
   );
   const tileImageHeight = Math.max(
-    20,
-    Math.min(34, Math.round(tileHeight * 0.36)),
+    18,
+    Math.min(28, Math.round(tileHeight * 0.36)),
   );
-  const tileFontSize = tileHeight < 70 ? 8.5 : tileHeight < 74 ? 9 : 9.5;
-  const tileLineHeight = tileHeight < 70 ? 10.5 : tileHeight < 74 ? 11 : 12;
+  const tileFontSize = tileHeight < 62 ? 8.5 : 9;
+  const tileLineHeight = tileHeight < 62 ? 10.5 : 11;
   const leftPanelFlex =
-    viewportWidth < 1024 ? 1.52 : viewportWidth < 1200 ? 1.65 : 1.82;
+    viewportWidth < 1024 ? 1.65 : viewportWidth < 1200 ? 1.75 : 1.9;
   const rightPanelFlex =
-    viewportWidth < 1024 ? 1.08 : viewportWidth < 1200 ? 1.05 : 1.0;
+    viewportWidth < 1024 ? 1.0 : viewportWidth < 1200 ? 1.0 : 0.98;
   const lowerBlockHeight = Math.max(
     188,
     Math.min(238, Math.round(viewportHeight * 0.295)),
