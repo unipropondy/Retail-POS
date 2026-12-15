@@ -1011,16 +1011,22 @@ export default function VoidBillModal({
                         cashier: h.CashierID || activeCashier,
                         counter: h.TerminalCode || activeTerminal,
                         salesman: h.LocationCode || activeLocation,
+                        // JAVITH 15-12-2026,SuMu: Include item/bill/member discount breakdown and roundOff on void receipt print.
                         items: items.map((it: any) => ({
                           code: it.InventoryCode,
                           description: it.Description,
                           qty: it.Qty,
                           price: it.Price,
+                          disc: it.Discount || 0,
                           amount: it.NetAmount,
                         })),
                         subTotal: h.TotalValue || h.NetTotal,
-                        discount: h.TotalDiscount || 0,
+                        discount: h.DetailDiscount || 0,
+                        billDiscount: h.NetDiscountAmount || 0,
+                        memberDiscount: h.MemberDiscount || 0,
+                        roundOff: h.RoundOff || 0,
                         tax: h.Gst || 0,
+                        gstType: h.GstType || "Z",
                         grandTotal: h.NetTotal,
                         payments: payments.map((p: any) => ({
                           mode: p.PayMode,

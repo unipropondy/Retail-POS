@@ -1226,7 +1226,13 @@ export default function ViewBillModal({
                       hdrAny.detailDiscount ?? billItems.reduce((s, it) => s + Number(it.discount || 0), 0),
                     );
                     const memberDisc = Number(hdrAny.memberDiscount || 0);
-                    const billDisc = Number(hdrAny.netDiscountAmount || 0);
+                    // JAVITH 15-12-2026,SuMu: Separate Voucher Discount $ from Bill Discount $ in Receipt Preview (parity with clsPrint.vb).
+                    const voucherDisc = Number(hdrAny.voucherDiscount || 0);
+                    const billDisc = Number(
+                      hdrAny.billDiscount !== undefined
+                        ? hdrAny.billDiscount
+                        : Math.max(0, Number(hdrAny.netDiscountAmount || 0) - voucherDisc),
+                    );
                     const gstType = String(hdrAny.gstType || billCompany?.taxType || "Z").toUpperCase();
                     const taxPerc = Number(billCompany?.taxPerc || 0);
                     const hasNonTax = billItems.some(
@@ -1309,6 +1315,12 @@ export default function ViewBillModal({
                           <View style={styles.receiptRow}>
                             <Text style={styles.receiptRowLabel}>Bill Discount $ :</Text>
                             <Text style={styles.receiptRowVal}>-${billDisc.toFixed(2)}</Text>
+                          </View>
+                        )}
+                        {voucherDisc > 0 && (
+                          <View style={styles.receiptRow}>
+                            <Text style={styles.receiptRowLabel}>Voucher Discount $:</Text>
+                            <Text style={styles.receiptRowVal}>-${voucherDisc.toFixed(2)}</Text>
                           </View>
                         )}
                         {billHeader.gst > 0 && gstType !== "Z" && (

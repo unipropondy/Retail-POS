@@ -1097,6 +1097,22 @@ router.get("/:invoiceNo", async (req, res) => {
     const payModeSummaryText =
       payModesList.map((p) => p.payMode).join(" , ") || "CASH";
 
+    // JAVITH 15-12-2026,SuMu: Query voucher discount total from tblVoucherDiscountDetailCur so reprint/preview separates bill vs voucher discount.
+    let voucherDiscountTotal = 0;
+    try {
+      const vDiscRes = await pool
+        .request()
+        .input("vInv", sql.VarChar(30), cleanInv)
+        .query(`
+          SELECT ISNULL(SUM(ISNULL(VoucherTotal, 0)), 0) AS VoucherDiscount
+          FROM tblVoucherDiscountDetailCur
+          WHERE RTRIM(LTRIM(InvoiceNo)) = @vInv
+        `);
+      voucherDiscountTotal = Number(vDiscRes.recordset[0]?.VoucherDiscount || 0);
+    } catch {}
+    const rawNetDiscountAmount = Number(header.NetDiscountAmount || 0);
+    const pureBillDiscount = Math.max(0, Number((rawNetDiscountAmount - voucherDiscountTotal).toFixed(2)));
+
     let company = null;
     try {
       const compRes = await pool.request().query("SELECT TOP 1 * FROM tblMaCompany");
@@ -1132,7 +1148,9 @@ router.get("/:invoiceNo", async (req, res) => {
         gstType: String(header.GstType || company?.taxType || "Z").trim().toUpperCase(),
         totalDiscount: Number(header.TotalDiscount),
         detailDiscount: Number(header.DetailDiscount || 0),
-        netDiscountAmount: Number(header.NetDiscountAmount || 0),
+        netDiscountAmount: rawNetDiscountAmount,
+        billDiscount: pureBillDiscount,
+        voucherDiscount: voucherDiscountTotal,
         memberDiscount: Number(header.MemberDiscount || 0),
         cashierId: header.CashierID,
         customerCode: header.CustomerCode,

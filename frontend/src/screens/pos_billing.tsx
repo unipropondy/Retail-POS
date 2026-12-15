@@ -4264,14 +4264,20 @@ export default function PosBillingScreen({
               h.detailDiscount !== undefined
                 ? h.detailDiscount
                 : h.DetailDiscount || 0,
+            // JAVITH 15-12-2026,SuMu: Separate billDiscount and voucherDiscount on reprint so both lines print accurately.
             billDiscount:
-              h.netDiscountAmount !== undefined
-                ? h.netDiscountAmount
-                : h.NetDiscountAmount || 0,
+              h.billDiscount !== undefined
+                ? h.billDiscount
+                : Math.max(
+                    0,
+                    Number(h.netDiscountAmount ?? h.NetDiscountAmount ?? 0) -
+                      Number(h.voucherDiscount || 0),
+                  ),
             memberDiscount:
               h.memberDiscount !== undefined
                 ? h.memberDiscount
                 : h.MemberDiscount || 0,
+            voucherDiscount: Number(h.voucherDiscount || 0),
             roundOff: h.roundOff !== undefined ? h.roundOff : h.RoundOff || 0,
             customerCode: h.customerCode || h.CustomerCode || "",
             customerName: h.customerName || h.CustomerName || "",
@@ -4722,6 +4728,16 @@ export default function PosBillingScreen({
       // 2. Direct Spooler Print + Cash Drawer Kick
       if (shouldPrintReceipt || isEnabled("PrintReceipt")) {
         const printer = (config.ReceiptPrinter || "").trim();
+        // JAVITH 15-12-2026,SuMu: Pass full discount breakdown, GST metadata, roundOff, and template parity fields.
+        const detailDiscSum = cartSnapshot.reduce(
+          (acc, c) => acc + (Number(c.disc) || 0),
+          0,
+        );
+        const memberDiscSum = cartSnapshot.reduce(
+          (acc, c) =>
+            acc + (Number((c as any).memDisc || (c as any).memberDiscount) || 0),
+          0,
+        );
         try {
           await fetch(`${API_URL}/api/print/receipt`, {
             method: "POST",
@@ -4733,8 +4749,14 @@ export default function PosBillingScreen({
               salesman: salesMan || activeLoc,
               items: cartSnapshot,
               subTotal: subTotal,
-              discount: billDiscountAmount,
+              discount: detailDiscSum,
+              billDiscount: billDiscountAmount || 0,
+              memberDiscount: memberDiscSum,
+              voucherDiscount: 0,
               tax: taxAmount,
+              gstType: billingConfig.gstType || "Z",
+              taxPerc: Number(billingConfig.taxPerc || 0),
+              roundOff: roundOff || 0,
               grandTotal: finalNet,
               payments: [
                 {
@@ -4744,6 +4766,7 @@ export default function PosBillingScreen({
               ],
               tendered: finalTender,
               change: finalBal,
+              template: (config.ReceiptTemplate || "Template2").trim(),
               printerName: printer,
               terminalCode: activeTerm,
             }),
