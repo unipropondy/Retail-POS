@@ -280,6 +280,12 @@ export default function PosBillingScreen({
   const [payMode4Name, setPayMode4Name] = useState<string>("PAYWAY");
   const [payMode4Active, setPayMode4Active] = useState<boolean>(true);
   const [showMorePayModes, setShowMorePayModes] = useState<boolean>(false);
+  // JAVITH 14-12-2026,SuMu: Inline edit option for Cart Qty and Price cells
+  const [editingCartCell, setEditingCartCell] = useState<{
+    idx: number;
+    field: "qty" | "price";
+    value: string;
+  } | null>(null);
 
   // Customer / Credit Sale state (tblInvCustomer)
   const [currentCustomer, setCurrentCustomer] = useState<CustomerItem | null>(
@@ -4940,6 +4946,92 @@ export default function PosBillingScreen({
     }
   };
 
+  // JAVITH 14-12-2026,SuMu: Commit inline Qty or Price edit in cart table with optimistic UI update
+  const isCommittingCellRef = useRef<boolean>(false);
+  const commitCartCellEdit = async () => {
+    if (!editingCartCell || isCommittingCellRef.current) return;
+    isCommittingCellRef.current = true;
+    const { idx, field, value } = editingCartCell;
+    setEditingCartCell(null);
+    const targetItem = cart[idx];
+    if (!targetItem) {
+      isCommittingCellRef.current = false;
+      return;
+    }
+    const parsed = parseFloat(value);
+    if (isNaN(parsed) || (field === "qty" ? parsed <= 0 : parsed < 0)) {
+      isCommittingCellRef.current = false;
+      skuInputRef.current?.focus();
+      return;
+    }
+
+    // Immediate optimistic UI update
+    const currentSeq = ++cartMutationSeqRef.current;
+    setCart((prev) =>
+      prev.map((c, i) => {
+        if (i !== idx) return c;
+        if (field === "qty") {
+          return {
+            ...c,
+            qty: parsed,
+            amount: parseFloat((parsed * c.price).toFixed(2)),
+          };
+        } else {
+          const origPrice = c.normalPrice || c.price;
+          const priceDiffDisc = Math.max(
+            0,
+            parseFloat(((origPrice - parsed) * c.qty).toFixed(2)),
+          );
+          return {
+            ...c,
+            normalPrice: origPrice,
+            price: parsed,
+            disc: priceDiffDisc,
+            amount: parseFloat((c.qty * parsed).toFixed(2)),
+          };
+        }
+      }),
+    );
+
+    const activeTerm = (terminalCode || "").trim();
+    try {
+      const endpoint =
+        field === "qty"
+          ? `${API_URL}/api/cart/temp-sales/update-qty`
+          : `${API_URL}/api/cart/temp-sales/update-price`;
+      const payload =
+        field === "qty"
+          ? {
+              terminalCode: activeTerm,
+              inventoryCode: targetItem.code,
+              tempId: targetItem.id,
+              exactQty: parsed,
+            }
+          : {
+              terminalCode: activeTerm,
+              inventoryCode: targetItem.code,
+              tempId: targetItem.id,
+              newPrice: parsed,
+            };
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (res.ok && data.success && Array.isArray(data.cartItems)) {
+        if (currentSeq === cartMutationSeqRef.current) {
+          setCart(data.cartItems);
+        }
+      }
+    } catch (err) {
+      console.warn("Error updating cart cell:", err);
+    } finally {
+      isCommittingCellRef.current = false;
+      skuInputRef.current?.focus();
+    }
+  };
+
   // Price Change override
   const handleApplyPriceChange = async () => {
     const newPrice = parseFloat(overridePrice);
@@ -6470,37 +6562,124 @@ export default function PosBillingScreen({
                         )}
                       </View>
 
-                      <Text
-                        style={[
-                          styles.tdCell,
-                          styles.tdQty,
-                          {
-                            width: 75,
-                            textAlign: "center",
-                            fontSize: getNum("GridFontSize", 17) - 3,
-                          },
-                          isSelected && styles.tdSelectedText,
-                        ]}
-                      >
-                        {(item.uom || "").trim().toUpperCase() === "KG"
-                          ? `${formatQtyDisplay(item.qty, item.uom)} KG`
-                          : formatQtyDisplay(item.qty, item.uom)}
-                      </Text>
+                      {editingCartCell?.idx === idx &&
+                      editingCartCell?.field === "qty" ? (
+                        <TextInput
+                          autoFocus
+                          selectTextOnFocus
+                          keyboardType="decimal-pad"
+                          value={editingCartCell.value}
+                          onChangeText={(txt) =>
+                            setEditingCartCell((prev) =>
+                              prev ? { ...prev, value: txt } : null,
+                            )
+                          }
+                          onSubmitEditing={commitCartCellEdit}
+                          onBlur={commitCartCellEdit}
+                          style={[
+                            styles.tdCell,
+                            styles.tdQty,
+                            {
+                              width: 75,
+                              textAlign: "center",
+                              fontSize: getNum("GridFontSize", 17) - 3,
+                              backgroundColor: "#ffffff",
+                              borderWidth: 1,
+                              borderColor: currentTheme.primary,
+                              borderRadius: 4,
+                              paddingVertical: 1,
+                            },
+                          ]}
+                        />
+                      ) : (
+                        <TouchableOpacity
+                          onPress={() => {
+                            setSelectedCartIndex(idx);
+                            setEditingCartCell({
+                              idx,
+                              field: "qty",
+                              value: String(item.qty),
+                            });
+                          }}
+                          activeOpacity={0.7}
+                        >
+                          <Text
+                            style={[
+                              styles.tdCell,
+                              styles.tdQty,
+                              {
+                                width: 75,
+                                textAlign: "center",
+                                fontSize: getNum("GridFontSize", 17) - 3,
+                              },
+                              isSelected && styles.tdSelectedText,
+                            ]}
+                          >
+                            {(item.uom || "").trim().toUpperCase() === "KG"
+                              ? `${formatQtyDisplay(item.qty, item.uom)} KG`
+                              : formatQtyDisplay(item.qty, item.uom)}
+                          </Text>
+                        </TouchableOpacity>
+                      )}
 
-                      <Text
-                        style={[
-                          styles.tdCell,
-                          styles.tdPrice,
-                          {
-                            width: 70,
-                            textAlign: "right",
-                            fontSize: getNum("GridFontSize", 17) - 3,
-                          },
-                          isSelected && styles.tdSelectedText,
-                        ]}
-                      >
-                        {item.price.toFixed(2)}
-                      </Text>
+                      {editingCartCell?.idx === idx &&
+                      editingCartCell?.field === "price" ? (
+                        <TextInput
+                          autoFocus
+                          selectTextOnFocus
+                          keyboardType="decimal-pad"
+                          value={editingCartCell.value}
+                          onChangeText={(txt) =>
+                            setEditingCartCell((prev) =>
+                              prev ? { ...prev, value: txt } : null,
+                            )
+                          }
+                          onSubmitEditing={commitCartCellEdit}
+                          onBlur={commitCartCellEdit}
+                          style={[
+                            styles.tdCell,
+                            styles.tdPrice,
+                            {
+                              width: 70,
+                              textAlign: "right",
+                              fontSize: getNum("GridFontSize", 17) - 3,
+                              backgroundColor: "#ffffff",
+                              borderWidth: 1,
+                              borderColor: currentTheme.primary,
+                              borderRadius: 4,
+                              paddingVertical: 1,
+                              paddingHorizontal: 4,
+                            },
+                          ]}
+                        />
+                      ) : (
+                        <TouchableOpacity
+                          onPress={() => {
+                            setSelectedCartIndex(idx);
+                            setEditingCartCell({
+                              idx,
+                              field: "price",
+                              value: item.price.toFixed(2),
+                            });
+                          }}
+                          activeOpacity={0.7}
+                        >
+                          <Text
+                            style={[
+                              styles.tdCell,
+                              styles.tdPrice,
+                              {
+                                width: 70,
+                                textAlign: "right",
+                                fontSize: getNum("GridFontSize", 17) - 3,
+                              },
+                              isSelected && styles.tdSelectedText,
+                            ]}
+                          >
+                            {item.price.toFixed(2)}
+                          </Text>
+                        </TouchableOpacity>
+                      )}
 
                       <Text
                         style={[
