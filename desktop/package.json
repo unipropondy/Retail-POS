@@ -1,7 +1,7 @@
 {
   "name": "retail-pos-desktop",
   "version": "1.0.0",
-  "description": "Supermarket Retail POS Windows Desktop Shell",
+  "description": "UNIPRO's Retail POS Windows Desktop Shell",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
