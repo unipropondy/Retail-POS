@@ -22,19 +22,24 @@ const PRINTER_CACHE_TTL = 60000;
  */
 function getInstalledPrinters() {
   const now = Date.now();
-  if (cachedPrinters && (now - lastPrinterCacheTime) < PRINTER_CACHE_TTL) {
+  if (cachedPrinters && cachedPrinters.length > 0 && (now - lastPrinterCacheTime) < PRINTER_CACHE_TTL) {
     return cachedPrinters;
   }
 
+  // JAVITH 15-12-2026,SuMu: Use .NET System.Drawing.Printing.PrinterSettings instead of Win32_Printer CIM
+  // (works reliably without WMI/CIM overhead or 3s timeout failures).
   try {
-    const ps = 'Get-CimInstance Win32_Printer | Select-Object -ExpandProperty Name';
+    const ps = 'Add-Type -AssemblyName System.Drawing; [System.Drawing.Printing.PrinterSettings]::InstalledPrinters';
     const res = execSync(`powershell -NoProfile -ExecutionPolicy Bypass -Command "${ps}"`, {
       encoding: 'utf8',
-      timeout: 3000,
+      timeout: 8000,
     });
-    cachedPrinters = res.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-    lastPrinterCacheTime = now;
-    return cachedPrinters;
+    const list = res.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    if (list.length > 0) {
+      cachedPrinters = list;
+      lastPrinterCacheTime = now;
+    }
+    return list.length > 0 ? list : (cachedPrinters || []);
   } catch (e) {
     return cachedPrinters || [];
   }
@@ -54,15 +59,17 @@ function getDefaultPrinter() {
   }
 
   try {
-    const ps = '(Get-CimInstance Win32_Printer | Where-Object { $_.Default -eq $true } | Select-Object -ExpandProperty Name)';
+    const ps = 'Add-Type -AssemblyName System.Drawing; (New-Object System.Drawing.Printing.PrinterSettings).PrinterName';
     const res = execSync(`powershell -NoProfile -ExecutionPolicy Bypass -Command "${ps}"`, {
       encoding: 'utf8',
-      timeout: 3000,
+      timeout: 8000,
     });
     const def = res.trim();
-    cachedDefaultPrinter = def || null;
-    lastDefaultCacheTime = now;
-    return cachedDefaultPrinter;
+    if (def) {
+      cachedDefaultPrinter = def;
+      lastDefaultCacheTime = now;
+    }
+    return def || cachedDefaultPrinter || null;
   } catch (e) {
     return cachedDefaultPrinter || null;
   }
@@ -365,11 +372,12 @@ function sendRawToPrinterAsync(printerName, data) {
 async function getActiveReceiptPrinter(terminalCode, requestedPrinter) {
   const installed = getInstalledPrinters();
 
-  // 1. If explicit printer requested and exists in Windows spooler, use it
+  // 1. If explicit printer requested and exists in Windows spooler (or enumeration unavailable), use it
   if (requestedPrinter && requestedPrinter.trim()) {
     const reqTrim = requestedPrinter.trim();
     const matched = installed.find(p => p.toUpperCase() === reqTrim.toUpperCase());
     if (matched) return matched;
+    if (installed.length === 0) return reqTrim;
   }
 
   // 2. Look up tblmaTerminal for this workstation / terminalCode
@@ -393,6 +401,7 @@ async function getActiveReceiptPrinter(terminalCode, requestedPrinter) {
         // Check if DB printer name matches an installed printer
         const match = installed.find(p => p.toUpperCase() === dbPrinter.toUpperCase());
         if (match) return match;
+        if (installed.length === 0) return dbPrinter;
       }
     }
   } catch (e) {
