@@ -856,6 +856,8 @@ router.get("/:invoiceNo", async (req, res) => {
         RTRIM(LTRIM(ISNULL(CustomerCode, 'CASH'))) AS CustomerCode,
         RTRIM(LTRIM(ISNULL(CustomerName, 'CASH'))) AS CustomerName,
         ISNULL(TotalDiscount, 0) AS TotalDiscount,
+        ISNULL(DetailDiscount, 0) AS DetailDiscount,
+        ISNULL(NetDiscountAmount, 0) AS NetDiscountAmount,
         RTRIM(LTRIM(ISNULL(Address1, ''))) AS Address1,
         RTRIM(LTRIM(ISNULL(Phone, ''))) AS Phone,
         ISNULL(MemberDiscount, 0) AS MemberDiscount,
@@ -899,6 +901,8 @@ router.get("/:invoiceNo", async (req, res) => {
           RTRIM(LTRIM(ISNULL(CustomerCode, 'CASH'))) AS CustomerCode,
           RTRIM(LTRIM(ISNULL(CustomerName, 'CASH'))) AS CustomerName,
           ISNULL(TotalDiscount, 0) AS TotalDiscount,
+          ISNULL(DetailDiscount, 0) AS DetailDiscount,
+          ISNULL(NetDiscountAmount, 0) AS NetDiscountAmount,
           RTRIM(LTRIM(ISNULL(Address1, ''))) AS Address1,
           RTRIM(LTRIM(ISNULL(Phone, ''))) AS Phone,
           ISNULL(MemberDiscount, 0) AS MemberDiscount,
@@ -1093,17 +1097,43 @@ router.get("/:invoiceNo", async (req, res) => {
     const payModeSummaryText =
       payModesList.map((p) => p.payMode).join(" , ") || "CASH";
 
+    let company = null;
+    try {
+      const compRes = await pool.request().query("SELECT TOP 1 * FROM tblMaCompany");
+      if (compRes.recordset.length > 0) {
+        const c = compRes.recordset[0];
+        company = {
+          companyName: String(c.CompanyName || c.Company_Name || "").trim(),
+          address1: String(c.Address1 || c.Address_1 || "").trim(),
+          address2: String(c.Address2 || c.Address_2 || "").trim(),
+          country: String(c.Country || "").trim(),
+          postalCode: String(c.PostalCode || "").trim(),
+          phone: String(c.Phone || c.TelNo || "").trim(),
+          fax: String(c.Fax || "").trim(),
+          gstRegNo: String(c.TaxRegNo || c.BizRegNo || c.GSTNo || "").trim(),
+          taxType: String(c.TaxType || "Z").trim().toUpperCase(),
+          taxPerc: Number(c.TaxPerc || 0),
+        };
+      }
+    } catch {}
+
     return res.status(200).json({
       success: true,
+      company,
       header: {
         invoiceNo: header.InvoiceNo,
         invoiceDate: header.InvoiceDate,
+        createDate: header.CreateDate || header.InvoiceDate,
         totalValue: Number(header.TotalValue),
         netTotal: Number(header.NetTotal),
         tenderAmount: Number(header.TenderAmount),
         balance: Number(header.Balance),
         gst: Number(header.Gst),
+        gstType: String(header.GstType || company?.taxType || "Z").trim().toUpperCase(),
         totalDiscount: Number(header.TotalDiscount),
+        detailDiscount: Number(header.DetailDiscount || 0),
+        netDiscountAmount: Number(header.NetDiscountAmount || 0),
+        memberDiscount: Number(header.MemberDiscount || 0),
         cashierId: header.CashierID,
         customerCode: header.CustomerCode,
         customerName: header.CustomerName,

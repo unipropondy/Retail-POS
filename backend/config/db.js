@@ -38,6 +38,9 @@ const dbConfig = {
     // Trust the server certificate to avoid handshake validation errors
     trustServerCertificate: true,
 
+    // JAVITH 15-12-2026,SuMu: Match VB.NET SqlClient / SQL Server GETDATE() local wall-clock DATETIME instead of tedious default UTC+8 shift.
+    useUTC: false,
+
     // Optional SQL Server instance name (e.g. SQLEXPRESS if configured)
     instanceName: process.env.DB_INSTANCE || undefined,
   },

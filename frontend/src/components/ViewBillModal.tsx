@@ -141,6 +141,7 @@ export default function ViewBillModal({
 
   // Selected Bill Details State
   const [billHeader, setBillHeader] = useState<CompleteBillHeader | null>(null);
+  const [billCompany, setBillCompany] = useState<any>(null);
   const [billItems, setBillItems] = useState<TransactionDetailItem[]>([]);
   const [billPayments, setBillPayments] = useState<BillPaymentItem[]>([]);
   const [loadingDetails, setLoadingDetails] = useState<boolean>(false);
@@ -257,6 +258,7 @@ export default function ViewBillModal({
       const data = await res.json();
       if (res.ok && data.success) {
         setBillHeader(data.header);
+        setBillCompany(data.company || null);
         setBillItems(data.items || []);
         setBillPayments(data.payments || []);
       } else {
@@ -1065,8 +1067,8 @@ export default function ViewBillModal({
                         <Text style={styles.detailTitle}>Invoice: #{billHeader.invoiceNo}</Text>
                         <Text style={styles.detailSubtitle}>
                           Customer: {billHeader.customerName || billHeader.customerCode} | Date:{" "}
-                          {new Date(billHeader.invoiceDate).toLocaleDateString()}{" "}
-                          {new Date(billHeader.invoiceDate).toLocaleTimeString([], {
+                          {new Date(billHeader.invoiceDate).toLocaleDateString("en-GB")}{" "}
+                          {new Date((billHeader as any).createDate || billHeader.invoiceDate).toLocaleTimeString([], {
                             hour: "2-digit",
                             minute: "2-digit",
                           })}
@@ -1189,95 +1191,188 @@ export default function ViewBillModal({
               </View>
             </View>
           ) : (
-            /* Receipt Paper Preview Mode */
+            /* Receipt Paper Preview Mode (Exact tblMaCompany + clsPrint.vb Parity) */
             <ScrollView contentContainerStyle={styles.receiptScrollContainer}>
               <View style={styles.receiptPaper}>
                 {billHeader ? (
-                  <>
-                    <View style={styles.receiptPaperHeader}>
-                      <Text style={styles.receiptStoreName}>RETAIL STORE POS</Text>
-                      <Text style={styles.receiptStoreInfo}>INVOICE RECEIPT</Text>
-                      <Text style={styles.receiptStoreInfo}>
-                        Invoice: #{billHeader.invoiceNo} | Date:{" "}
-                        {new Date(billHeader.invoiceDate).toLocaleString()}
-                      </Text>
-                      <Text style={styles.receiptStoreInfo}>
-                        Terminal: {billHeader.terminalCode} | Cashier: {billHeader.cashierId}
-                      </Text>
-                      <Text style={styles.receiptStoreInfo}>
-                        Customer: {billHeader.customerName || billHeader.customerCode}
-                      </Text>
-                    </View>
+                  (() => {
+                    const hdrAny = billHeader as any;
+                    const compName = (billCompany?.companyName || "").trim() || "RETAIL SUPERMARKET";
+                    const addr1 = (billCompany?.address1 || "").trim();
+                    const addr2 = (billCompany?.address2 || "").trim();
+                    const cityZip = [billCompany?.country, billCompany?.postalCode].filter(Boolean).join(" - ");
+                    const phoneFax = [
+                      billCompany?.phone ? `Ph : ${billCompany.phone}` : "",
+                      billCompany?.fax ? `Fax : ${billCompany.fax}` : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" ");
+                    const gstReg = (billCompany?.gstRegNo || "").trim();
+                    const d = new Date(billHeader.invoiceDate || Date.now());
+                    const dateFormatted = isNaN(d.getTime())
+                      ? ""
+                      : `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}/${d.getFullYear()}`;
+                    const tSource = hdrAny.createDate ? new Date(hdrAny.createDate) : d;
+                    const timeFormatted = isNaN(tSource.getTime())
+                      ? ""
+                      : tSource.toLocaleTimeString([], {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                          second: "2-digit",
+                          hour12: true,
+                        });
+                    const totalQtySum = billItems.reduce((s, it) => s + Number(it.qty || 0), 0);
+                    const detailDisc = Number(
+                      hdrAny.detailDiscount ?? billItems.reduce((s, it) => s + Number(it.discount || 0), 0),
+                    );
+                    const memberDisc = Number(hdrAny.memberDiscount || 0);
+                    const billDisc = Number(hdrAny.netDiscountAmount || 0);
+                    const gstType = String(hdrAny.gstType || billCompany?.taxType || "Z").toUpperCase();
+                    const taxPerc = Number(billCompany?.taxPerc || 0);
+                    const hasNonTax = billItems.some(
+                      (it: any) =>
+                        Boolean(it.nonTaxItem ?? it.NonTaxItem) ||
+                        String(it.description || "").trim().toUpperCase() === "BCRS DEPOSIT",
+                    );
+                    const hasCashPay = billPayments.some((p) =>
+                      String(p.payMode || "").toUpperCase().includes("CASH"),
+                    );
+                    return (
+                      <>
+                        <View style={styles.receiptPaperHeader}>
+                          <Text style={styles.receiptStoreName}>{compName.toUpperCase()}</Text>
+                          {addr1 ? <Text style={styles.receiptStoreInfo}>{addr1}</Text> : null}
+                          {addr2 ? <Text style={styles.receiptStoreInfo}>{addr2}</Text> : null}
+                          {cityZip ? <Text style={styles.receiptStoreInfo}>{cityZip}</Text> : null}
+                          {phoneFax ? <Text style={styles.receiptStoreInfo}>{phoneFax}</Text> : null}
+                          {gstReg ? (
+                            <Text style={styles.receiptStoreInfo}>GST Registration No : {gstReg}</Text>
+                          ) : null}
+                        </View>
 
-                    <View style={styles.receiptPaperDivider} />
+                        <View style={styles.receiptPaperDivider} />
 
-                    {/* Receipt Items */}
-                    {billItems.map((item, idx) => (
-                      <View key={idx} style={styles.receiptPaperLine}>
-                        <View style={{ flex: 1 }}>
-                          <Text style={styles.receiptLineDesc} numberOfLines={1}>
-                            {item.description}
+                        <View style={styles.receiptRow}>
+                          <Text style={styles.receiptStoreInfo}>Invoice No: {billHeader.invoiceNo}</Text>
+                          <Text style={styles.receiptStoreInfo}>Date: {dateFormatted}</Text>
+                        </View>
+                        <View style={styles.receiptRow}>
+                          <Text style={styles.receiptStoreInfo}>
+                            Location  : {billHeader.terminalCode || billHeader.locationCode}
                           </Text>
-                          <Text style={styles.receiptLineQtyPrice}>
-                            {item.qty} x ${item.price.toFixed(2)}
-                            {item.discount > 0 ? ` (Disc: -$${item.discount.toFixed(2)})` : ""}
+                          <Text style={styles.receiptStoreInfo}>Time: {timeFormatted}</Text>
+                        </View>
+                        <View style={styles.receiptRow}>
+                          <Text style={styles.receiptStoreInfo}>Cashier   : {billHeader.cashierId}</Text>
+                          {billHeader.customerCode && billHeader.customerCode !== "CASH" ? (
+                            <Text style={styles.receiptStoreInfo}>
+                              Cust: {billHeader.customerName || billHeader.customerCode}
+                            </Text>
+                          ) : null}
+                        </View>
+
+                        <View style={styles.receiptPaperDivider} />
+
+                        {/* Receipt Items */}
+                        {billItems.map((item, idx) => (
+                          <View key={idx} style={styles.receiptPaperLine}>
+                            <View style={{ flex: 1 }}>
+                              <Text style={styles.receiptLineDesc} numberOfLines={1}>
+                                {idx + 1}. {item.description}
+                                {String(item.description || "").trim().toUpperCase() === "BCRS DEPOSIT" ? "*" : ""}
+                              </Text>
+                              <Text style={styles.receiptLineQtyPrice}>
+                                {item.qty} x ${item.price.toFixed(2)}
+                                {item.discount > 0 ? `  (Discount : -${item.discount.toFixed(2)})` : ""}
+                              </Text>
+                            </View>
+                            <Text style={styles.receiptLineTotal}>${item.netAmount.toFixed(2)}</Text>
+                          </View>
+                        ))}
+
+                        <View style={styles.receiptPaperDivider} />
+
+                        {/* Receipt Totals */}
+                        <View style={styles.receiptRow}>
+                          <Text style={styles.receiptRowLabel}>Total Qty : {totalQtySum}</Text>
+                          <Text style={styles.receiptRowVal}>
+                            Total Amount : ${(billHeader.totalValue - detailDisc).toFixed(2)}
                           </Text>
                         </View>
-                        <Text style={styles.receiptLineTotal}>${item.netAmount.toFixed(2)}</Text>
-                      </View>
-                    ))}
+                        {memberDisc > 0 && (
+                          <View style={styles.receiptRow}>
+                            <Text style={styles.receiptRowLabel}>Member Discount $ :</Text>
+                            <Text style={styles.receiptRowVal}>-${memberDisc.toFixed(2)}</Text>
+                          </View>
+                        )}
+                        {billDisc > 0 && (
+                          <View style={styles.receiptRow}>
+                            <Text style={styles.receiptRowLabel}>Bill Discount $ :</Text>
+                            <Text style={styles.receiptRowVal}>-${billDisc.toFixed(2)}</Text>
+                          </View>
+                        )}
+                        {billHeader.gst > 0 && gstType !== "Z" && (
+                          <View style={styles.receiptRow}>
+                            <Text style={styles.receiptRowLabel}>
+                              [ Gst ({gstType === "E" ? "Exclusive" : "Inclusive"}) {taxPerc.toFixed(0)}% :
+                            </Text>
+                            <Text style={styles.receiptRowVal}>{billHeader.gst.toFixed(2)} ]</Text>
+                          </View>
+                        )}
+                        {hasNonTax && gstType !== "Z" && (
+                          <Text style={styles.receiptLineQtyPrice}>*Not Subject to GST</Text>
+                        )}
+                        {billHeader.roundOff !== 0 && (
+                          <View style={styles.receiptRow}>
+                            <Text style={styles.receiptRowLabel}>Round Off :</Text>
+                            <Text style={styles.receiptRowVal}>{billHeader.roundOff.toFixed(2)}</Text>
+                          </View>
+                        )}
+                        <View style={[styles.receiptRow, { marginTop: 4 }]}>
+                          <Text style={[styles.receiptRowLabel, { fontSize: 16, fontWeight: "900" }]}>
+                            Net Amount :
+                          </Text>
+                          <Text
+                            style={[
+                              styles.receiptRowVal,
+                              { fontSize: 16, fontWeight: "900", color: "#b91c1c" },
+                            ]}
+                          >
+                            ${billHeader.netTotal.toFixed(2)}
+                          </Text>
+                        </View>
 
-                    <View style={styles.receiptPaperDivider} />
+                        <View style={styles.receiptPaperDivider} />
 
-                    {/* Receipt Totals */}
-                    <View style={styles.receiptRow}>
-                      <Text style={styles.receiptRowLabel}>SubTotal:</Text>
-                      <Text style={styles.receiptRowVal}>${billHeader.totalValue.toFixed(2)}</Text>
-                    </View>
-                    {billHeader.totalDiscount > 0 && (
-                      <View style={styles.receiptRow}>
-                        <Text style={styles.receiptRowLabel}>Total Discount:</Text>
-                        <Text style={styles.receiptRowVal}>
-                          -${billHeader.totalDiscount.toFixed(2)}
-                        </Text>
-                      </View>
-                    )}
-                    <View style={styles.receiptRow}>
-                      <Text style={styles.receiptRowLabel}>Tax (GST):</Text>
-                      <Text style={styles.receiptRowVal}>${billHeader.gst.toFixed(2)}</Text>
-                    </View>
-                    <View style={[styles.receiptRow, { marginTop: 4 }]}>
-                      <Text style={[styles.receiptRowLabel, { fontSize: 16, fontWeight: "900" }]}>
-                        GRAND TOTAL:
-                      </Text>
-                      <Text
-                        style={[
-                          styles.receiptRowVal,
-                          { fontSize: 16, fontWeight: "900", color: "#b91c1c" },
-                        ]}
-                      >
-                        ${billHeader.netTotal.toFixed(2)}
-                      </Text>
-                    </View>
+                        {/* Payment Breakdown */}
+                        {billPayments.map((p, pIdx) => (
+                          <View key={pIdx} style={styles.receiptRow}>
+                            <Text style={styles.receiptRowLabel}>{String(p.payMode || "CASH").toUpperCase()}</Text>
+                            <Text style={styles.receiptRowVal}>${p.amount.toFixed(2)}</Text>
+                          </View>
+                        ))}
+                        {hasCashPay && (
+                          <>
+                            <View style={styles.receiptRow}>
+                              <Text style={styles.receiptRowLabel}>Amount Tendered :</Text>
+                              <Text style={styles.receiptRowVal}>
+                                ${(billHeader.tenderAmount || billHeader.netTotal).toFixed(2)}
+                              </Text>
+                            </View>
+                            <View style={styles.receiptRow}>
+                              <Text style={styles.receiptRowLabel}>Change Due :</Text>
+                              <Text style={styles.receiptRowVal}>${billHeader.balance.toFixed(2)}</Text>
+                            </View>
+                          </>
+                        )}
 
-                    <View style={styles.receiptPaperDivider} />
-
-                    {/* Payment Breakdown */}
-                    {billPayments.map((p, pIdx) => (
-                      <View key={pIdx} style={styles.receiptRow}>
-                        <Text style={styles.receiptRowLabel}>{p.payMode}:</Text>
-                        <Text style={styles.receiptRowVal}>${p.amount.toFixed(2)}</Text>
-                      </View>
-                    ))}
-                    <View style={styles.receiptRow}>
-                      <Text style={styles.receiptRowLabel}>Balance / Change:</Text>
-                      <Text style={styles.receiptRowVal}>${billHeader.balance.toFixed(2)}</Text>
-                    </View>
-
-                    <View style={styles.receiptPaperFooter}>
-                      <Text style={styles.receiptFooterText}>*** THANK YOU FOR SHOPPING ***</Text>
-                    </View>
-                  </>
+                        <View style={styles.receiptPaperFooter}>
+                          <Text style={styles.receiptFooterText}>THANK YOU! PLEASE COME AGAIN</Text>
+                          <Text style={styles.receiptStoreInfo}>GOODS SOLD ARE NON-REFUNDABLE</Text>
+                        </View>
+                      </>
+                    );
+                  })()
                 ) : (
                   <ActivityIndicator size="large" color={primaryColor} />
                 )}
@@ -1867,15 +1962,13 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(15, 23, 42, 0.65)",
     justifyContent: "center",
     alignItems: "center",
-    padding: 16,
+    padding: 0,
   },
   modalContainer: {
-    width: "96%",
-    maxWidth: 1180,
-    height: "92%",
-    maxHeight: 760,
+    width: "100%",
+    height: "100%",
     backgroundColor: "#ffffff",
-    borderRadius: 10,
+    borderRadius: 0,
     shadowColor: "#000",
     shadowOffset: { width: 0, height: 8 },
     shadowOpacity: 0.25,
@@ -1890,8 +1983,8 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     paddingHorizontal: 16,
     paddingVertical: 12,
-    borderTopLeftRadius: 10,
-    borderTopRightRadius: 10,
+    borderTopLeftRadius: 0,
+    borderTopRightRadius: 0,
   },
   headerLeft: {
     flexDirection: "row",

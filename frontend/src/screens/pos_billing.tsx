@@ -4261,10 +4261,25 @@ export default function PosBillingScreen({
                 ? h.totalValue
                 : h.TotalValue || h.netTotal,
             discount:
-              h.totalDiscount !== undefined
-                ? h.totalDiscount
-                : h.TotalDiscount || 0,
+              h.detailDiscount !== undefined
+                ? h.detailDiscount
+                : h.DetailDiscount || 0,
+            billDiscount:
+              h.netDiscountAmount !== undefined
+                ? h.netDiscountAmount
+                : h.NetDiscountAmount || 0,
+            memberDiscount:
+              h.memberDiscount !== undefined
+                ? h.memberDiscount
+                : h.MemberDiscount || 0,
+            roundOff: h.roundOff !== undefined ? h.roundOff : h.RoundOff || 0,
+            customerCode: h.customerCode || h.CustomerCode || "",
+            customerName: h.customerName || h.CustomerName || "",
+            mobile: h.mobileNo || h.MobileNo || h.phone || "",
             tax: h.gst !== undefined ? h.gst : h.Gst || 0,
+            gstType: billingConfig.gstType || "Z",
+            taxPerc: Number(billingConfig.taxPerc || 0),
+            template: (config.ReceiptTemplate || "Template2").trim(),
             grandTotal: h.netTotal !== undefined ? h.netTotal : h.NetTotal,
             payments:
               billData.payments && billData.payments.length > 0
@@ -4467,6 +4482,15 @@ export default function PosBillingScreen({
       // 2. Direct Spooler Print + Cash Drawer Kick (non-blocking in background)
       if (shouldPrintReceipt || isEnabled("PrintReceipt")) {
         const printer = (config.ReceiptPrinter || "").trim();
+        const memberDiscSum = cartSnapshot.reduce(
+          (acc, c) =>
+            acc + (Number((c as any).memDisc || (c as any).memberDiscount) || 0),
+          0,
+        );
+        const detailDiscSum = cartSnapshot.reduce(
+          (acc, c) => acc + (Number(c.disc) || 0),
+          0,
+        );
         fetch(`${API_URL}/api/print/receipt`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -4477,8 +4501,14 @@ export default function PosBillingScreen({
             salesman: salesMan || activeLoc,
             items: cartSnapshot,
             subTotal: subTotal,
-            discount: billDiscountAmount,
+            discount: detailDiscSum,
+            billDiscount: billDiscountAmount || 0,
+            memberDiscount: memberDiscSum,
+            voucherDiscount: voucherDiscApplied,
             tax: taxAmount,
+            gstType: billingConfig.gstType || "Z",
+            taxPerc: Number(billingConfig.taxPerc || 0),
+            roundOff: roundOff || 0,
             grandTotal: finalNet,
             payments: payments.map((p) => ({
               mode: p.payMode,
@@ -4486,6 +4516,16 @@ export default function PosBillingScreen({
             })),
             tendered: finalTender,
             change: changeDue,
+            customerCode:
+              activeMember?.memberCode ||
+              (currentCustomer ? currentCustomer.CustomerCode : ""),
+            customerName:
+              activeMember?.memberName ||
+              (currentCustomer ? currentCustomer.CustomerName : ""),
+            mobile:
+              (activeMember as any)?.mobileNo ||
+              (currentCustomer ? currentCustomer.Phone || "" : ""),
+            template: (config.ReceiptTemplate || "Template2").trim(),
             printerName: printer,
             terminalCode: activeTerm,
           }),
@@ -5734,7 +5774,12 @@ export default function PosBillingScreen({
             placeholder="0.00"
             placeholderTextColor="#94a3b8"
             value={fastPrice}
-            onChangeText={setFastPrice}
+            onChangeText={(txt) => {
+              // JAVITH 15-12-2026,SuMu: Match frmPos1.vb txtPrice_KeyPress (L6461) — allow only digits and decimal point (no alphabets).
+              const normalized = txt.replace(/,/g, ".");
+              if (normalized !== "" && !/^\d*(\.\d*)?$/.test(normalized)) return;
+              setFastPrice(normalized);
+            }}
             onKeyPress={(e: any) => {
               if (
                 e.nativeEvent &&
@@ -5769,7 +5814,11 @@ export default function PosBillingScreen({
             ref={fastDiscInputRef}
             style={styles.pillInput}
             value={fastDisc}
-            onChangeText={setFastDisc}
+            onChangeText={(txt) => {
+              const normalized = txt.replace(/,/g, ".");
+              if (normalized !== "" && !/^\d*(\.\d*)?$/.test(normalized)) return;
+              setFastDisc(normalized);
+            }}
             onKeyPress={(e: any) => {
               if (
                 e.nativeEvent &&

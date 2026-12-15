@@ -4,7 +4,7 @@
 // File: backend/utils/rawPrinter.js
 // ==============================================================================
 
-const { execSync } = require('child_process');
+const { execSync, execFile } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -201,26 +201,9 @@ Write-Output "STATUS:True"
  * @param {Buffer|Array<number>} data - Bytes to send (ESC/POS commands, text, etc.)
  * @returns {boolean} true if write was successful
  */
-function sendRawToPrinter(printerName, data) {
-  if (!printerName) {
-    throw new Error('Printer name is required');
-  }
-
-  // JAVITH 04-12-2026,SuMu: Kept existing winspool RAW path for physical thermal printers;
-  // route virtual GDI printers (Microsoft Print to PDF, XPS, OneNote) through PrintDocument GDI.
-  if (/microsoft print to pdf|microsoft xps|onenote|pdf|xps/i.test(String(printerName))) {
-    return sendGdiTextToPrinter(printerName, data);
-  }
-
-  const buffer = Buffer.isBuffer(data) ? data : Buffer.from(data);
-  const tempId = `pos_print_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
-  const tempBinFile = path.join(os.tmpdir(), `${tempId}.bin`);
-  const tempPsFile = path.join(os.tmpdir(), `${tempId}.ps1`);
-
-  fs.writeFileSync(tempBinFile, buffer);
-
-  const psScript = `
-Add-Type -TypeDefinition @"
+// JAVITH 15-12-2026,SuMu: Pre-compile RawPrinterHelper.dll once in tmpdir so thermal prints don't re-invoke csc.exe every sale.
+const RAW_PRINTER_DLL = path.join(os.tmpdir(), 'retail_pos_raw_printer_v1.dll');
+const RAW_PRINTER_CS = `
 using System;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -277,12 +260,41 @@ public class RawPrinterHelper {
         return bSuccess;
     }
 }
-"@
+`;
+
+function buildRawPrintPsScript(printerName, tempBinFile) {
+  const dllEscaped = RAW_PRINTER_DLL.replace(/'/g, "''");
+  const loadTypeBlock = fs.existsSync(RAW_PRINTER_DLL)
+    ? `Add-Type -Path '${dllEscaped}'`
+    : `Add-Type -TypeDefinition @"
+${RAW_PRINTER_CS}
+"@ -OutputAssembly '${dllEscaped}'
+Add-Type -Path '${dllEscaped}'`;
+
+  return `${loadTypeBlock}
 $success = [RawPrinterHelper]::SendFileToPrinter('${printerName.replace(/'/g, "''")}', '${tempBinFile.replace(/'/g, "''")}')
 Write-Output "STATUS:$success"
 `;
+}
 
-  fs.writeFileSync(tempPsFile, psScript, 'utf8');
+function sendRawToPrinter(printerName, data) {
+  if (!printerName) {
+    throw new Error('Printer name is required');
+  }
+
+  // JAVITH 04-12-2026,SuMu: Kept existing winspool RAW path for physical thermal printers;
+  // route virtual GDI printers (Microsoft Print to PDF, XPS, OneNote) through PrintDocument GDI.
+  if (/microsoft print to pdf|microsoft xps|onenote|pdf|xps/i.test(String(printerName))) {
+    return sendGdiTextToPrinter(printerName, data);
+  }
+
+  const buffer = Buffer.isBuffer(data) ? data : Buffer.from(data);
+  const tempId = `pos_print_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
+  const tempBinFile = path.join(os.tmpdir(), `${tempId}.bin`);
+  const tempPsFile = path.join(os.tmpdir(), `${tempId}.ps1`);
+
+  fs.writeFileSync(tempBinFile, buffer);
+  fs.writeFileSync(tempPsFile, buildRawPrintPsScript(printerName, tempBinFile), 'utf8');
 
   try {
     const output = execSync(`powershell -NoProfile -ExecutionPolicy Bypass -File "${tempPsFile}"`, {
@@ -299,6 +311,46 @@ Write-Output "STATUS:$success"
       if (fs.existsSync(tempPsFile)) fs.unlinkSync(tempPsFile);
     } catch (_) {}
   }
+}
+
+/**
+ * Non-blocking async printer spooler so Node.js event loop never freezes after payment.
+ */
+function sendRawToPrinterAsync(printerName, data) {
+  if (!printerName) {
+    return Promise.reject(new Error('Printer name is required'));
+  }
+  if (/microsoft print to pdf|microsoft xps|onenote|pdf|xps/i.test(String(printerName))) {
+    return Promise.resolve().then(() => sendGdiTextToPrinter(printerName, data));
+  }
+
+  const buffer = Buffer.isBuffer(data) ? data : Buffer.from(data);
+  const tempId = `pos_print_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
+  const tempBinFile = path.join(os.tmpdir(), `${tempId}.bin`);
+  const tempPsFile = path.join(os.tmpdir(), `${tempId}.ps1`);
+
+  fs.writeFileSync(tempBinFile, buffer);
+  fs.writeFileSync(tempPsFile, buildRawPrintPsScript(printerName, tempBinFile), 'utf8');
+
+  return new Promise((resolve) => {
+    execFile(
+      'powershell',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', tempPsFile],
+      { encoding: 'utf8', timeout: 10000, windowsHide: true },
+      (err, stdout) => {
+        try {
+          if (fs.existsSync(tempBinFile)) fs.unlinkSync(tempBinFile);
+          if (fs.existsSync(tempPsFile)) fs.unlinkSync(tempPsFile);
+        } catch (_) {}
+        if (err) {
+          console.error(`❌ [ASYNC RAW PRINTER ERROR on ${printerName}]:`, err.message);
+          resolve(false);
+          return;
+        }
+        resolve(String(stdout || '').includes('STATUS:True'));
+      }
+    );
+  });
 }
 
 /**
@@ -378,6 +430,7 @@ async function kickCashDrawer(terminalCode, customPrinterName) {
 
 module.exports = {
   sendRawToPrinter,
+  sendRawToPrinterAsync,
   getInstalledPrinters,
   getDefaultPrinter,
   getActiveReceiptPrinter,

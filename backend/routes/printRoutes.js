@@ -11,6 +11,7 @@ const { sql, getPool } = require('../config/db');
 const configService = require('../config/configService');
 const {
   sendRawToPrinter,
+  sendRawToPrinterAsync,
   getActiveReceiptPrinter,
   getInstalledPrinters,
   getDefaultPrinter,
@@ -101,11 +102,20 @@ router.post('/receipt', async (req, res) => {
       items,
       subTotal,
       discount,
+      billDiscount,
+      memberDiscount,
+      voucherDiscount,
       tax,
+      gstType,
+      taxPerc,
+      roundOff,
       grandTotal,
       payments,
       tendered,
       change,
+      customerCode,
+      customerName,
+      mobile,
       isReprint,
       isVoid,
       isHold,
@@ -164,6 +174,8 @@ router.post('/receipt', async (req, res) => {
             Address2: (c.Address2 || c.Address_2 || '').trim(),
             TelNo: (c.Phone || c.TelNo || '').trim(),
             GSTRegNo: (c.TaxRegNo || c.BizRegNo || c.GSTNo || '').trim(),
+            TaxType: String(c.TaxType || 'Z').trim().toUpperCase(),
+            TaxPerc: Number(c.TaxPerc || 0),
           };
         }
       } catch (dbErr) {
@@ -181,27 +193,36 @@ router.post('/receipt', async (req, res) => {
       items: items || [],
       subTotal: subTotal !== undefined ? subTotal : grandTotal,
       discount: discount || 0,
+      billDiscount: Number(billDiscount) || 0,
+      memberDiscount: Number(memberDiscount) || 0,
+      voucherDiscount: Number(voucherDiscount) || 0,
       tax: tax || 0,
+      gstType: gstType || company.TaxType || 'Z',
+      taxPerc: taxPerc !== undefined ? Number(taxPerc) : Number(company.TaxPerc || 0),
+      roundOff: Number(roundOff) || 0,
       grandTotal: grandTotal || 0,
       payments: payments || [{ mode: 'CASH', amount: grandTotal }],
       tendered: tendered || grandTotal,
       change: change || 0,
+      customerCode: customerCode || '',
+      customerName: customerName || '',
+      mobile: mobile || '',
+      terminalInfo,
       isReprint: Boolean(isReprint),
       isVoid: Boolean(isVoid),
       template: template || undefined,
       kickDrawerOnCash: true,
     });
 
-    let success = true;
+    // JAVITH 15-12-2026,SuMu: Spool asynchronously with pre-compiled DLL so payment/POS UI never stalls after checkout.
     for (let copyIdx = 0; copyIdx < copyCount; copyIdx++) {
-      const ok = sendRawToPrinter(targetPrinter, receiptBuffer);
-      if (!ok) success = false;
+      sendRawToPrinterAsync(targetPrinter, receiptBuffer).catch(() => {});
     }
 
     return res.status(200).json({
-      success,
+      success: true,
       printer: targetPrinter,
-      message: `Receipt for bill [${billNo}] printed on [${targetPrinter}].`,
+      message: `Receipt for bill [${billNo}] queued to [${targetPrinter}].`,
     });
   } catch (err) {
     console.error('❌ [RECEIPT PRINT ERROR]:', err.message);

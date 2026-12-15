@@ -201,7 +201,10 @@ function printTotalsAndTenders(b, {
   discount,
   memberDiscount = 0,
   billDiscount = 0,
-  tax,
+  voucherDiscount = 0,
+  tax = 0,
+  gstType = 'I',
+  taxPerc = 9,
   roundOff = 0,
   grandTotal,
   payments = [],
@@ -210,6 +213,8 @@ function printTotalsAndTenders(b, {
   customerCode = '',
   customerName = '',
   mobile = '',
+  terminalInfo = null,
+  hasNonTaxItem = false,
 }) {
   b.divider('-');
 
@@ -223,8 +228,19 @@ function printTotalsAndTenders(b, {
   if (billDiscount > 0) {
     b.row('Bill Discount $   :', `-${Number(billDiscount).toFixed(2)}`);
   }
-  if (tax > 0) {
-    b.row('[ Gst (Inclusive) 9% :', `${Number(tax).toFixed(2)} ]`);
+  if (voucherDiscount > 0) {
+    b.row('Voucher Discount $:', `-${Number(voucherDiscount).toFixed(2)}`);
+  }
+  // JAVITH 15-12-2026,SuMu: Dynamic GST label from tblMaCompany TaxType (I/E/Z) & TaxPerc (clsPrint.vb parity).
+  const normGstType = String(gstType || 'Z').trim().toUpperCase();
+  if (tax > 0 && normGstType !== 'Z') {
+    const gstLabel = normGstType === 'E'
+      ? `[ Gst (Exclusive) ${Number(taxPerc || 0).toFixed(0)}% :`
+      : `[ Gst (Inclusive) ${Number(taxPerc || 0).toFixed(0)}% :`;
+    b.row(gstLabel, `${Number(tax).toFixed(2)} ]`);
+  }
+  if (hasNonTaxItem && normGstType !== 'Z') {
+    b.textLine('*Not Subject to GST');
   }
   if (roundOff !== 0) {
     b.row('Round Off         :', `${Number(roundOff).toFixed(2)}`);
@@ -258,6 +274,14 @@ function printTotalsAndTenders(b, {
     if (customerName) b.row('Customer Name     :', customerName);
     if (mobile) b.row('Phone No          :', mobile);
   }
+  const hasNets = payments.some((p) =>
+    String(p.mode || p.payMode || '').toUpperCase().includes('NETS')
+  );
+  if (hasNets && terminalInfo && (terminalInfo.mid || terminalInfo.tid)) {
+    b.divider('-');
+    if (terminalInfo.mid) b.row('NETS MID          :', terminalInfo.mid);
+    if (terminalInfo.tid) b.row('NETS TID          :', terminalInfo.tid);
+  }
 
   b.divider('-');
   b.alignCenter();
@@ -277,20 +301,20 @@ function buildTemplate1Receipt(params) {
   printHeader(b, params.company, params);
 
   b.divider('-');
-  // S.No Description           Qty    Amount
-  b.textLine('S.No Description          Qty     Amount');
+  // S.No Description            Qty     Amount (42 chars exact)
+  b.textLine('S.No Description            Qty     Amount');
   b.divider('-');
 
   let totalItemsCount = 0;
   params.items.forEach((item, idx) => {
     const sNo = String(idx + 1).padEnd(4, ' ');
-    const desc = (item.description || item.Description || '').substring(0, 18).padEnd(18, ' ');
+    const desc = (item.description || item.Description || '').substring(0, 20).padEnd(20, ' ');
     const qty = Number(item.qty || item.Qty || 1);
     totalItemsCount += qty;
     const qtyStr = String(qty).padStart(4, ' ');
     const price = Number(item.price || item.Price || 0);
-    const itemDisc = Number(item.discount || item.Discount || 0);
-    const lineAmt = Number(item.totalValue || item.amount || (qty * price) - itemDisc).toFixed(2).padStart(10, ' ');
+    const itemDisc = Number(item.disc ?? item.discount ?? item.Discount ?? 0);
+    const lineAmt = Number(item.totalValue ?? item.netAmount ?? item.amount ?? (qty * price) - itemDisc).toFixed(2).padStart(11, ' ');
 
     b.textLine(`${sNo} ${desc} ${qtyStr} ${lineAmt}`);
 
@@ -332,8 +356,8 @@ function buildTemplate2Receipt(params) {
     totalItemsCount += qty;
 
     const unitPrice = Number(item.price || item.Price || 0);
-    const itemDisc = Number(item.discount || item.Discount || 0);
-    const netAmt = Number(item.totalValue || item.netAmount || (qty * unitPrice) - itemDisc);
+    const itemDisc = Number(item.disc ?? item.discount ?? item.Discount ?? 0);
+    const netAmt = Number(item.totalValue ?? item.netAmount ?? item.amount ?? (qty * unitPrice) - itemDisc);
 
     // Line 1: S.No  Description
     b.textLine(`${sNo}   ${desc}`);
@@ -365,12 +389,12 @@ function buildTemplate3Receipt(params) {
   printHeader(b, params.company, params);
 
   b.divider('-');
-  b.textLine('S.No Description          Qty     Amount');
+  b.textLine('S.No Description            Qty     Amount');
   b.divider('-');
 
   let totalItemsCount = 0;
   params.items.forEach((item, idx) => {
-    const sNo = String(idx + 1).padEnd(3, ' ');
+    const sNo = String(idx + 1).padEnd(4, ' ');
     let desc = String(item.description || item.Description || '').trim();
     if (desc.toUpperCase() === 'BCRS DEPOSIT') desc += '*';
 
@@ -378,21 +402,21 @@ function buildTemplate3Receipt(params) {
     totalItemsCount += qty;
 
     const unitPrice = Number(item.price || item.Price || 0);
-    const itemDisc = Number(item.discount || item.Discount || 0);
-    const netAmt = Number(item.totalValue || item.netAmount || (qty * unitPrice) - itemDisc);
+    const itemDisc = Number(item.disc ?? item.discount ?? item.Discount ?? 0);
+    const netAmt = Number(item.totalValue ?? item.netAmount ?? item.amount ?? (qty * unitPrice) - itemDisc);
 
-    // Full description print (can take 2 lines if needed)
+    // Full description print (exact 42-col alignment on both 1-line and 2-line items)
     if (desc.length > 20) {
       b.textLine(`${sNo} ${desc}`);
       const qtyCol = String(qty).padStart(4, ' ');
       const priceCol = unitPrice.toFixed(2).padStart(7, ' ');
-      const amtCol = netAmt.toFixed(2).padStart(9, ' ');
+      const amtCol = netAmt.toFixed(2).padStart(11, ' ');
       b.row(`      ${qtyCol} x ${priceCol}`, amtCol);
     } else {
       const descPadded = desc.padEnd(20, ' ');
       const qtyPadded = String(qty).padStart(4, ' ');
-      const amtPadded = netAmt.toFixed(2).padStart(9, ' ');
-      b.textLine(`${sNo} ${descPadded} ${qtyPadded}  ${amtPadded}`);
+      const amtPadded = netAmt.toFixed(2).padStart(11, ' ');
+      b.textLine(`${sNo} ${descPadded} ${qtyPadded} ${amtPadded}`);
     }
 
     if (itemDisc > 0) {
@@ -422,10 +446,16 @@ function buildSaleReceipt(params) {
 
   const { dateFormatted, timeFormatted } = formatReceiptDateTime(params.date, params.createDate);
 
+  const hasNonTaxItem = (params.items || []).some(
+    (it) =>
+      Boolean(it.nonTaxItem ?? it.NonTaxItem) ||
+      String(it.description || it.Description || '').trim().toUpperCase() === 'BCRS DEPOSIT'
+  );
   const enrichedParams = {
     ...params,
     dateFormatted,
     timeFormatted,
+    hasNonTaxItem,
   };
 
   switch (configuredTemplate) {
