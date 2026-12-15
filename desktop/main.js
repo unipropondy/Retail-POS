@@ -11,7 +11,8 @@
 //              - Handles Second Customer Display natively across monitors.
 // ==============================================================================
 
-const { app, BrowserWindow, Menu, screen, globalShortcut } = require('electron');
+const { app, BrowserWindow, Menu, screen, globalShortcut, dialog } = require('electron');
+const { autoUpdater } = require('electron-updater');
 const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
@@ -33,16 +34,94 @@ function resolvePaths() {
     ? path.join(process.resourcesPath, 'frontend-dist')
     : path.join(__dirname, '..', 'frontend', 'dist');
 
-  // Priority 1: .env placed right beside Retail POS.exe (easy DB pointer override)
+  // JAVITH 15-12-2026,SuMu: Keep existing exeDirEnv & bundledEnv lookup;
+  // check userData/.env too so shop DB pointers survive NSIS auto-updates.
+  const userDataEnv = path.join(app.getPath('userData'), '.env');
   const exeDirEnv = path.join(path.dirname(process.execPath), '.env');
   const bundledEnv = path.join(backendDir, '.env');
   const envPath = fs.existsSync(exeDirEnv)
     ? exeDirEnv
-    : fs.existsSync(bundledEnv)
-      ? bundledEnv
-      : '';
+    : fs.existsSync(userDataEnv)
+      ? userDataEnv
+      : fs.existsSync(bundledEnv)
+        ? bundledEnv
+        : '';
 
   return { backendDir, frontendDistDir, envPath };
+}
+
+// JAVITH 15-12-2026,SuMu: Lightweight .env key reader for AUTO_UPDATE_URL override without extra deps.
+function readEnvKey(envPath, keyName) {
+  if (!envPath || !fs.existsSync(envPath)) return '';
+  try {
+    const lines = fs.readFileSync(envPath, 'utf8').split(/\r?\n/);
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const eqIdx = trimmed.indexOf('=');
+      if (eqIdx === -1) continue;
+      const k = trimmed.slice(0, eqIdx).trim();
+      if (k === keyName) {
+        return trimmed.slice(eqIdx + 1).trim().replace(/^["']|["']$/g, '');
+      }
+    }
+  } catch {}
+  return '';
+}
+
+// JAVITH 15-12-2026,SuMu: Configure Cloudflare R2 / generic HTTPS auto-updater for packaged builds.
+function setupAutoUpdater(envPath) {
+  if (!app.isPackaged) return;
+
+  let pkgPublishUrl = '';
+  try {
+    const pkg = require('./package.json');
+    pkgPublishUrl = pkg?.build?.publish?.[0]?.url || '';
+  } catch {}
+
+  const updateUrl = (readEnvKey(envPath, 'AUTO_UPDATE_URL') || pkgPublishUrl || '').trim();
+  if (!updateUrl || updateUrl.includes('updates.example.com')) {
+    console.log('[UPDATER] Skipping auto-update check (no R2/HTTPS update URL configured).');
+    return;
+  }
+
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.setFeedURL({ provider: 'generic', url: updateUrl });
+
+  autoUpdater.on('update-available', (info) => {
+    console.log(`[UPDATER] Update available: v${info.version}. Downloading in background...`);
+  });
+
+  autoUpdater.on('update-downloaded', async (info) => {
+    console.log(`[UPDATER] Update downloaded: v${info.version}`);
+    try {
+      const result = await dialog.showMessageBox(mainWindow || undefined, {
+        type: 'info',
+        title: 'Retail POS Update Ready',
+        message: `Version ${info.version} has been downloaded.`,
+        detail: 'Restart Retail POS now to install the update, or choose Later to install automatically when you exit.',
+        buttons: ['Restart & Update Now', 'Later'],
+        defaultId: 0,
+        cancelId: 1,
+      });
+      if (result.response === 0) {
+        autoUpdater.quitAndInstall();
+      }
+    } catch (err) {
+      console.warn('[UPDATER] Dialog error:', err.message);
+    }
+  });
+
+  autoUpdater.on('error', (err) => {
+    console.warn('[UPDATER] Update check skipped/failed:', err?.message || err);
+  });
+
+  setTimeout(() => {
+    autoUpdater.checkForUpdates().catch((err) => {
+      console.warn('[UPDATER] checkForUpdates error:', err?.message || err);
+    });
+  }, 5000);
 }
 
 function waitForBackendReady(timeoutMs = 15000) {
@@ -200,9 +279,11 @@ function createMainWindow() {
 }
 
 app.whenReady().then(async () => {
+  const { envPath } = resolvePaths();
   startBackendServer();
   await waitForBackendReady(15000);
   createMainWindow();
+  setupAutoUpdater(envPath);
 
   // Ctrl+Shift+F toggles fullscreen for quick testing/debugging
   globalShortcut.register('CommandOrControl+Shift+F', () => {
