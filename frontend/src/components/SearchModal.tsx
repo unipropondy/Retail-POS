@@ -718,8 +718,8 @@ export default function SearchModal({
                             <Text style={styles.treeTileText} numberOfLines={2}>
                               {label}
                             </Text>
-                            {item.SellingPrice !== undefined && (
-                              <Text style={styles.treeTilePrice}>${Number(item.SellingPrice).toFixed(2)}</Text>
+                            {(item.RetailPrice !== undefined || item.SellingPrice !== undefined) && (
+                              <Text style={styles.treeTilePrice}>${Number(item.RetailPrice ?? item.SellingPrice ?? 0).toFixed(2)}</Text>
                             )}
                           </TouchableOpacity>
                         );

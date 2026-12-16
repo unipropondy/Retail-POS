@@ -1633,7 +1633,7 @@ export default function PosBillingScreen({
     fastQtyDirtyRef.current = false;
     const discToAdd = isNegativeMode ? 0 : parseFloat(fastDisc) || 0;
     let finalPrice =
-      explicitPrice !== undefined ? explicitPrice : item.SellingPrice;
+      explicitPrice !== undefined ? explicitPrice : (item.RetailPrice ?? item.SellingPrice);
     let finalDesc = explicitDesc || item.Description;
     let finalSalesman = explicitSalesman || salesMan || effectiveLocation;
     let initialStock = item.Stock !== undefined ? Number(item.Stock) : 0;
@@ -7573,7 +7573,7 @@ export default function PosBillingScreen({
                                   { color: "#ffffff", fontSize: 11.5 },
                                 ]}
                               >
-                                ${prod.SellingPrice.toFixed(2)}
+                                ${Number(prod.RetailPrice ?? prod.SellingPrice ?? 0).toFixed(2)}
                               </Text>
                             </View>
                           </>
@@ -7600,7 +7600,7 @@ export default function PosBillingScreen({
                                   { color: currentTheme.primary },
                                 ]}
                               >
-                                ${prod.SellingPrice.toFixed(2)}
+                                ${Number(prod.RetailPrice ?? prod.SellingPrice ?? 0).toFixed(2)}
                               </Text>
                             </View>
                           </>

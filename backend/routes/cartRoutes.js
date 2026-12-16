@@ -476,6 +476,37 @@ router.post('/temp-sales/update-qty', async (req, res) => {
       : Number(row.Qty) + Number(delta || 0);
 
     if (rawNextQty === 0) {
+      // JAVITH 16-12-2026,SuMu: Log removed item to tblPosSalesDetailCLEAR via sp_SalesDetailClear when '-' button reduces qty to 0.
+      try {
+        const spReq = pool.request();
+        const itemPrice = Number(row.Charge) > 0 ? Number(row.Charge) : Number(row.Price || 0);
+        const itemQty = Number(row.Qty || 1);
+        const itemDisc = Number(row.Discount || 0);
+        const itemAmt = Number(row.Amount || (itemQty * itemPrice - itemDisc));
+        spReq.input('InvoiceNo', sql.Char(15), 'DELETE');
+        spReq.input('InventoryCode', sql.Char(20), String(row.InventoryCode || '').trim().slice(0, 20));
+        spReq.input('Description', sql.Char(50), String(row.Description || '').trim().slice(0, 50));
+        spReq.input('Qty', sql.Decimal(18, 2), itemQty);
+        spReq.input('Price', sql.Decimal(18, 2), itemPrice);
+        spReq.input('TotalValue', sql.Decimal(18, 2), parseFloat((itemQty * itemPrice).toFixed(2)));
+        spReq.input('Discount', sql.Decimal(18, 2), itemDisc);
+        spReq.input('NetDiscount', sql.Decimal(18, 2), itemDisc);
+        spReq.input('NetAmount', sql.Decimal(18, 2), itemAmt);
+        spReq.input('ActualSales', sql.Decimal(18, 2), itemAmt);
+        spReq.input('Gst', sql.Decimal(18, 4), 0);
+        spReq.input('SalesmanId', sql.Char(10), String(row.Salesman || '').trim().slice(0, 10));
+        spReq.input('DeptCode', sql.Char(10), '');
+        spReq.input('CategoryCode', sql.Char(10), '');
+        spReq.input('BrandCode', sql.Char(10), '');
+        spReq.input('UserID', sql.Char(10), '');
+        spReq.input('LocationCode', sql.Char(10), String(billingConfig.locationCode || '').trim().slice(0, 10));
+        spReq.input('MemberDiscount', sql.Decimal(18, 2), 0);
+        spReq.input('GSTType', sql.Char(10), String(billingConfig.gstType || 'Z').slice(0, 10));
+        await spReq.execute('sp_SalesDetailClear');
+      } catch (spErr) {
+        console.warn('[UPDATE-QTY] sp_SalesDetailClear warning:', spErr.message);
+      }
+
       const delReq = pool.request();
       delReq.input('tempId', sql.Int, row.TempID);
       await delReq.query(`DELETE FROM tblTempSales WHERE TempID = @tempId`);

@@ -270,13 +270,10 @@ public class RawPrinterHelper {
 `;
 
 function buildRawPrintPsScript(printerName, tempBinFile) {
-  const dllEscaped = RAW_PRINTER_DLL.replace(/'/g, "''");
-  const loadTypeBlock = fs.existsSync(RAW_PRINTER_DLL)
-    ? `Add-Type -Path '${dllEscaped}'`
-    : `Add-Type -TypeDefinition @"
+  // JAVITH 15-12-2026,SuMu: Compile RawPrinterHelper in memory instead of loading unsigned DLL from %TEMP% (fixes Windows Application Control 0x800711C7 block).
+  const loadTypeBlock = `Add-Type -TypeDefinition @"
 ${RAW_PRINTER_CS}
-"@ -OutputAssembly '${dllEscaped}'
-Add-Type -Path '${dllEscaped}'`;
+"@`;
 
   return `${loadTypeBlock}
 $success = [RawPrinterHelper]::SendFileToPrinter('${printerName.replace(/'/g, "''")}', '${tempBinFile.replace(/'/g, "''")}')
