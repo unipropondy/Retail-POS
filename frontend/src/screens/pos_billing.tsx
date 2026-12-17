@@ -41,6 +41,7 @@ import {
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import ThemeModal from "../components/ThemeModal";
+import { setGlobalGridFontSize } from "../utils/globalFont";
 import HoldModals, { HoldHeaderItem } from "../components/HoldModals";
 import CustomAlertModal, {
   CustomAlertState,
@@ -2453,9 +2454,14 @@ export default function PosBillingScreen({
     }
   };
 
+  // JAVITH 16-12-2026,SuMu: Sync global CSS/font scale whenever GridFontSize changes in System Configuration.
+  useEffect(() => {
+    setGlobalGridFontSize(getNum("GridFontSize", 17));
+  }, [config]);
+
   // Adjust active item quantity with (+) or (-) buttons
   // Supports instantaneous UI feedback and rapid repetitive clicks without desync
-  const handleQtyChange = (delta: number) => {
+  const handleQtyChange = (delta: number, skipQtyOneConfirm = false) => {
     if (delta > 0 && licenseExpired) {
       setShowLicenseModal(true);
       return;
@@ -2468,6 +2474,21 @@ export default function PosBillingScreen({
 
     const targetItem = cart[targetIdx];
     if (!targetItem) return;
+
+    // JAVITH 16-12-2026,SuMu: When Minus (-) is clicked on Qty === 1, confirm before removing and logging via exactQty: 0.
+    if (delta < 0 && targetItem.qty === 1 && !skipQtyOneConfirm) {
+      showConfirm(
+        "Confirm Item Deletion",
+        "Are you sure you want to delete this item?",
+        () => {
+          handleQtyChange(delta, true);
+        },
+        undefined,
+        "Yes, Delete",
+        "Cancel",
+      );
+      return;
+    }
 
     // frmPos1 L9895/L9955: BCRS DEPOSIT rows cannot be modified directly via +/-
     if (
@@ -6519,7 +6540,6 @@ export default function PosBillingScreen({
                             { fontSize: getNum("GridFontSize", 17) - 3 },
                             isSelected && styles.tdSelectedText,
                           ]}
-                          numberOfLines={1}
                         >
                           {item.description}
                         </Text>
@@ -7381,8 +7401,8 @@ export default function PosBillingScreen({
                         {
                           height: CAT_BTN_HEIGHT,
                           marginBottom: isLast ? 0 : CAT_GAP,
-                          backgroundColor: gCol.bg,
-                          borderColor: gCol.border,
+                          backgroundColor: `${currentTheme.primary}22`,
+                          borderColor: currentTheme.primary,
                         },
                         isSelected && [
                           styles.catRailBtnActive,
@@ -7395,15 +7415,12 @@ export default function PosBillingScreen({
                       onPress={() => handleSelectGroup(group.GroupCode)}
                       activeOpacity={0.85}
                     >
-                      <MaterialCommunityIcons
-                        name={iconName}
-                        size={18}
-                        color={isSelected ? "#ffffff" : "#475569"}
-                        style={{ marginBottom: 2 }}
-                      />
                       <Text
                         style={[
                           styles.catRailText,
+                          {
+                            fontSize: Math.max(11, Math.round(getNum("GridFontSize", 17) * 0.78)),
+                          },
                           isSelected && styles.catRailTextActive,
                         ]}
                         numberOfLines={2}
@@ -7583,8 +7600,8 @@ export default function PosBillingScreen({
                               style={[
                                 styles.touchTileTitle,
                                 {
-                                  fontSize: tileFontSize,
-                                  lineHeight: tileLineHeight,
+                                  fontSize: Math.max(11, Math.round(getNum("GridFontSize", 17) * 0.78)),
+                                  lineHeight: Math.max(13, Math.round(getNum("GridFontSize", 17) * 0.92)),
                                   minHeight: tileLineHeight * 2,
                                   marginTop: 1,
                                 },
@@ -7597,7 +7614,7 @@ export default function PosBillingScreen({
                               <Text
                                 style={[
                                   styles.touchTilePrice,
-                                  { color: currentTheme.primary },
+                                  { color: currentTheme.primary, fontSize: Math.max(12, Math.round(getNum("GridFontSize", 17) * 0.85)) },
                                 ]}
                               >
                                 ${Number(prod.RetailPrice ?? prod.SellingPrice ?? 0).toFixed(2)}

@@ -638,6 +638,8 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
                     onFocus={() => setAuthActiveField('password')}
                     placeholder="Enter password"
                     secureTextEntry
+                    returnKeyType="done"
+                    onSubmitEditing={handleCashierLogin}
                   />
                 </View>
 
@@ -650,6 +652,8 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
                     onFocus={() => setAuthActiveField('shiftNo')}
                     placeholder="1"
                     keyboardType="numeric"
+                    returnKeyType="done"
+                    onSubmitEditing={handleCashierLogin}
                   />
                 </View>
 

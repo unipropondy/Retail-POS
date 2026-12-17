@@ -476,36 +476,33 @@ router.post('/temp-sales/update-qty', async (req, res) => {
       : Number(row.Qty) + Number(delta || 0);
 
     if (rawNextQty === 0) {
-      // JAVITH 16-12-2026,SuMu: Log removed item to tblPosSalesDetailCLEAR via sp_SalesDetailClear when '-' button reduces qty to 0.
-      try {
-        const spReq = pool.request();
-        const itemPrice = Number(row.Charge) > 0 ? Number(row.Charge) : Number(row.Price || 0);
-        const itemQty = Number(row.Qty || 1);
-        const itemDisc = Number(row.Discount || 0);
-        const itemAmt = Number(row.Amount || (itemQty * itemPrice - itemDisc));
-        spReq.input('InvoiceNo', sql.Char(15), 'DELETE');
-        spReq.input('InventoryCode', sql.Char(20), String(row.InventoryCode || '').trim().slice(0, 20));
-        spReq.input('Description', sql.Char(50), String(row.Description || '').trim().slice(0, 50));
-        spReq.input('Qty', sql.Decimal(18, 2), itemQty);
-        spReq.input('Price', sql.Decimal(18, 2), itemPrice);
-        spReq.input('TotalValue', sql.Decimal(18, 2), parseFloat((itemQty * itemPrice).toFixed(2)));
-        spReq.input('Discount', sql.Decimal(18, 2), itemDisc);
-        spReq.input('NetDiscount', sql.Decimal(18, 2), itemDisc);
-        spReq.input('NetAmount', sql.Decimal(18, 2), itemAmt);
-        spReq.input('ActualSales', sql.Decimal(18, 2), itemAmt);
-        spReq.input('Gst', sql.Decimal(18, 4), 0);
-        spReq.input('SalesmanId', sql.Char(10), String(row.Salesman || '').trim().slice(0, 10));
-        spReq.input('DeptCode', sql.Char(10), '');
-        spReq.input('CategoryCode', sql.Char(10), '');
-        spReq.input('BrandCode', sql.Char(10), '');
-        spReq.input('UserID', sql.Char(10), '');
-        spReq.input('LocationCode', sql.Char(10), String(billingConfig.locationCode || '').trim().slice(0, 10));
-        spReq.input('MemberDiscount', sql.Decimal(18, 2), 0);
-        spReq.input('GSTType', sql.Char(10), String(billingConfig.gstType || 'Z').slice(0, 10));
-        await spReq.execute('sp_SalesDetailClear');
-      } catch (spErr) {
-        console.warn('[UPDATE-QTY] sp_SalesDetailClear warning:', spErr.message);
-      }
+      // JAVITH 16-12-2026,SuMu: Log removed item to tblPosSalesDetailCLEAR via sp_SalesDetailClear when '-' button reduces qty to 0 (do not swallow SQL errors).
+      const spReq = pool.request();
+      const itemPrice = Number(row.Charge) > 0 ? Number(row.Charge) : Number(row.Price || 0);
+      const itemQty = Number(row.Qty || 1);
+      const itemDisc = Number(row.Discount || 0);
+      const itemAmt = Number(row.Amount || (itemQty * itemPrice - itemDisc));
+      console.log('[UPDATE-QTY] Executing sp_SalesDetailClear (qty->0):', { invCode: row.InventoryCode, itemQty, itemPrice, itemAmt, loc: billingConfig.locationCode });
+      spReq.input('InvoiceNo', sql.Char(15), 'DELETE');
+      spReq.input('InventoryCode', sql.Char(20), String(row.InventoryCode || '').trim().slice(0, 20));
+      spReq.input('Description', sql.Char(50), String(row.Description || '').trim().slice(0, 50));
+      spReq.input('Qty', sql.Decimal(18, 2), itemQty);
+      spReq.input('Price', sql.Decimal(18, 2), itemPrice);
+      spReq.input('TotalValue', sql.Decimal(18, 2), parseFloat((itemQty * itemPrice).toFixed(2)));
+      spReq.input('Discount', sql.Decimal(18, 2), itemDisc);
+      spReq.input('NetDiscount', sql.Decimal(18, 2), itemDisc);
+      spReq.input('NetAmount', sql.Decimal(18, 2), itemAmt);
+      spReq.input('ActualSales', sql.Decimal(18, 2), itemAmt);
+      spReq.input('Gst', sql.Decimal(18, 4), 0);
+      spReq.input('SalesmanId', sql.Char(10), String(row.Salesman || '').trim().slice(0, 10));
+      spReq.input('DeptCode', sql.Char(10), '');
+      spReq.input('CategoryCode', sql.Char(10), '');
+      spReq.input('BrandCode', sql.Char(10), '');
+      spReq.input('UserID', sql.Char(10), '');
+      spReq.input('LocationCode', sql.Char(10), String(billingConfig.locationCode || '').trim().slice(0, 10));
+      spReq.input('MemberDiscount', sql.Decimal(18, 2), 0);
+      spReq.input('GSTType', sql.Char(10), String(billingConfig.gstType || 'Z').slice(0, 10));
+      await spReq.execute('sp_SalesDetailClear');
 
       const delReq = pool.request();
       delReq.input('tempId', sql.Int, row.TempID);
@@ -552,6 +549,37 @@ router.post('/temp-sales/update-qty', async (req, res) => {
         nonTaxItem: Boolean(row.NonTaxItem),
       }).toFixed(2)
     );
+
+    // JAVITH 16-12-2026,SuMu: Log decremented qty to tblPosSalesDetailCLEAR via sp_SalesDetailClear whenever '-' button is clicked (do not swallow SQL errors).
+    const isQtyDecreased = Number(delta || 0) < 0 || (exactQty !== undefined && exactQty !== null && Number(exactQty) < Number(row.Qty));
+    if (isQtyDecreased) {
+      const spReq = pool.request();
+      const decQty = Number(delta || 0) < 0
+        ? Math.abs(Number(delta))
+        : parseFloat((Number(row.Qty) - Number(exactQty)).toFixed(4));
+      const decVal = parseFloat((decQty * itemPrice).toFixed(2));
+      console.log('[UPDATE-QTY] Executing sp_SalesDetailClear (qty decreased):', { invCode: row.InventoryCode, decQty, itemPrice, decVal, loc: billingConfig.locationCode });
+      spReq.input('InvoiceNo', sql.Char(15), 'DELETE');
+      spReq.input('InventoryCode', sql.Char(20), String(row.InventoryCode || '').trim().slice(0, 20));
+      spReq.input('Description', sql.Char(50), String(row.Description || '').trim().slice(0, 50));
+      spReq.input('Qty', sql.Decimal(18, 2), decQty);
+      spReq.input('Price', sql.Decimal(18, 2), itemPrice);
+      spReq.input('TotalValue', sql.Decimal(18, 2), decVal);
+      spReq.input('Discount', sql.Decimal(18, 2), 0);
+      spReq.input('NetDiscount', sql.Decimal(18, 2), 0);
+      spReq.input('NetAmount', sql.Decimal(18, 2), decVal);
+      spReq.input('ActualSales', sql.Decimal(18, 2), decVal);
+      spReq.input('Gst', sql.Decimal(18, 4), 0);
+      spReq.input('SalesmanId', sql.Char(10), String(row.Salesman || '').trim().slice(0, 10));
+      spReq.input('DeptCode', sql.Char(10), '');
+      spReq.input('CategoryCode', sql.Char(10), '');
+      spReq.input('BrandCode', sql.Char(10), '');
+      spReq.input('UserID', sql.Char(10), '');
+      spReq.input('LocationCode', sql.Char(10), String(billingConfig.locationCode || '').trim().slice(0, 10));
+      spReq.input('MemberDiscount', sql.Decimal(18, 2), 0);
+      spReq.input('GSTType', sql.Char(10), String(billingConfig.gstType || 'Z').slice(0, 10));
+      await spReq.execute('sp_SalesDetailClear');
+    }
 
     const upReq = pool.request();
     upReq.input('tempId', sql.Int, row.TempID);
@@ -653,6 +681,37 @@ router.post('/temp-sales/update-discount', async (req, res) => {
         nonTaxItem: gstPerc === 0,
       }).toFixed(2)
     );
+
+    // JAVITH 16-12-2026,SuMu: Log decremented qty to tblPosSalesDetailCLEAR via sp_SalesDetailClear whenever '-' button is clicked (do not swallow SQL errors).
+    const isQtyDecreased = Number(delta || 0) < 0 || (exactQty !== undefined && exactQty !== null && Number(exactQty) < Number(row.Qty));
+    if (isQtyDecreased) {
+      const spReq = pool.request();
+      const decQty = Number(delta || 0) < 0
+        ? Math.abs(Number(delta))
+        : parseFloat((Number(row.Qty) - Number(exactQty)).toFixed(4));
+      const decVal = parseFloat((decQty * itemPrice).toFixed(2));
+      console.log('[UPDATE-QTY] Executing sp_SalesDetailClear (qty decreased):', { invCode: row.InventoryCode, decQty, itemPrice, decVal, loc: billingConfig.locationCode });
+      spReq.input('InvoiceNo', sql.Char(15), 'DELETE');
+      spReq.input('InventoryCode', sql.Char(20), String(row.InventoryCode || '').trim().slice(0, 20));
+      spReq.input('Description', sql.Char(50), String(row.Description || '').trim().slice(0, 50));
+      spReq.input('Qty', sql.Decimal(18, 2), decQty);
+      spReq.input('Price', sql.Decimal(18, 2), itemPrice);
+      spReq.input('TotalValue', sql.Decimal(18, 2), decVal);
+      spReq.input('Discount', sql.Decimal(18, 2), 0);
+      spReq.input('NetDiscount', sql.Decimal(18, 2), 0);
+      spReq.input('NetAmount', sql.Decimal(18, 2), decVal);
+      spReq.input('ActualSales', sql.Decimal(18, 2), decVal);
+      spReq.input('Gst', sql.Decimal(18, 4), 0);
+      spReq.input('SalesmanId', sql.Char(10), String(row.Salesman || '').trim().slice(0, 10));
+      spReq.input('DeptCode', sql.Char(10), '');
+      spReq.input('CategoryCode', sql.Char(10), '');
+      spReq.input('BrandCode', sql.Char(10), '');
+      spReq.input('UserID', sql.Char(10), '');
+      spReq.input('LocationCode', sql.Char(10), String(billingConfig.locationCode || '').trim().slice(0, 10));
+      spReq.input('MemberDiscount', sql.Decimal(18, 2), 0);
+      spReq.input('GSTType', sql.Char(10), String(billingConfig.gstType || 'Z').slice(0, 10));
+      await spReq.execute('sp_SalesDetailClear');
+    }
 
     const upReq = pool.request();
     upReq.input('tempId', sql.Int, row.TempID);

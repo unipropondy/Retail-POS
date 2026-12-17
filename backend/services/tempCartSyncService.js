@@ -37,7 +37,8 @@ async function fetchRawTempSalesCart(pool, terminalCode, billingConfig = null) {
       ts.TempID,
       RTRIM(LTRIM(ts.TerminalCode)) AS TerminalCode,
       RTRIM(LTRIM(ts.InventoryCode)) AS InventoryCode,
-      RTRIM(LTRIM(ISNULL(ts.Description, inv.Description))) AS Description,
+      -- JAVITH 16-12-2026,SuMu: Prefer full inv.Description over truncated tblTempSales.Description so cart displays full product name.
+      RTRIM(LTRIM(ISNULL(NULLIF(RTRIM(LTRIM(inv.Description)), ''), ts.Description))) AS Description,
       ISNULL(ts.Qty, 1) AS Qty,
       ISNULL(ts.Price, ISNULL(inv.SellingPrice, 0)) AS Price,
       ISNULL(ts.Charge, 0) AS Charge,
