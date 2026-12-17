@@ -750,17 +750,18 @@ router.post('/direct-sku', async (req, res) => {
     // Fetch QOH stock on hand
     const qoh = await posItemService.getItemStock(pool, item.InventoryCode, loc);
 
-    // Zero price prompt
-    if (retailPrice <= 0 && !allowZero) {
+    const isOpenItem = Boolean(item.OpenItem);
+    // JAVITH 17-12-2026,SuMu: Prompt for Price (move cursor to Price column) when tblInventory.OpenItem = 1 or retailPrice <= 0.
+    if ((retailPrice <= 0 && !allowZero) || (isOpenItem && !hasOverridePrice)) {
       return res.status(200).json({
         success: true,
         requiresPricePrompt: true,
         item: {
           InventoryCode: item.InventoryCode,
           Description: displayDesc,
-          Price: 0,
-          SellingPrice: 0,
-          RetailPrice: 0,
+          Price: retailPrice,
+          SellingPrice: retailPrice,
+          RetailPrice: retailPrice,
           Stock: qoh !== undefined ? qoh : 0,
           QOH: qoh !== undefined ? qoh : 0,
           Qty: qtyNum,

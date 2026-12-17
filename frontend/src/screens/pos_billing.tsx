@@ -231,8 +231,8 @@ export default function PosBillingScreen({
   const isCompactW = viewportWidth < 1200;
   const isCompactH = viewportHeight < 820;
   const topBarHeight = Math.max(
-    38,
-    Math.min(44, Math.round(viewportHeight * 0.048)),
+    46,
+    Math.min(54, Math.round(viewportHeight * 0.056)),
   );
   const categoryRailWidth =
     viewportWidth < 1200
@@ -2014,7 +2014,21 @@ export default function PosBillingScreen({
   };
   const handleFastPriceCommit = async (enteredPriceStr: string) => {
     if (isCommittingPriceRef.current) return;
-    const enteredPrice = parseFloat(enteredPriceStr);
+    const trimmedPrice = (enteredPriceStr || "").trim();
+    let enteredPrice = parseFloat(trimmedPrice);
+    // JAVITH 17-12-2026,SuMu: Support percentage discount in Price column (e.g. "5%", "2.5%") for both pendingZeroPriceItem and normal top-bar skuCode.
+    if (trimmedPrice.endsWith("%")) {
+      const pct = parseFloat(trimmedPrice.slice(0, -1));
+      if (isNaN(pct) || pct < 0 || pct > 100) {
+        showAlert("Invalid Percentage", "Please enter a valid percentage between 0% and 100%.", "warning", () => focusAmountField());
+        focusAmountField();
+        return;
+      }
+      const basePrice = pendingZeroPriceItem
+        ? Number(pendingZeroPriceItem.RetailPrice ?? pendingZeroPriceItem.SellingPrice ?? pendingZeroPriceItem.Price ?? 0)
+        : Number(activeItem?.price || 0);
+      enteredPrice = parseFloat((basePrice * (1 - pct / 100)).toFixed(2));
+    }
     if (isNaN(enteredPrice) || enteredPrice <= 0) {
       if (pendingZeroPriceItem) {
         showAlert(
@@ -2030,9 +2044,15 @@ export default function PosBillingScreen({
       return;
     }
 
-    if (pendingZeroPriceItem) {
+    if (pendingZeroPriceItem || skuCode.trim()) {
       isCommittingPriceRef.current = true;
-      const targetItem = pendingZeroPriceItem;
+      const targetItem = pendingZeroPriceItem || {
+        InventoryCode: skuCode.trim(),
+        Description: skuDesc || activeItem?.name || "",
+        SellingPrice: activeItem?.price || 0,
+        Price: activeItem?.price || 0,
+        isPriceChangeMode: true,
+      };
       const targetQty = parseFloat(fastQty) || 1;
       const targetDisc = parseFloat(fastDisc) || 0;
       const activeTerm = (terminalCode || "").trim();
@@ -2458,6 +2478,33 @@ export default function PosBillingScreen({
   useEffect(() => {
     setGlobalGridFontSize(getNum("GridFontSize", 17));
   }, [config]);
+
+  // JAVITH 17-12-2026,SuMu: Pressing Esc clears the top input bar (SKU, Description, Qty, Price, Disc, pending item) and refocuses SKU Code.
+  useEffect(() => {
+    if (Platform.OS !== "web" || typeof window === "undefined") return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setPendingZeroPriceItem(null);
+        setBPriceChange(false);
+        setSkuCode("");
+        setSkuDesc("");
+        setFastQty("1");
+        setFastPrice("0.00");
+        setFastDisc("0.00");
+        setActiveItem({
+          name: "READY TO SCAN / SELECT ITEM",
+          qty: 0,
+          price: 0.0,
+          stock: 0,
+        });
+        setTimeout(() => skuInputRef.current?.focus(), 20);
+      }
+    };
+    // Use capture phase (true) so child TextInputs cannot swallow Escape via stopPropagation
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, []);
 
   // Adjust active item quantity with (+) or (-) buttons
   // Supports instantaneous UI feedback and rapid repetitive clicks without desync
@@ -3629,16 +3676,17 @@ export default function PosBillingScreen({
 
       // Check if item has 0 price (requires price prompt)
       if (data.requiresPricePrompt && data.item) {
+        const itemPrice = Number(data.item.RetailPrice ?? data.item.Price ?? 0);
         setSkuCode(data.item.InventoryCode);
         setSkuDesc(data.item.Description);
         setPendingZeroPriceItem(data.item);
         setActiveItem({
           name: data.item.Description,
           qty: Number(fastQty) || 1,
-          price: 0,
+          price: itemPrice,
           stock: data.item.Stock || 0,
         });
-        setFastPrice("");
+        setFastPrice(itemPrice > 0 ? itemPrice.toFixed(2) : "");
         showAlert(
           "Amount Required",
           data.message || "Please enter quantity and price for this item.",
@@ -3982,17 +4030,18 @@ export default function PosBillingScreen({
       }
 
       if (data.requiresPricePrompt && data.item) {
+        const itemPrice = Number(data.item.RetailPrice ?? data.item.Price ?? 0);
         setSkuCode(data.item.InventoryCode);
         setSkuDesc(data.item.Description);
         setPendingZeroPriceItem(data.item);
         setActiveItem({
           name: data.item.Description,
           qty: currentQtyNum,
-          price: 0,
+          price: itemPrice,
           stock: data.item.Stock || 0,
         });
         setFastQty(String(currentQtyNum));
-        setFastPrice("");
+        setFastPrice(itemPrice > 0 ? itemPrice.toFixed(2) : "");
         showAlert(
           "Amount Required",
           data.message || "Please enter quantity and price for this item.",
@@ -4979,7 +5028,19 @@ export default function PosBillingScreen({
       isCommittingCellRef.current = false;
       return;
     }
-    const parsed = parseFloat(value);
+    let parsed = parseFloat(value);
+    // JAVITH 17-12-2026,SuMu: Support percentage discount in inline Cart Price cell (e.g. "5%", "2.5%").
+    if (field === "price" && value.trim().endsWith("%")) {
+      const pct = parseFloat(value.trim().slice(0, -1));
+      if (isNaN(pct) || pct < 0 || pct > 100) {
+        isCommittingCellRef.current = false;
+        showAlert("Invalid Percentage", "Please enter a valid percentage between 0% and 100%.", "warning");
+        skuInputRef.current?.focus();
+        return;
+      }
+      const origPrice = targetItem.normalPrice || targetItem.price;
+      parsed = parseFloat((origPrice * (1 - pct / 100)).toFixed(2));
+    }
     if (isNaN(parsed) || (field === "qty" ? parsed <= 0 : parsed < 0)) {
       isCommittingCellRef.current = false;
       skuInputRef.current?.focus();
@@ -5055,12 +5116,8 @@ export default function PosBillingScreen({
 
   // Price Change override
   const handleApplyPriceChange = async () => {
-    const newPrice = parseFloat(overridePrice);
-    if (isNaN(newPrice) || newPrice < 0) {
-      showAlert("Invalid Price", "Please enter a valid price.", "warning");
-      return;
-    }
-
+    const trimmedOverride = (overridePrice || "").trim();
+    let newPrice = parseFloat(trimmedOverride);
     const targetIdx =
       selectedCartIndex >= 0 && selectedCartIndex < cart.length
         ? selectedCartIndex
@@ -5072,9 +5129,22 @@ export default function PosBillingScreen({
     }
 
     const targetItem = cart[targetIdx];
-
-    // Validate maxPriceChangeAllowed percentage
     const originalPrice = targetItem.normalPrice || targetItem.price;
+
+    // JAVITH 17-12-2026,SuMu: Support percentage discount (e.g. "5%") in Price Change modal.
+    if (trimmedOverride.endsWith("%")) {
+      const pct = parseFloat(trimmedOverride.slice(0, -1));
+      if (isNaN(pct) || pct < 0 || pct > 100) {
+        showAlert("Invalid Percentage", "Please enter a valid percentage between 0% and 100%.", "warning");
+        return;
+      }
+      newPrice = parseFloat((originalPrice * (1 - pct / 100)).toFixed(2));
+    }
+
+    if (isNaN(newPrice) || newPrice < 0) {
+      showAlert("Invalid Price", "Please enter a valid price.", "warning");
+      return;
+    }
     if (
       originalPrice > 0 &&
       maxPriceChangeAllowed > 0 &&
@@ -5911,9 +5981,9 @@ export default function PosBillingScreen({
             placeholderTextColor="#94a3b8"
             value={fastPrice}
             onChangeText={(txt) => {
-              // JAVITH 15-12-2026,SuMu: Match frmPos1.vb txtPrice_KeyPress (L6461) — allow only digits and decimal point (no alphabets).
+              // JAVITH 17-12-2026,SuMu: Allow digits, decimal point, and optional trailing '%' for percentage discount (e.g. 5%, 2.5%).
               const normalized = txt.replace(/,/g, ".");
-              if (normalized !== "" && !/^\d*(\.\d*)?$/.test(normalized)) return;
+              if (normalized !== "" && !/^\d*(\.\d*)?%?$/.test(normalized)) return;
               setFastPrice(normalized);
             }}
             onKeyPress={(e: any) => {
@@ -6056,7 +6126,7 @@ export default function PosBillingScreen({
           onPress={() => setShowMemberDetailsPanel((prev) => !prev)}
         >
           <MaterialCommunityIcons
-            name="keyboard-outline"
+            name="account-star-outline"
             size={22}
             color="#ffffff"
           />
@@ -6175,6 +6245,22 @@ export default function PosBillingScreen({
                       </Text>
                     </View>
                   ) : null}
+                  {activeMember && (
+                    <>
+                      <Text style={{ color: "rgba(255,255,255,0.45)", fontSize: 12 }}>|</Text>
+                      <Text style={{ color: "rgba(255,255,255,0.8)", fontSize: 11, fontWeight: "700" }}>
+                        CODE: <Text style={{ color: "#ffffff", fontWeight: "800" }}>{activeMember.memberCode}</Text>
+                      </Text>
+                      <Text style={{ color: "rgba(255,255,255,0.45)", fontSize: 12 }}>|</Text>
+                      <Text style={{ color: "rgba(255,255,255,0.8)", fontSize: 11, fontWeight: "700" }} numberOfLines={1}>
+                        NAME: <Text style={{ color: "#ffffff", fontWeight: "800" }}>{activeMember.memberName}</Text>
+                      </Text>
+                      <Text style={{ color: "rgba(255,255,255,0.45)", fontSize: 12 }}>|</Text>
+                      <Text style={{ color: "rgba(255,255,255,0.8)", fontSize: 11, fontWeight: "700" }}>
+                        NUMBER: <Text style={{ color: "#ffffff", fontWeight: "800" }}>{activeMember.nricNo || "—"}</Text>
+                      </Text>
+                    </>
+                  )}
                 </View>
 
                 <View
@@ -6209,6 +6295,28 @@ export default function PosBillingScreen({
                     </Text>
                   </TouchableOpacity>
 
+                  {activeMember && (
+                    <TouchableOpacity
+                      onPress={() => {
+                        setActiveMember(null);
+                        setCurrentCustomer(null);
+                        setShowMemberDetailsPanel(false);
+                      }}
+                      style={{
+                        backgroundColor: "rgba(255,255,255,0.18)",
+                        borderRadius: 5,
+                        padding: 4,
+                      }}
+                      activeOpacity={0.8}
+                    >
+                      <MaterialCommunityIcons
+                        name="delete-outline"
+                        size={16}
+                        color="#ffffff"
+                      />
+                    </TouchableOpacity>
+                  )}
+
                   {/* Close / Hide Panel Button (Does NOT clear active member, mirrors pnlMember.Visible = False) */}
                   <TouchableOpacity
                     onPress={() => setShowMemberDetailsPanel(false)}
@@ -6224,92 +6332,7 @@ export default function PosBillingScreen({
                 </View>
               </View>
 
-              {/* Body: Fields matching VB.NET frmPos1.vb subGetMemberDetail */}
-              {activeMember ? (
-                /* JAVITH 09-12-2026,SuMu: Compacted Member Details into a single horizontal line per user request. */
-                <View
-                  style={[
-                    styles.memberDetailsBody,
-                    {
-                      flexDirection: "row",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      paddingVertical: 2,
-                      paddingHorizontal: 10,
-                      gap: 8,
-                    },
-                  ]}
-                >
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.memberFieldLabel}>Code</Text>
-                    <Text style={styles.memberFieldValueCode} numberOfLines={1}>
-                      {activeMember.memberCode}
-                    </Text>
-                  </View>
-                  <View style={{ flex: 1.4 }}>
-                    <Text style={styles.memberFieldLabel}>Name</Text>
-                    <Text
-                      style={[
-                        styles.memberFieldValue,
-                        { fontWeight: "800", color: currentTheme.primary },
-                      ]}
-                      numberOfLines={1}
-                    >
-                      {activeMember.memberName}
-                    </Text>
-                  </View>
-                  <View style={{ flex: 0.8 }}>
-                    <Text style={styles.memberFieldLabel}>NRIC</Text>
-                    <Text style={styles.memberFieldValue} numberOfLines={1}>
-                      {activeMember.nricNo || "—"}
-                    </Text>
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.memberFieldLabel}>Join Date</Text>
-                    <Text style={styles.memberFieldValue} numberOfLines={1}>
-                      {activeMember.dateOfJoin || "—"}
-                    </Text>
-                  </View>
-                  <View style={{ flex: 0.9 }}>
-                    <Text style={styles.memberFieldLabel}>Spent</Text>
-                    <Text
-                      style={styles.memberFieldValueSpent}
-                      numberOfLines={1}
-                    >
-                      ${Number(activeMember.totalSpent || 0).toFixed(2)}
-                    </Text>
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.memberFieldLabel}>Type</Text>
-                    <Text style={styles.memberFieldValue} numberOfLines={1}>
-                      {activeMember.memberType || "NORMAL"}
-                    </Text>
-                  </View>
-                  <View style={{ alignItems: "flex-end" }}>
-                    <Text style={styles.memberPointsLabel}>Points</Text>
-                    <Text
-                      style={[
-                        styles.memberPointsValue,
-                        { color: currentTheme.primary, fontSize: 16 },
-                      ]}
-                    >
-                      {Number(activeMember.availableRewardPoints || 0).toFixed(
-                        0,
-                      )}
-                    </Text>
-                  </View>
-                  <TouchableOpacity
-                    onPress={() => {
-                      setActiveMember(null);
-                      setCurrentCustomer(null);
-                      setShowMemberDetailsPanel(false);
-                    }}
-                    style={styles.memberClearBtn}
-                  >
-                    <Text style={styles.memberClearBtnText}>Remove</Text>
-                  </TouchableOpacity>
-                </View>
-              ) : (
+              {!activeMember && (
                 <View style={styles.memberEmptyBody}>
                   <Text style={styles.memberEmptyText}>
                     No member selected. Scan member card or press F8 to search.
@@ -9133,6 +9156,45 @@ export default function PosBillingScreen({
                   style={[styles.menuGridTile, styles.tileBlue]}
                   onPress={() => {
                     setShowMoreMenuModal(false);
+                    if (cart.length > 0) {
+                      showConfirm(
+                        "Confirm Settlement",
+                        "Cart items are available. Do you want to clear the cart and proceed with settlement?",
+                        async () => {
+                          try {
+                            const activeTerm = (terminalCode || "").trim();
+                            const res = await fetch(`${API_URL}/api/cart/temp-sales/clear`, {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({ terminalCode: activeTerm }),
+                            });
+                            const data = await res.json().catch(() => ({}));
+                            if (res.ok && data?.success) {
+                              setCart([]);
+                              setSelectedCartIndex(-1);
+                              setActiveItem({
+                                name: "READY TO SCAN / SELECT ITEM",
+                                qty: 0,
+                                price: 0.0,
+                                stock: 0,
+                              });
+                              setFastQty("1");
+                              setFastPrice("0.00");
+                              setFastDisc("0.00");
+                              setShowSettlementModal(true);
+                            } else {
+                              showAlert("Error", data?.message || "Failed to clear cart before settlement.", "error");
+                            }
+                          } catch (err: any) {
+                            showAlert("Error", err?.message || "Failed to clear cart before settlement.", "error");
+                          }
+                        },
+                        undefined,
+                        "Yes",
+                        "No",
+                      );
+                      return;
+                    }
                     setShowSettlementModal(true);
                   }}
                   activeOpacity={0.8}
@@ -9708,44 +9770,6 @@ export default function PosBillingScreen({
                     style={[styles.menuGridTileLabel, { color: "#78350f" }]}
                   >
                     Price Check
-                  </Text>
-                </TouchableOpacity>
-
-                {/* Repeat Item (Ctrl + X / subRepeatItem) */}
-                <TouchableOpacity
-                  style={[styles.menuGridTile, styles.tileCyan]}
-                  onPress={() => {
-                    setShowMoreMenuModal(false);
-                    handleRepeatLastItem();
-                  }}
-                  activeOpacity={0.8}
-                >
-                  <View style={styles.menuGridTileTop}>
-                    <MaterialCommunityIcons
-                      name="repeat"
-                      size={20}
-                      color="#0891b2"
-                    />
-                    <View
-                      style={[
-                        styles.menuGridKeyPill,
-                        { backgroundColor: "#cffafe" },
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.menuGridKeyPillText,
-                          { color: "#0e7490" },
-                        ]}
-                      >
-                        Ctrl+X
-                      </Text>
-                    </View>
-                  </View>
-                  <Text
-                    style={[styles.menuGridTileLabel, { color: "#164e63" }]}
-                  >
-                    Repeat Item
                   </Text>
                 </TouchableOpacity>
 

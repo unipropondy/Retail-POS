@@ -217,7 +217,8 @@ async function getItemPromotionPricesBatch(pool, inventoryCodes = [], currentDat
     if (enforceDayTimePromo && promo.StartTime && promo.EndTime) {
       const start = promo.StartTime.trim();
       const end = promo.EndTime.trim();
-      if (start && end) {
+      // JAVITH 17-12-2026,SuMu: When StartTime === EndTime (e.g. '12:00:00 AM' to '12:00:00 AM'), promotion is valid all day.
+      if (start && end && start !== end) {
         if (nowTime < start || nowTime > end) continue;
       }
     }
@@ -410,8 +411,10 @@ async function recalculateCartPromotions(pool, cartItems = [], locationCode = ''
     const promo = itemPromoMap.get(item.code);
     if (promo && promo.promoPrice > 0) {
       if (promo.breakQty === 0 || item.qty >= promo.breakQty) {
+        // JAVITH 17-12-2026,SuMu: Keep Normal Price in item.price and record (NormalPrice - PromoPrice) * Qty in item.promoDisc so Amount = NormalPrice * Qty - Discount.
         if (promo.promoPrice < item.price) {
-          item.price = promo.promoPrice;
+          const promoDiffDisc = parseFloat(((item.price - promo.promoPrice) * item.qty).toFixed(2));
+          item.promoDisc = parseFloat(((item.promoDisc || 0) + promoDiffDisc).toFixed(2));
           item.promoCode = promo.promotionCode;
           item.promoName = 'PROMO PRICE';
         }

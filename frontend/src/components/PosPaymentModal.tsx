@@ -119,6 +119,7 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
   const [activeField, setActiveField] = useState<'amount' | 'slip'>('amount');
   const replaceOnNextKeyRef = useRef<boolean>(true);
   const slipInputRefs = useRef<Record<number, any>>({});
+  const amountInputRefs = useRef<Record<number, any>>({});
 
   // JAVITH 02-12-2026,SuMu, Bavani 02-12-2026,SuMu: Voucher & Member Point Redemption state
   const [showVoucherPanel, setShowVoucherPanel] = useState<boolean>(false);
@@ -782,7 +783,17 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
   }, [visible]);
 
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+    <Modal
+      visible={visible}
+      transparent
+      animationType="fade"
+      onRequestClose={onClose}
+      onShow={() => {
+        setTimeout(() => {
+          amountInputRefs.current[0]?.focus();
+        }, 80);
+      }}
+    >
       <View style={styles.modalBackdrop}>
         <View style={styles.paymentModalCard}>
           {/* Header Bar */}
@@ -895,15 +906,45 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
                         </View>
 
                         <View style={{ flex: 1.15, minWidth: 72, alignItems: 'flex-end' }}>
-                          <Text
+                          <TextInput
+                            ref={(el) => {
+                              amountInputRefs.current[idx] = el;
+                            }}
                             style={[
                               styles.amountText,
                               isSelected && styles.amountTextSelected,
                               line.amount > 0 && { color: '#15803D' },
+                              { textAlign: 'right', minWidth: 70, paddingVertical: 0 },
                             ]}
-                          >
-                            ${Number(line.amount || 0).toFixed(2)}
-                          </Text>
+                            value={Number(line.amount || 0).toFixed(2)}
+                            keyboardType="decimal-pad"
+                            selectTextOnFocus
+                            returnKeyType="done"
+                            onSubmitEditing={() => handleSave(true)}
+                            onFocus={() => handleSelectPaymodeRow(idx, 'amount')}
+                            onKeyPress={(e: any) => {
+                              const key = e?.nativeEvent?.key || e?.key;
+                              if (key === 'ArrowDown') {
+                                e?.preventDefault?.();
+                                const nextIdx = Math.min(payLines.length - 1, idx + 1);
+                                handleSelectPaymodeRow(nextIdx, 'amount');
+                                setTimeout(() => amountInputRefs.current[nextIdx]?.focus(), 10);
+                              } else if (key === 'ArrowUp') {
+                                e?.preventDefault?.();
+                                const prevIdx = Math.max(0, idx - 1);
+                                handleSelectPaymodeRow(prevIdx, 'amount');
+                                setTimeout(() => amountInputRefs.current[prevIdx]?.focus(), 10);
+                              }
+                            }}
+                            onChangeText={(txt) => {
+                              const val = parseFloat(txt);
+                              if (!isNaN(val) && val >= 0) {
+                                setPayLines((prev) =>
+                                  prev.map((l, i) => (i === idx ? { ...l, amount: val } : l)),
+                                );
+                              }
+                            }}
+                          />
                         </View>
                       </TouchableOpacity>
 

@@ -1052,9 +1052,6 @@ export default function ViewBillModal({
                   <Text style={styles.leftFooterLabel}>
                     Showing {transactions.length} record(s)
                   </Text>
-                  <Text style={styles.leftFooterTotal}>
-                    List Total: ${totalGridAmount.toFixed(2)}
-                  </Text>
                 </View>
               </View>
 
@@ -1443,20 +1440,15 @@ export default function ViewBillModal({
               </TouchableOpacity>
             </View>
 
-            {/* Center: Total Amount Display */}
+            {/* Center: Overall Total Display */}
             <View style={styles.vbBottomCenterCol}>
-              <Text style={styles.vbTotalAmountLabel}>TOTAL AMOUNT</Text>
+              <Text style={styles.vbTotalAmountLabel}>OVERALL TOTAL</Text>
               <View style={styles.vbTotalAmountBadge}>
                 <Text style={styles.vbTotalAmountCurrency}>$</Text>
                 <Text style={styles.vbTotalAmountValue}>
-                  {selectedBillAmount.toFixed(2)}
+                  {totalGridAmount.toFixed(2)}
                 </Text>
               </View>
-              {selectedInvoiceNo ? (
-                <Text style={styles.vbSelectedBillIndicator}>
-                  Invoice: #{selectedInvoiceNo}
-                </Text>
-              ) : null}
             </View>
 
             {/* Right Side: Print Receipt & Exit */}
