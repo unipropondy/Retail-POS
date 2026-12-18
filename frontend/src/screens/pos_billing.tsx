@@ -5709,7 +5709,9 @@ export default function PosBillingScreen({
               borderWidth: 1,
               borderColor: "#e2e8f0",
               paddingHorizontal: 8,
-              height: 34,
+              height: 40,
+              minHeight: 40,
+              maxHeight: 40,
               justifyContent: "center",
               alignItems: "center",
             },
@@ -5725,7 +5727,7 @@ export default function PosBillingScreen({
         </TouchableOpacity>
 
         {/* Stock Label */}
-        <View style={styles.stockBox}>
+        <View style={[styles.stockBox, { height: 40, minHeight: 40, maxHeight: 40, paddingVertical: 0 }]}>
           <Text
             style={[
               styles.stockLabel,
@@ -5756,7 +5758,7 @@ export default function PosBillingScreen({
         </View>
 
         {/* SKU Code Input (lifted next to Stock) */}
-        <View style={[styles.skuCodeBox, isCompactW && { width: 78 }]}>
+        <View style={[styles.skuCodeBox, isCompactW && { width: 78 }, { height: 40, minHeight: 40, maxHeight: 40, paddingVertical: 0 }]}>
           <TextInput
             ref={skuInputRef}
             autoFocus={true}
@@ -5787,7 +5789,7 @@ export default function PosBillingScreen({
         </View>
 
         {/* Search items by description */}
-        <View style={[styles.skuDescBox, { zIndex: 9999 }]}>
+        <View style={[styles.skuDescBox, { zIndex: 9999, height: 40, minHeight: 40, maxHeight: 40, paddingVertical: 0 }]}>
           <TextInput
             placeholder="Search items by description..."
             placeholderTextColor="#64748b"
@@ -6226,7 +6228,7 @@ export default function PosBillingScreen({
               <View
                 style={[
                   styles.memberDetailsHeader,
-                  { backgroundColor: currentTheme.primary },
+                  { backgroundColor: "#0f766e" },
                 ]}
               >
                 <View
@@ -6303,7 +6305,7 @@ export default function PosBillingScreen({
                         setShowMemberDetailsPanel(false);
                       }}
                       style={{
-                        backgroundColor: "rgba(255,255,255,0.18)",
+                        backgroundColor: "#dc2626",
                         borderRadius: 5,
                         padding: 4,
                       }}
@@ -9851,7 +9853,9 @@ const styles = StyleSheet.create({
   },
   moreMenuBtn: {
     width: 38,
-    height: 34,
+    height: 40,
+    minHeight: 40,
+    maxHeight: 40,
     borderRadius: 6,
     backgroundColor: "#f1f5f9",
     borderWidth: 1,
@@ -10153,7 +10157,7 @@ const styles = StyleSheet.create({
     backgroundColor: "#155d36",
     borderRadius: 6,
     paddingHorizontal: 8,
-    height: 34,
+    height: 40,
     gap: 4,
   },
   brandBadgeText: {
@@ -10168,7 +10172,7 @@ const styles = StyleSheet.create({
     borderColor: "#e2e8f0",
     borderRadius: 6,
     paddingHorizontal: 10,
-    height: 34,
+    height: 40,
     justifyContent: "center",
   },
   stockLabel: {
@@ -10212,7 +10216,7 @@ const styles = StyleSheet.create({
   },
   qtyBtnPlus: {
     width: 44,
-    height: 34,
+    height: 40,
     borderRadius: 6,
     backgroundColor: "#155d36",
     justifyContent: "center",
@@ -10220,7 +10224,7 @@ const styles = StyleSheet.create({
   },
   qtyBtnMinus: {
     width: 44,
-    height: 34,
+    height: 40,
     borderRadius: 6,
     backgroundColor: "#dc2626",
     justifyContent: "center",
@@ -10229,21 +10233,21 @@ const styles = StyleSheet.create({
   priceCheckBtn: {
     backgroundColor: "#f59e0b",
     borderRadius: 6,
-    paddingHorizontal: 12,
-    height: 34,
+    paddingHorizontal: 14,
+    height: 40,
     justifyContent: "center",
     alignItems: "center",
   },
   priceCheckText: {
     color: "#ffffff",
-    fontSize: 10.5,
+    fontSize: 12,
     fontWeight: "900",
     textAlign: "center",
-    lineHeight: 12,
+    lineHeight: 14,
   },
   keyboardToggleBtn: {
-    width: 40,
-    height: 34,
+    width: 44,
+    height: 40,
     borderRadius: 6,
     backgroundColor: "#0284c7",
     justifyContent: "center",
@@ -10255,7 +10259,7 @@ const styles = StyleSheet.create({
     borderColor: "#e2e8f0",
     borderRadius: 6,
     paddingHorizontal: 8,
-    height: 34,
+    height: 40,
     justifyContent: "center",
   },
   stationBadgeText: {
@@ -10266,7 +10270,7 @@ const styles = StyleSheet.create({
   },
   logoutBtn: {
     width: 36,
-    height: 34,
+    height: 40,
     borderRadius: 6,
     backgroundColor: "#ef4444",
     justifyContent: "center",
@@ -10320,7 +10324,9 @@ const styles = StyleSheet.create({
   },
   pillInputBox: {
     width: 52,
-    height: 36,
+    height: 40,
+    minHeight: 40,
+    maxHeight: 40,
     backgroundColor: "#FEE2E2",
     borderRadius: 6,
     borderWidth: 1.5,
@@ -10332,7 +10338,7 @@ const styles = StyleSheet.create({
   pillInput: {
     width: "100%",
     height: "100%",
-    fontSize: 12,
+    fontSize: 15,
     fontWeight: "700",
     color: "#dc2626",
     textAlign: "center",
@@ -10342,7 +10348,7 @@ const styles = StyleSheet.create({
     cursor: "text" as any,
   },
   salesManBtn: {
-    height: 34,
+    height: 40,
     paddingHorizontal: 10,
     backgroundColor: "#ffffff",
     borderRadius: 6,

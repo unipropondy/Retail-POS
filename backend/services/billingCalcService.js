@@ -17,7 +17,8 @@ function fncGetFivCentsRndOf(amount, options = {}) {
   } = options;
 
   const dAmount = parseFloat((Number(amount) || 0).toFixed(2));
-  if (!posNetTotRndOff) {
+  // JAVITH 18-12-2026,SuMu: Kept POSNETTOTRNDOFF gate, and also enable rounding when TENCENTROUNDOFF (tenCents) is enabled.
+  if (!posNetTotRndOff && !tenCents) {
     return dAmount;
   }
 

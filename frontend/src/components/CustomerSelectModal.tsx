@@ -170,6 +170,8 @@ export const CustomerSelectModal: React.FC<CustomerSelectModalProps> = ({
                     fetchCustomers(txt);
                   }}
                   autoFocus
+                  returnKeyType="search"
+                  onSubmitEditing={() => fetchCustomers(searchQuery)}
                 />
                 {searchQuery ? (
                   <TouchableOpacity onPress={() => { setSearchQuery(""); fetchCustomers(""); }}>
