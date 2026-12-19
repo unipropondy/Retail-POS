@@ -57,7 +57,11 @@ module.exports = function (jwtSecret) {
           PrinterRequired,
           RTRIM(LTRIM(PrinterType)) AS PrinterType,
           RTRIM(LTRIM(PrinterName)) AS PrinterName,
-          CashDrawerInterface,
+          RTRIM(LTRIM(ISNULL(CashDrawerInterface, ''))) AS CashDrawerInterface,
+          RTRIM(LTRIM(ISNULL(DrawerPortNo, ''))) AS DrawerPortNo,
+          ISNULL(ShowCompTotal, 0) AS ShowCompTotal,
+          ISNULL(SettlementPrint, 0) AS SettlementPrint,
+          ISNULL(PrintShortExcess, 0) AS PrintShortExcess,
           unid
         FROM tblmaTerminal
         WHERE UPPER(RTRIM(LTRIM(ComputerName))) = @computerName
@@ -598,6 +602,14 @@ module.exports = function (jwtSecret) {
           custDisplayRequired: Boolean(terminal.CustDisplayRequired),
           cusDisplayPortNo: terminal.CusDisplayPortNo || "",
           customerDisplayType: terminal.CustomerDisplayType || "",
+          // JAVITH 19-12-2026,SuMu: Expose remaining tblMaTerminal hardware/settlement flags (frmPos1.vb SubGetTerminal parity).
+          printerRequired: terminal.PrinterRequired !== false && terminal.PrinterRequired !== 0,
+          barCodeRequired: Boolean(terminal.BarCodeRequired),
+          cashDrawerInterface: terminal.CashDrawerInterface || "",
+          drawerPortNo: terminal.DrawerPortNo || "",
+          showCompTotal: Boolean(terminal.ShowCompTotal),
+          settlementPrint: Boolean(terminal.SettlementPrint),
+          printShortExcess: Boolean(terminal.PrintShortExcess),
         },
         user: {
           unid: user.unid,

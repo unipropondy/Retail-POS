@@ -155,6 +155,52 @@ router.post('/receipt', async (req, res) => {
 
     const targetPrinter = await getActiveReceiptPrinter(terminalCode || counter, printerName);
 
+    // JAVITH 19-12-2026,SuMu: Keep existing receipt printing and honor tblMaTerminal.PrinterRequired & CashDrawerInterface (frmPos1.vb L2086 & L2171).
+    let terminalPrinterRequired = true;
+    let terminalDrawerInterface = 'P';
+    const lookupTerm = String(terminalCode || counter || '').trim();
+    if (pool && lookupTerm) {
+      try {
+        const termFlagsRes = await pool.request()
+          .input('termCode', sql.VarChar(50), lookupTerm)
+          .query(`
+            SELECT TOP 1
+              PrinterRequired,
+              RTRIM(LTRIM(ISNULL(CashDrawerInterface, ''))) AS CashDrawerInterface
+            FROM dbo.tblMaTerminal
+            WHERE UPPER(RTRIM(LTRIM(TerminalCode))) = UPPER(@termCode)
+          `);
+        if (termFlagsRes.recordset?.length > 0) {
+          const tf = termFlagsRes.recordset[0];
+          if (tf.PrinterRequired === false || tf.PrinterRequired === 0) {
+            terminalPrinterRequired = false;
+          }
+          if (tf.CashDrawerInterface) {
+            terminalDrawerInterface = String(tf.CashDrawerInterface).trim().toUpperCase();
+          }
+        }
+      } catch (tfErr) {
+        console.warn('⚠️ [TERMINAL FLAGS NOTICE]:', tfErr.message);
+      }
+    }
+
+    const paymentLines = payments || [{ mode: 'CASH', amount: grandTotal }];
+    const kickDrawerOnFirstCopy = openCashDrawer !== false && !isReprint && !isVoid && !isHold &&
+      terminalDrawerInterface === 'P' &&
+      paymentLines.some((line) => String(line.mode ?? line.payMode).trim().toUpperCase() === 'CASH' && Number(line.amount) !== 0);
+
+    if (!terminalPrinterRequired && !isReprint) {
+      if (kickDrawerOnFirstCopy) {
+        await kickCashDrawer(lookupTerm, targetPrinter).catch(() => {});
+      }
+      return res.status(200).json({
+        success: true,
+        skipped: true,
+        printer: targetPrinter,
+        message: `Receipt printing disabled for terminal [${lookupTerm}] (PrinterRequired = 0).`,
+      });
+    }
+
     // Dynamic resolution of Company Master Header from tblMaCompany
     let company = {
       CompanyName: 'RETAIL SUPERMARKET',
@@ -193,7 +239,6 @@ router.post('/receipt', async (req, res) => {
       }
     }
 
-    const paymentLines = payments || [{ mode: 'CASH', amount: grandTotal }];
     // JAVITH 19-12-2026,SuMu: Keep configured print copies and open the drawer only for the first original cash receipt.
     const receipt = {
       company,
@@ -225,8 +270,6 @@ router.post('/receipt', async (req, res) => {
       isDeposit: Boolean(isDeposit),
       template: template || undefined,
     };
-    const kickDrawerOnFirstCopy = openCashDrawer !== false && !isReprint && !isVoid && !isHold && paymentLines.some((line) =>
-      String(line.mode ?? line.payMode).trim().toUpperCase() === 'CASH' && Number(line.amount) !== 0);
 
     // Keep asynchronous Windows spooling and report a failed copy instead of returning an unconditional success.
     for (let copyIdx = 0; copyIdx < copyCount; copyIdx++) {

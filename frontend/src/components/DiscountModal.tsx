@@ -963,6 +963,25 @@ export const DiscountModal: React.FC<DiscountModalProps> = ({
             </View>
           </View>
 
+          {/* Loading state while checking F5 permission so modal never flashes header-only */}
+          {checkingAuth && !isAuthorized && !showAdminPasswordPrompt && (
+            <View
+              style={{
+                backgroundColor: "#f8fafc",
+                paddingVertical: 48,
+                paddingHorizontal: 24,
+                alignItems: "center",
+                justifyContent: "center",
+                gap: 12,
+              }}
+            >
+              <ActivityIndicator size="large" color="#7c1a22" />
+              <Text style={{ fontSize: 14, fontWeight: "600", color: "#475569" }}>
+                Checking discount permission...
+              </Text>
+            </View>
+          )}
+
           {/* Admin Password Prompt (normal flow so modalContainer never clips it) */}
           {showAdminPasswordPrompt && (
             <View

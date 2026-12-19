@@ -93,12 +93,36 @@ router.post('/kick', async (req, res) => {
     }
     const activeTerm = (terminalCode || '').trim();
 
-    // 1. Trigger physical drawer kick via rawPrinter helper
-    let kickResult = { success: false, printer: printerName || '' };
-    try {
-      kickResult = await kickCashDrawer(activeTerm, printerName);
-    } catch (spoolErr) {
-      console.warn('⚠️ [PHYSICAL DRAWER SPOOL ERROR]:', spoolErr.message);
+    // JAVITH 19-12-2026,SuMu: Keep existing printer drawer kick and honor tblMaTerminal.CashDrawerInterface = 'P' (frmPos1.vb L2171).
+    let drawerInterface = 'P';
+    if (pool && activeTerm) {
+      try {
+        const termRes = await pool.request()
+          .input('termCode', sql.VarChar(50), activeTerm)
+          .query(`
+            SELECT TOP 1 RTRIM(LTRIM(ISNULL(CashDrawerInterface, ''))) AS CashDrawerInterface
+            FROM dbo.tblMaTerminal
+            WHERE UPPER(RTRIM(LTRIM(TerminalCode))) = UPPER(@termCode)
+          `);
+        if (termRes.recordset?.length > 0 && termRes.recordset[0].CashDrawerInterface) {
+          drawerInterface = String(termRes.recordset[0].CashDrawerInterface).trim().toUpperCase();
+        }
+      } catch (termErr) {
+        console.warn('⚠️ [DRAWER INTERFACE NOTICE]:', termErr.message);
+      }
+    }
+
+    // 1. Trigger physical drawer kick via rawPrinter helper when CashDrawerInterface is 'P'
+    let kickResult = { success: true, printer: printerName || '', skipped: false };
+    if (drawerInterface === 'P') {
+      kickResult = { success: false, printer: printerName || '', skipped: false };
+      try {
+        kickResult = await kickCashDrawer(activeTerm, printerName);
+      } catch (spoolErr) {
+        console.warn('⚠️ [PHYSICAL DRAWER SPOOL ERROR]:', spoolErr.message);
+      }
+    } else {
+      kickResult.skipped = true;
     }
 
     // 2. Attempt subCashdrawerLog execution (safe fallback if stored proc or table doesn't exist)
