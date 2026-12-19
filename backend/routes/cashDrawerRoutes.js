@@ -117,6 +117,10 @@ router.post('/kick', async (req, res) => {
       }
     }
 
+    // JAVITH 19-12-2026,SuMu: Keep the existing drawer command and audit, and report the actual spooler result to checkout.
+    if (!kickResult.success) {
+      return res.status(502).json({ success: false, message: 'The drawer command was not accepted by the printer.' });
+    }
     return res.status(200).json({
       success: true,
       message: `Cash drawer kick sent successfully to [${kickResult.printer}].`,

@@ -235,6 +235,11 @@ export default function App() {
           <PosBillingScreen
             onLogout={handleLogout}
             cashierName={currentUser.userName}
+            cashierId={
+              // JAVITH 19-12-2026,SuMu: Keep the display name and pass the sign-on UserCode for checkout.
+              currentUser.userCode
+            }
+            cashierSessionToken={currentUser.sessionToken}
             terminalCode={currentTerminal?.terminalCode}
             locationCode={currentTerminal?.locationCode}
             isSalesMan={currentUser.isSalesMan}

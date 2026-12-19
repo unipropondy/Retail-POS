@@ -133,7 +133,8 @@ function computePosSummary(items = [], billDiscount = 0, billingConfig = {}) {
     const nonTax = Boolean(row.nonTaxItem ?? row.NonTaxItem);
     const rowGstPrec = nonTax ? 0 : Number(row.gstPrec ?? row.GstPrec ?? 0);
 
-    totalValue += qty * price;
+    // JAVITH 19-12-2026,SuMu: Keep the saved carton gross when the displayed unit price is rounded.
+    totalValue += String(row.itemType ?? row.ItemType ?? '').trim().toUpperCase() === 'CARTON' ? amt + disc : qty * price;
     totalQty += qty;
     lineNetSum += amt;
     detailDiscount += disc;
@@ -150,10 +151,11 @@ function computePosSummary(items = [], billDiscount = 0, billingConfig = {}) {
   let nGST = 0;
   let rawNetTotal = netBeforeBillTax;
 
+  // JAVITH 19-12-2026,SuMu: Keep the same tax calculation for sales and include signed GST on returns and exchanges.
   if (gstType === 'I') {
-    if (safeBillDisc === 0 && itemGstSum > 0) {
+    if (safeBillDisc === 0 && itemGstSum !== 0) {
       nGST = itemGstSum;
-    } else if (taxableLineNetSum > 0 && lineNetSum !== 0) {
+    } else if (taxableLineNetSum !== 0 && lineNetSum !== 0) {
       const ratio = netBeforeBillTax / lineNetSum;
       const weightedTaxable = taxableLineNetSum * ratio;
       const effectiveRate = gstPerc > 0 ? gstPerc : 0;
@@ -161,9 +163,9 @@ function computePosSummary(items = [], billDiscount = 0, billingConfig = {}) {
     }
     rawNetTotal = netBeforeBillTax;
   } else if (gstType === 'E') {
-    if (safeBillDisc === 0 && itemGstSum > 0) {
+    if (safeBillDisc === 0 && itemGstSum !== 0) {
       nGST = itemGstSum;
-    } else if (taxableLineNetSum > 0 && lineNetSum !== 0) {
+    } else if (taxableLineNetSum !== 0 && lineNetSum !== 0) {
       const ratio = netBeforeBillTax / lineNetSum;
       const weightedTaxable = taxableLineNetSum * ratio;
       const effectiveRate = gstPerc > 0 ? gstPerc : 0;

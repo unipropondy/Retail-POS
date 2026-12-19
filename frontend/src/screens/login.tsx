@@ -61,6 +61,8 @@ export interface CashierProfile {
   isAdmin: boolean;
   isCashier: boolean;
   isSalesMan?: boolean;
+  // JAVITH 19-12-2026,SuMu: Keep the existing cashier profile and retain the signed session for refund authorization.
+  sessionToken?: string;
 }
 
 // Interface representing terminal configuration from tblmaTerminal
@@ -111,7 +113,7 @@ export default function LoginScreen({
   // Terminal configuration states
   const [terminal, setTerminal] = useState<TerminalProfile | null>(null);
   const [isTerminalBlocked, setIsTerminalBlocked] = useState(false);
-  // JAVITH 08-12-2026,SuMu: Store companyName from dbo.tblCompany.Name returned by /api/auth/terminal-info.
+  // JAVITH 19-12-2026,SuMu: Keep the terminal-info display name and source it from the NEW company master.
   const [dbCompanyName, setDbCompanyName] = useState<string>("");
   const [terminalCheckLoading, setTerminalCheckLoading] = useState(true);
 
@@ -375,7 +377,7 @@ export default function LoginScreen({
 
         if (onLoginSuccess) {
           onLoginSuccess(
-            data.user,
+            { ...data.user, sessionToken: data.token },
             resolvedTerminal,
             data.paramMaster,
             data.cashCustomerCode,

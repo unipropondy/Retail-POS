@@ -39,6 +39,8 @@ const JWT_SECRET = crypto.randomBytes(64).toString("hex");
 // ==============================================================================
 
 const app = express();
+// JAVITH 19-12-2026,SuMu: Keep the existing login secret and use it to verify cash-refund sessions and manager approval.
+app.locals.posSessionSecret = JWT_SECRET;
 const PORT = process.env.PORT || 5000;
 
 // Enable Cross-Origin requests from Expo web / mobile app

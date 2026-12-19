@@ -66,6 +66,7 @@ async function fetchRawTempSalesCart(pool, terminalCode, billingConfig = null) {
   return (res.recordset || []).map((r) => {
     const itemType = String(r.ItemType || 'NORMAL').trim().toUpperCase();
     const isScale = itemType === '1';
+    const isCarton = itemType === 'CARTON';
     const isBcrs = itemType === 'BCRS' || String(r.Description || '').trim().toUpperCase() === 'BCRS DEPOSIT';
     const nonTaxItem = Boolean(r.NonTaxItem);
     const gstPrec = resolveItemGstPrec(
@@ -76,11 +77,12 @@ async function fetchRawTempSalesCart(pool, terminalCode, billingConfig = null) {
     const charge = Number(r.Charge) || 0;
     const qtyNum = Number(r.Qty) || 0;
     // JAVITH 11-12-2026,SuMu: Exact frmPos1.vb subCalcAmount/subAddtoGrid parity: when Price Change lowers Charge < Price, keep original Price, Charge = newPrice, and Discount = (Price - Charge) * Qty.
-    const isPriceChanged = !isScale && !isBcrs && charge > 0 && price > 0 && charge < price;
+    // JAVITH 19-12-2026,SuMu: Keep accepted carton amounts separate from price overrides inferred from rounded unit prices.
+    const isPriceChanged = !isScale && !isBcrs && !isCarton && charge > 0 && price > 0 && charge < price;
     const normalPrice = isPriceChanged ? price : (!isScale && charge > 0 ? charge : price);
     const manualDisc = isPriceChanged
       ? parseFloat(((price - charge) * qtyNum).toFixed(2))
-      : 0;
+      : isCarton ? Number(r.Discount) || 0 : 0;
 
     return {
       id: String(r.TempID),
@@ -160,7 +162,9 @@ async function syncBcrsDepositForParent(pool, {
   const cfg = billingConfig || (await loadCompanyBillingConfig(pool));
   const isNeg = Number(parentQty) < 0;
   const tag = buildBcrsParentTag(cleanParent, isNeg);
-  const absQty = Math.trunc(Number(parentQty) || 0);
+  // JAVITH 19-12-2026,SuMu: Keep separate sale/return deposits and count all base units for the parent, including separate carton lines.
+  const { getCartItemQuantity } = require('./posItemService');
+  const signedQty = Math.trunc(await getCartItemQuantity(pool, term, cleanParent, isNeg ? -1 : 1));
 
   const checkReq = pool.request();
   checkReq.input('term', sql.VarChar(20), term);
@@ -175,7 +179,7 @@ async function syncBcrsDepositForParent(pool, {
     ORDER BY TempID DESC
   `);
 
-  if (absQty === 0) {
+  if (signedQty === 0) {
     if (existing.recordset.length > 0) {
       const delReq = pool.request();
       delReq.input('tempId', sql.Int, existing.recordset[0].TempID);
@@ -185,7 +189,7 @@ async function syncBcrsDepositForParent(pool, {
   }
 
   const bcrsPrice = Number(bcrsItem.RetailPrice || bcrsItem.SellingPrice || 0.1);
-  const bcrsAmount = parseFloat((absQty * bcrsPrice).toFixed(2));
+  const bcrsAmount = parseFloat((signedQty * bcrsPrice).toFixed(2));
   const bcrsGstPrec = resolveItemGstPrec(bcrsItem, cfg);
   const bcrsGst = parseFloat(
     calculateLineGst({
@@ -199,7 +203,7 @@ async function syncBcrsDepositForParent(pool, {
   if (existing.recordset.length > 0) {
     const upReq = pool.request();
     upReq.input('tempId', sql.Int, existing.recordset[0].TempID);
-    upReq.input('qty', sql.Decimal(18, 2), absQty);
+    upReq.input('qty', sql.Decimal(18, 2), signedQty);
     upReq.input('amt', sql.Decimal(18, 2), bcrsAmount);
     upReq.input('gstPrec', sql.Decimal(18, 2), bcrsGstPrec);
     upReq.input('gst', sql.Decimal(18, 2), bcrsGst);
@@ -216,7 +220,7 @@ async function syncBcrsDepositForParent(pool, {
     insReq.input('term', sql.VarChar(20), term);
     insReq.input('code', sql.VarChar(50), bcrsItem.InventoryCode);
     insReq.input('desc', sql.VarChar(200), bcrsItem.Description);
-    insReq.input('qty', sql.Decimal(18, 2), absQty);
+    insReq.input('qty', sql.Decimal(18, 2), signedQty);
     insReq.input('dept', sql.VarChar(50), bcrsItem.DepartmentCode || '');
     insReq.input('brand', sql.VarChar(50), bcrsItem.BrandCode || '');
     insReq.input('cat', sql.VarChar(50), bcrsItem.CategoryCode || '');

@@ -1,0 +1,234 @@
+// JAVITH 19-12-2026,SuMu: Exercise DB=NEW inventory routes with mocked SQL. No database or device connection is opened.
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const Module = require('node:module');
+
+function inventoryFixture(options = {}) {
+  const master = {
+    InventoryCode: 'SKU1', Description: 'Canned drink', UOM: 'PCS', RetailPrice: 2,
+    Department: 'FOOD', Category: 'DRINK', Brand: 'DRINK', OutputTax: 0, NonTaxItem: true,
+    InActive: false, Discontinued: false, AllowNegativeStock: false, ...options.master,
+  };
+  const requests = [];
+  const handlers = new Map();
+  const inventoryRoute = require.resolve('../routes/inventory');
+  const cartRoute = require.resolve('../routes/cartRoutes');
+  const posItem = require.resolve('../services/posItemService');
+  const location = require.resolve('../services/locationService');
+  const promotion = require.resolve('../services/promotionService');
+  const scoped = [inventoryRoute, cartRoute, posItem, location, promotion];
+  const pool = { request: () => new Request() };
+  const sql = new Proxy({}, { get: (_obj, name) => () => name });
+
+  class Request {
+    constructor() { this.values = {}; }
+    input(name, _type, value) { this.values[name] = value; return this; }
+    async execute(name) { requests.push({ name, values: { ...this.values } }); return { recordset: [] }; }
+    async query(text) {
+      requests.push({ text, values: { ...this.values } });
+      let rows = [];
+      if (/FROM tblmaTerminal/i.test(text)) rows = [{ LocationCode: 'BRANCH2' }];
+      else if (/FROM tblInventoryTSList/i.test(text)) rows = [];
+      else if (/FROM tblInventoryCartonBarcode/i.test(text) && this.values.inputCode === 'CARTON6') {
+        rows = [{ InventoryCode: 'SKU1', CartonBarcode: 'CARTON6', CartonUOM: 'CTN', CartonRetailPrice: 10,
+          CartonQty: options.missingConversion ? null : 6 }];
+      } else if (/FROM tblInventoryBarcode/i.test(text) && this.values.inputCode === 'BAR1') rows = [{ InventoryCode: 'SKU1' }];
+      else if (/FROM tblInventoryStock/i.test(text)) rows = [{ QtyOnHand: this.values.loc === 'BRANCH2' ? (options.stock ?? 30) : 1000 }];
+      else if (/AS InCartQty/i.test(text)) rows = [{ InCartQty: options.inCartQty || 0 }];
+      else if (/SELECT TOP 1\s+ts.TempID/i.test(text) && options.row) rows = [options.row];
+      else if (/FROM tblInventory\s/i.test(text) && (this.values.code || this.values.inputCode)?.toUpperCase() === master.InventoryCode) rows = [master];
+      else if (/INSERT INTO tblTempSales/i.test(text)) rows = [{ TempID: 42 }];
+      return { recordset: rows };
+    }
+  }
+
+  const original = Module._load;
+  Module._load = function (name, parent, isMain) {
+    if (scoped.includes(parent?.filename) && name === '../config/db') return { sql, getPool: async () => pool };
+    if ([inventoryRoute, cartRoute].includes(parent?.filename)) {
+      if (name === 'express') return { Router: () => new Proxy({}, {
+        get(_target, method) { return (path, handler) => handlers.set(`${method} ${path}`, handler); },
+      }) };
+      if (name === '../config/configService') return {
+        get: (key) => key === 'WeighingScale' ? options.weighingScale : undefined,
+        getNumber: () => 0,
+      };
+      if (name === '../services/scaleService') return {
+        readConfiguredWeight: async () => {
+          requests.push({ name: 'read-scale' });
+          return options.scaleReading || { success: false, message: 'Scale disconnected.' };
+        },
+      };
+      if (name === '../services/paramService') return { loadCompanyBillingConfig: async () => ({ gstType: 'Z', locationCode: 'COMPANY', allowNegativeStock: false }) };
+      if (name === '../services/salesmanService') return { resolveSalesmanValue: async () => ({ salesman: 'CASH01' }) };
+      if (name === '../services/tempCartSyncService') return {
+        recalculateAndSyncTempCart: async (_pool, term, extras) => {
+          requests.push({ name: 'recalculate', values: { term, ...extras } });
+          return { cartItems: [], summary: {} };
+        },
+      };
+    }
+    return original.call(this, name, parent, isMain);
+  };
+  let posItemService;
+  try {
+    for (const file of scoped) delete require.cache[file];
+    posItemService = require(posItem);
+    require(inventoryRoute);
+    require(cartRoute);
+  } finally {
+    Module._load = original;
+  }
+  const session = { terminalCode: 'TILL2', locationCode: 'STALE', salesman: 'CASH01', salesmanCode: 'CASH01' };
+  return {
+    requests, pool, posItemService,
+    async call(path, body = {}, method = 'post') {
+      const res = { code: 200, status(code) { this.code = code; return this; }, json(data) { this.body = data; } };
+      await handlers.get(`${method} ${path}`)({ body: { ...session, ...body }, query: { ...session, ...body } }, res);
+      return res;
+    },
+  };
+}
+
+test('touch catalog filters inactive, discontinued and protected BCRS items for the configured branch', async () => {
+  const fx = inventoryFixture();
+  assert.equal((await fx.call('/touch-items', {}, 'get')).code, 200);
+  const query = fx.requests.find((r) => /FROM tblInventoryTSList/.test(r.text));
+  assert.equal(query.values.loc, 'BRANCH2');
+  assert.match(query.text, /ISNULL\(inv\.InActive, 0\) = 0/);
+  assert.match(query.text, /ISNULL\(inv\.Discontinued, 0\) = 0/);
+  assert.match(query.text, /<> 'BCRS DEPOSIT'/);
+});
+
+test('touch, lookup and direct scan reject the same blocked item before any cart write', async () => {
+  for (const [master, errorCode] of [[{ InActive: true }, 'ITEM_INACTIVE'],
+    [{ Discontinued: true }, 'ITEM_DISCONTINUED'], [{ Description: 'BCRS DEPOSIT' }, 'BCRS_DEPOSIT_DIRECT']]) {
+    const fx = inventoryFixture({ master });
+    for (const [path, body] of [['/temp-sales/add', { inventoryCode: 'SKU1' }],
+      ['/lookup', { rawCode: 'SKU1' }], ['/direct-sku', { skuCode: 'SKU1' }]]) {
+      const res = await fx.call(path, body);
+      assert.equal(res.code, 400, path);
+      assert.equal(res.body.errorCode, errorCode, path);
+    }
+    assert.ok(!fx.requests.some((r) => /INSERT INTO tblTempSales/i.test(r.text)));
+  }
+});
+
+test('touch cart checks the configured branch and includes quantities already split across the cart', async () => {
+  const fx = inventoryFixture({ stock: 5, inCartQty: 4 });
+  const res = await fx.call('/temp-sales/add', { inventoryCode: 'SKU1', qty: 2 });
+  assert.equal(res.code, 400);
+  assert.match(res.body.message, /Available stock: 5/);
+  assert.equal(fx.requests.find((r) => /FROM tblInventoryStock/i.test(r.text)).values.loc, 'BRANCH2');
+  assert.ok(!fx.requests.some((r) => /INSERT INTO tblTempSales/i.test(r.text)));
+});
+
+test('quantity increase counts other lines for the same item at the till', async () => {
+  const fx = inventoryFixture({ stock: 5, inCartQty: 5, row: { TempID: 1, InventoryCode: 'SKU1',
+    Description: 'Canned drink', Price: 2, Qty: 2, UOM: 'PCS' } });
+  const res = await fx.call('/temp-sales/update-qty', { tempId: 1, exactQty: 3 });
+  assert.equal(res.code, 400);
+  assert.match(res.body.message, /Available stock: 5/);
+  assert.equal(fx.requests.find((r) => /FROM tblInventoryStock/i.test(r.text)).values.loc, 'BRANCH2');
+  assert.ok(!fx.requests.some((r) => /UPDATE tblTempSales/i.test(r.text)));
+});
+
+test('carton lookup and direct sale use base units and keep the exact carton total', async () => {
+  const fx = inventoryFixture();
+  const lookup = await fx.call('/lookup', { rawCode: '2*CARTON6' });
+  assert.equal(lookup.code, 200);
+  assert.equal(lookup.body.item.Qty, 12);
+  assert.equal(lookup.body.item.CartonQty, 6);
+  assert.equal(lookup.body.item.UOM, 'PCS');
+  assert.equal(lookup.body.item.Price, 10 / 6);
+  const conversion = fx.requests.find((r) => /FROM tblInventoryCartonBarcode/.test(r.text));
+  assert.match(conversion.text, /UomCode = C\.UOM AND BaseUomCode = I\.UOM/);
+  assert.equal((await fx.call('/direct-sku', { skuCode: '2*CARTON6' })).code, 200);
+  const inserted = fx.requests.find((r) => /INSERT INTO tblTempSales/.test(r.text));
+  assert.equal(inserted.values.qty, 12);
+  assert.equal(inserted.values.price, 1.67);
+  assert.equal(inserted.values.amount, 20);
+  assert.equal(inserted.values.itemType, 'CARTON');
+});
+
+test('manual carton entry retains base-unit quantity and cannot silently accept a missing conversion', async () => {
+  const fx = inventoryFixture();
+  const added = await fx.call('/temp-sales/add', { inventoryCode: 'SKU1', cartonBarcode: 'CARTON6', qty: 6, overridePrice: 1.67 });
+  assert.equal(added.code, 201);
+  const inserted = fx.requests.find((r) => /INSERT INTO tblTempSales/.test(r.text));
+  assert.equal(inserted.values.qty, 6);
+  assert.equal(inserted.values.amount, 10);
+  assert.equal(inserted.values.itemType, 'CARTON');
+  const missing = inventoryFixture({ missingConversion: true });
+  const response = await missing.call('/direct-sku', { skuCode: 'CARTON6' });
+  assert.equal(response.code, 400);
+  assert.equal(response.body.errorCode, 'CARTON_CONVERSION_REQUIRED');
+  assert.ok(!missing.requests.some((r) => /INSERT INTO tblTempSales/i.test(r.text)));
+});
+
+test('cart promotion recalculation preserves a precise carton extension after refresh', async () => {
+  const fx = inventoryFixture();
+  const { recalculateCartPromotions } = require('../services/promotionService');
+  const [line] = await recalculateCartPromotions(fx.pool, [{ code: 'SKU1', qty: 6, price: 1.67,
+    amount: 10, disc: 0, itemType: 'CARTON' }], 'BRANCH2', { gstType: 'Z' });
+  assert.equal(line.qty, 6);
+  assert.equal(line.amount, 10);
+});
+
+// JAVITH 19-12-2026,SuMu: Exercise counter weighing while keeping stock checks and cart writes in the existing routes.
+test('SKU lookup and Auto scan use live KG weight for branch stock and cart amount', async () => {
+  const fx = inventoryFixture({
+    master: { UOM: 'KG', RetailPrice: 8 }, stock: 0.5, weighingScale: 1,
+    scaleReading: { success: true, weight: 0.375 },
+  });
+  const lookup = await fx.call('/lookup', { rawCode: 'SKU1', readScale: true });
+  assert.equal(lookup.code, 200);
+  assert.equal(lookup.body.item.Qty, 0.375);
+  assert.equal(lookup.body.isLiveWeight, true);
+  assert.equal(lookup.body.isWeighingScale, false);
+  assert.ok(!fx.requests.some((r) => /INSERT INTO tblTempSales/i.test(r.text)));
+
+  const added = await fx.call('/direct-sku', { skuCode: 'SKU1', readScale: true });
+  assert.equal(added.code, 200);
+  assert.equal(added.body.item.Qty, 0.375);
+  const inserted = fx.requests.find((r) => /INSERT INTO tblTempSales/i.test(r.text));
+  assert.equal(inserted.values.qty, 0.375);
+  assert.equal(inserted.values.amount, 3);
+  assert.equal(inserted.values.itemType, 'NORMAL');
+});
+
+test('missing, disabled and empty scales require manual KG weight before any cart write', async () => {
+  for (const options of [
+    { weighingScale: 1 },
+    { weighingScale: 1, scaleReading: { success: true, weight: 0 } },
+    { weighingScale: 0 },
+  ]) {
+    const fx = inventoryFixture({ master: { UOM: 'KG', OpenItem: true }, ...options });
+    const lookup = await fx.call('/lookup', { rawCode: 'SKU1', readScale: true });
+    const scan = await fx.call('/direct-sku', { skuCode: 'SKU1', readScale: true });
+    for (const res of [lookup, scan]) {
+      assert.equal(res.code, 200);
+      assert.equal(res.body.requiresWeightInput, true);
+      assert.equal(res.body.item.OpenItem, true);
+      assert.equal(res.body.item.Qty, undefined);
+    }
+    assert.equal(fx.requests.filter((r) => r.name === 'read-scale').length, options.weighingScale ? 2 : 0);
+    assert.ok(!fx.requests.some((r) => /INSERT INTO tblTempSales/i.test(r.text)));
+  }
+});
+
+test('printed scale labels, quantity prefixes and explicit KG quantities bypass serial polling', async () => {
+  const fx = inventoryFixture({ master: { InventoryCode: '12345', UOM: 'KG', RetailPrice: 8 }, weighingScale: 1 });
+  for (const [body, qty, amount] of [
+    [{ skuCode: '20' + '12345' + '00250' + '00300' + '0', readScale: true }, 0.3, 2.5],
+    [{ skuCode: '0.5*12345', readScale: true }, 0.5, 4],
+    [{ skuCode: '12345', qty: 0.25, readScale: false }, 0.25, 2],
+  ]) {
+    const sale = await fx.call('/direct-sku', body);
+    assert.equal(sale.code, 200);
+    assert.equal(sale.body.item.Qty, qty);
+    const inserted = fx.requests.filter((r) => /INSERT INTO tblTempSales/i.test(r.text)).at(-1);
+    assert.equal(inserted.values.amount, amount);
+  }
+  assert.ok(!fx.requests.some((r) => r.name === 'read-scale'));
+});

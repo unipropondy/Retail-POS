@@ -14,6 +14,7 @@
 const express = require('express');
 const router = express.Router();
 const { sql, getPool } = require('../config/db');
+const { loadCashierLimits, validateBillDiscount } = require('../services/cashierLimits');
 
 // ------------------------------------------------------------------------------
 // 1. POST /api/discounts/permission-check
@@ -26,7 +27,11 @@ router.post('/permission-check', async (req, res) => {
       return res.status(503).json({ success: false, message: 'Database unreachable.' });
     }
 
-    const { cashierGroupCode, adminPassword } = req.body;
+    // JAVITH 19-12-2026,SuMu: Keep F5 and manager approval and resolve the group from the signed cashier.
+    const limits = await loadCashierLimits(pool, req);
+    if (!limits) return res.status(401).json({ success: false, message: 'Sign in to apply a discount.' });
+    const { cashierGroupCode } = limits;
+    const { adminPassword } = req.body;
 
     // Check if Cashier has permission directly
     if (cashierGroupCode) {
@@ -93,7 +98,7 @@ router.post('/permission-check', async (req, res) => {
 
 // ------------------------------------------------------------------------------
 // 2. GET /api/discounts/config
-// Fetches MaxDiscountAllowed, GSTType, and GSTPercentage from tblMaCompany
+// Fetches the signed cashier's discount limit and company GST settings
 // along with active reasons from tblMaDiscountReason (WHERE isActive = 1)
 // ------------------------------------------------------------------------------
 router.get('/config', async (req, res) => {
@@ -103,17 +108,17 @@ router.get('/config', async (req, res) => {
       return res.status(503).json({ success: false, message: 'Database unreachable.' });
     }
 
-    // Company config (POS TaxType = 'I'/'E'/'Z', Credit SalesTaxType, MaxDiscountAllowed)
+    // JAVITH 19-12-2026,SuMu: Keep the company tax and active reasons and use the signed cashier limit.
+    const limits = await loadCashierLimits(pool, req);
+    if (!limits) return res.status(401).json({ success: false, message: 'Sign in to load cashier limits.' });
     const compRes = await pool.request().query(`
       SELECT TOP 1 
-        ISNULL(MaxDiscountAllowed, 100) AS MaxDiscountAllowed,
         RTRIM(LTRIM(ISNULL(TaxType, 'Z'))) AS GSTType,
-        RTRIM(LTRIM(ISNULL(SalesTaxType, 'I'))) AS SalesTaxType,
         ISNULL(TaxPerc, 9) AS GSTPercentage
       FROM tblMaCompany 
       WHERE CompanyCode = '1'
     `);
-    const compConfig = compRes.recordset?.[0] || { MaxDiscountAllowed: 100, GSTType: 'Z', SalesTaxType: 'I', GSTPercentage: 9 };
+    const compConfig = compRes.recordset?.[0] || { GSTType: 'Z', GSTPercentage: 9 };
 
     // Discount reasons (SELECT * from tblMaDiscountReason where isActive = 1)
     const reasonsRes = await pool.request().query(`
@@ -128,7 +133,7 @@ router.get('/config', async (req, res) => {
 
     return res.json({
       success: true,
-      maxDiscountAllowed: parseFloat(compConfig.MaxDiscountAllowed) || 100,
+      maxDiscountAllowed: limits.maxDiscountAllowed,
       gstType: String(compConfig.GSTType || 'I').trim(),
       gstPercentage: parseFloat(compConfig.GSTPercentage) || 0,
       reasons: reasonsRes.recordset || []
@@ -164,7 +169,10 @@ router.post('/sync-temp-summary', async (req, res) => {
       netTotal = 0
     } = req.body;
 
-    const cleanTerminalCode = String(terminalCode || '1').trim();
+    // JAVITH 19-12-2026,SuMu: Keep the temporary summary write and validate the cashier discount before saving it.
+    const cleanTerminalCode = String(terminalCode || '').trim();
+    if (!cleanTerminalCode) return res.status(400).json({ success: false, message: 'TerminalCode is required.' });
+    await validateBillDiscount(pool, req, cleanTerminalCode, Number(subTotal) + Number(discount), Number(discount));
 
     const request = pool.request();
     request.input('TerminalCode', sql.VarChar(50), cleanTerminalCode);
@@ -189,6 +197,7 @@ router.post('/sync-temp-summary', async (req, res) => {
       message: 'Temporary sales summary synchronized'
     });
   } catch (error) {
+    if (error.statusCode === 400) return res.status(400).json({ success: false, message: error.message });
     console.error('❌ [SYNC SUMMARY ERROR]:', error);
     res.status(500).json({ success: false, message: error.message });
   }

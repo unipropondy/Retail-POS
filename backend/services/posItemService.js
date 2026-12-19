@@ -120,29 +120,71 @@ async function resolveInventoryCode(pool, rawCode) {
     };
   }
 
-  // Level C: Match in tblInventoryCartonBarcode
+  // JAVITH 19-12-2026,SuMu: Keep SKU/barcode lookup order and resolve DB=NEW carton units from the carton UOM to the item's stock UOM.
   const cartonRes = await req.query(`
-    SELECT TOP 1 
-      RTRIM(LTRIM(InventoryCode)) AS InventoryCode,
-      ISNULL(CartonRetailPrice, 0) AS CartonRetailPrice,
-      RTRIM(LTRIM(ISNULL(UOM, 'PCS'))) AS CartonUOM
-    FROM tblInventoryCartonBarcode
-    WHERE UPPER(RTRIM(LTRIM(CartonBarcode))) = UPPER(@inputCode)
+    SELECT TOP 1 RTRIM(LTRIM(C.InventoryCode)) AS InventoryCode,
+      RTRIM(LTRIM(C.CartonBarcode)) AS CartonBarcode,
+      ISNULL(C.CartonRetailPrice, 0) AS CartonRetailPrice,
+      RTRIM(LTRIM(C.UOM)) AS CartonUOM,
+      CASE WHEN C.UOM = I.UOM THEN 1 WHEN U.FactorCount = 1 THEN U.Factor END AS CartonQty
+    FROM tblInventoryCartonBarcode C
+    INNER JOIN tblInventory I ON I.InventoryCode = C.InventoryCode
+    OUTER APPLY (
+      SELECT COUNT(DISTINCT UomConv) AS FactorCount, MAX(UomConv) AS Factor
+      FROM tblInvUOMConvMaster
+      WHERE UomCode = C.UOM AND BaseUomCode = I.UOM AND UomConv > 0
+    ) U
+    WHERE UPPER(RTRIM(LTRIM(C.CartonBarcode))) = UPPER(@inputCode)
   `);
   if (cartonRes.recordset.length > 0) {
     const row = cartonRes.recordset[0];
     const cartonPrice = Number(row.CartonRetailPrice) || 0;
+    const cartonQty = Number(row.CartonQty);
+    if (!Number.isFinite(cartonQty) || cartonQty <= 0) {
+      return { errorCode: 'CARTON_CONVERSION_REQUIRED', message: 'This carton barcode needs a valid conversion to the item stock unit.' };
+    }
     return {
       resolvedCode: row.InventoryCode,
       isCarton: true,
-      cartonQty: 1,
+      cartonQty,
       cartonPrice: cartonPrice,
-      unitPriceFromCarton: cartonPrice,
+      unitPriceFromCarton: cartonPrice / cartonQty,
+      cartonBarcode: row.CartonBarcode,
       cartonUOM: row.CartonUOM,
     };
   }
 
   return { resolvedCode: null, isCarton: false };
+}
+
+// JAVITH 19-12-2026,SuMu: Keep scan restrictions and apply the same master checks to touch adds and saved bills.
+function getItemEligibilityError(item, { allowDeposit = false } = {}) {
+  if (!item) return { status: 404, errorCode: 'ITEM_NOT_FOUND', message: 'Inventory code not found.' };
+  if (!allowDeposit && String(item.Description || '').trim().toUpperCase() === 'BCRS DEPOSIT') {
+    return { status: 400, errorCode: 'BCRS_DEPOSIT_DIRECT', message: 'This Item is for BCRS Deposit. Unable to Scan directly.' };
+  }
+  if (Boolean(item.Discontinued)) {
+    return { status: 400, errorCode: 'ITEM_DISCONTINUED', message: 'Item is Discontinued. Not Allowed to do any Transaction!' };
+  }
+  if (Boolean(item.InActive)) {
+    return { status: 400, errorCode: 'ITEM_INACTIVE', message: 'Item is InActive. Not Allowed to do any Transaction!' };
+  }
+  return null;
+}
+
+// Keep the existing signed stock comparison and count every line for this SKU at the till.
+async function getCartItemQuantity(pool, terminalCode, inventoryCode, sign = 0) {
+  const request = pool.request();
+  request.input('term', sql.VarChar(20), terminalCode);
+  request.input('code', sql.VarChar(50), inventoryCode);
+  request.input('sign', sql.Int, sign);
+  const result = await request.query(`
+    SELECT ISNULL(SUM(Qty), 0) AS InCartQty FROM tblTempSales
+    WHERE UPPER(RTRIM(LTRIM(TerminalCode))) = UPPER(@term)
+      AND UPPER(RTRIM(LTRIM(InventoryCode))) = UPPER(@code)
+      AND (@sign = 0 OR SIGN(Qty) = @sign)
+  `);
+  return Number(result.recordset?.[0]?.InCartQty || 0);
 }
 
 /**
@@ -310,6 +352,8 @@ function computeScalePricing(scaleRes, qtyNum, fallbackPrice) {
 }
 
 module.exports = {
+  getItemEligibilityError,
+  getCartItemQuantity,
   parseQtyPrefix,
   parseWeighingScaleBarcode,
   resolveInventoryCode,

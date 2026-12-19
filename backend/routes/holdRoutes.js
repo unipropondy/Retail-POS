@@ -386,7 +386,9 @@ router.post('/save', async (req, res) => {
       const qtyNum = Number(item.qty || 1);
       const priceNum = Number(item.price || 0);
       const discNum = Number(item.disc || 0);
-      const lineTotal = parseFloat((qtyNum * priceNum).toFixed(2));
+      // JAVITH 19-12-2026,SuMu: Keep existing hold procedures and carry forward the carton gross and base-unit quantity.
+      const isCarton = item.itemType === 'CARTON';
+      const lineTotal = isCarton ? Number((Number(item.amount) + discNum).toFixed(2)) : parseFloat((qtyNum * priceNum).toFixed(2));
       const lineNet = parseFloat((lineTotal - discNum).toFixed(2));
 
       // Query inventory extra attributes
@@ -426,7 +428,7 @@ router.post('/save', async (req, res) => {
       detReq.input('NetDiscount', sql.Decimal(18, 2), discNum);
       detReq.input('MemberDiscount', sql.Decimal(18, 2), 0);
       detReq.input('SubTotal', sql.Decimal(18, 2), lineNet);
-      detReq.input('Gst', sql.Decimal(18, 4), 0);
+      detReq.input('Gst', sql.Decimal(18, 4), isCarton ? Number(item.gst || 0) : 0);
       detReq.input('NetAmount', sql.Decimal(18, 2), lineNet);
       detReq.input('ActualSales', sql.Decimal(18, 2), lineNet);
       detReq.input('SalesManId', sql.VarChar(10), cId.slice(0, 10));
@@ -436,8 +438,8 @@ router.post('/save', async (req, res) => {
       detReq.input('AverageCost', sql.Decimal(18, 2), Number(attr.AverageCost) || 0);
       detReq.input('UnitCost', sql.Decimal(18, 2), 0);
       detReq.input('RetailPrice', sql.Decimal(18, 2), Number(attr.RetailPrice) || priceNum);
-      detReq.input('TaxPerc', sql.Decimal(18, 2), Number(attr.OutputTax) || 0);
-      detReq.input('Remarks', sql.VarChar(100), '');
+      detReq.input('TaxPerc', sql.Decimal(18, 2), isCarton ? Number(item.gstPrec || 0) : Number(attr.OutputTax) || 0);
+      detReq.input('Remarks', sql.VarChar(100), isCarton ? '[POS:CARTON]' : '');
       detReq.input('SalesManCode', sql.VarChar(10), '');
       detReq.input('PromotionCode', sql.VarChar(10), String(item.promoCode || '').slice(0, 10));
       detReq.input('PromotionName', sql.VarChar(50), String(item.promoName || invCode).slice(0, 50));
@@ -521,10 +523,14 @@ router.post('/:holdNo/release', async (req, res) => {
       description: d.Description.trim(),
       qty: Number(d.Qty),
       price: Number(d.Price),
+      charge: String(d.Remarks || '').trim() === '[POS:CARTON]' ? Number(d.TotalValue) / Number(d.Qty) : Number(d.Price),
       disc: Number(d.Discount || 0),
-      amount: Number(d.NetAmount || d.SubTotal),
+      amount: Number(d.NetAmount ?? d.SubTotal),
       gst: Number(d.Gst || 0),
       uom: d.UOM || 'PCS',
+      itemType: String(d.Remarks || '').trim() === '[POS:CARTON]' ? 'CARTON' : '0',
+      gstPrec: String(d.Remarks || '').trim() === '[POS:CARTON]' ? Number(d.TaxPerc || 0) : 0,
+      manualDisc: String(d.Remarks || '').trim() === '[POS:CARTON]' ? Number(d.Discount || 0) : undefined,
     }));
 
     // 3. Clear existing tblTempSales for this terminal before populating released bill
@@ -541,18 +547,21 @@ router.post('/:holdNo/release', async (req, res) => {
         const valueClauses = cartItems.map((it, i) => {
           insTemp.input(`code_${i}`, sql.VarChar(50), it.code);
           insTemp.input(`desc_${i}`, sql.VarChar(200), it.description);
-          insTemp.input(`qty_${i}`, sql.Decimal(18, 2), it.qty);
+          insTemp.input(`qty_${i}`, sql.Decimal(18, 4), it.qty);
           insTemp.input(`price_${i}`, sql.Decimal(18, 2), it.price);
-          insTemp.input(`charge_${i}`, sql.Decimal(18, 4), it.price);
+          insTemp.input(`charge_${i}`, sql.Decimal(18, 4), it.charge);
           insTemp.input(`disc_${i}`, sql.Decimal(18, 2), it.disc);
           insTemp.input(`netDisc_${i}`, sql.Decimal(18, 2), it.disc);
           insTemp.input(`amt_${i}`, sql.Decimal(18, 2), it.amount);
+          insTemp.input(`gstPrec_${i}`, sql.Decimal(18, 2), it.gstPrec);
+          insTemp.input(`gst_${i}`, sql.Decimal(18, 2), it.itemType === 'CARTON' ? it.gst : 0);
+          insTemp.input(`itemType_${i}`, sql.VarChar(50), it.itemType);
           insTemp.input(`promoName_${i}`, sql.VarChar(100), it.code);
 
           return `(
             @term, @code_${i}, @desc_${i}, @qty_${i}, '', '', '',
-            0, @price_${i}, @charge_${i}, @disc_${i}, @netDisc_${i}, 0, 0, @amt_${i},
-            '', '', @promoName_${i}, 0, '0', ''
+            0, @price_${i}, @charge_${i}, @disc_${i}, @netDisc_${i}, @gstPrec_${i}, @gst_${i}, @amt_${i},
+            '', '', @promoName_${i}, 0, @itemType_${i}, ''
           )`;
         }).join(',\n');
 

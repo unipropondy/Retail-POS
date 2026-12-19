@@ -38,7 +38,7 @@ interface DiscountModalProps {
   onClose: () => void;
   subTotal: number;
   initialDiscountAmount?: number;
-  cashierGroupCode?: string;
+  cashierSessionToken?: string;
   backendUrl: string;
   onSaveDiscount: (discountAmount: number, discountPerc: number, reason: string, reasonCode?: string) => void;
   onCancelDiscount: () => void;
@@ -54,7 +54,7 @@ export const DiscountModal: React.FC<DiscountModalProps> = ({
   onClose,
   subTotal,
   initialDiscountAmount = 0,
-  cashierGroupCode = "CASHIER",
+  cashierSessionToken,
   backendUrl,
   onSaveDiscount,
   onCancelDiscount,
@@ -68,7 +68,7 @@ export const DiscountModal: React.FC<DiscountModalProps> = ({
   const [authError, setAuthError] = useState<string>("");
 
   // Config & Limits
-  const [maxDiscountAllowed, setMaxDiscountAllowed] = useState<number>(100);
+  const [maxDiscountAllowed, setMaxDiscountAllowed] = useState<number>(0);
   const [reasons, setReasons] = useState<DiscountReasonItem[]>([]);
   const [selectedReasonCode, setSelectedReasonCode] = useState<string>("");
   const [selectedReasonDesc, setSelectedReasonDesc] = useState<string>("");
@@ -94,10 +94,11 @@ export const DiscountModal: React.FC<DiscountModalProps> = ({
     }
     checkCashierPermission();
     fetchConfig();
-  }, [visible]);
+  }, [visible, cashierSessionToken]);
 
   const resetState = () => {
     setIsAuthorized(false);
+    setMaxDiscountAllowed(0);
     setCheckingAuth(true);
     setShowAdminPasswordPrompt(false);
     setAdminPasswordInput("");
@@ -112,13 +113,15 @@ export const DiscountModal: React.FC<DiscountModalProps> = ({
     setSelectedReasonDesc("");
   };
 
-  // 1. Fetch Company Discount Limits & Reasons
+  // JAVITH 19-12-2026,SuMu: Keep active reasons and use the signed cashier limit, including zero.
   const fetchConfig = async () => {
     try {
-      const res = await fetch(`${backendUrl}/api/discounts/config`);
+      const res = await fetch(`${backendUrl}/api/discounts/config`, {
+        headers: { Authorization: `Bearer ${cashierSessionToken || ""}` },
+      });
       const data = await res.json();
       if (res.ok && data.success) {
-        setMaxDiscountAllowed(Number(data.maxDiscountAllowed) || 100);
+        setMaxDiscountAllowed(Number(data.maxDiscountAllowed));
         if (Array.isArray(data.reasons) && data.reasons.length > 0) {
           setReasons(data.reasons);
           setSelectedReasonCode(data.reasons[0].DiscountCode);
@@ -148,8 +151,8 @@ export const DiscountModal: React.FC<DiscountModalProps> = ({
       setAuthError("");
       const res = await fetch(`${backendUrl}/api/discounts/permission-check`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cashierGroupCode }),
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${cashierSessionToken || ""}` },
+        body: JSON.stringify({}),
       });
       const data = await res.json();
 
@@ -189,7 +192,7 @@ export const DiscountModal: React.FC<DiscountModalProps> = ({
       setAuthError("");
       const res = await fetch(`${backendUrl}/api/discounts/permission-check`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${cashierSessionToken || ""}` },
         body: JSON.stringify({ adminPassword: adminPasswordInput.trim() }),
       });
       const data = await res.json();
@@ -248,10 +251,10 @@ export const DiscountModal: React.FC<DiscountModalProps> = ({
     validateAndSetDiscount(a, calculatedPerc);
   };
 
-  const validateAndSetDiscount = (amt: number, perc: number) => {
-    const maxAllowedAmt = (subTotal * maxDiscountAllowed) / 100;
+  const isDiscountWithinLimit = (amt: number) => {
+    const maxAllowedAmt = Math.round(subTotal * maxDiscountAllowed) / 100;
 
-    if (amt > maxAllowedAmt + 0.0001) {
+    if (Math.round(amt * 100) > Math.round(maxAllowedAmt * 100)) {
       showAlert(
         "Discount Limit Exceeded",
         `More Discount cannot allowed !!!\nMax Discount Amount : $${maxAllowedAmt.toFixed(2)}\nMax Discount : ${maxDiscountAllowed.toFixed(2)}%`,
@@ -260,9 +263,13 @@ export const DiscountModal: React.FC<DiscountModalProps> = ({
       setDiscountAmount("");
       setDiscountPerc("");
       amountInputRef.current?.focus();
-      return;
+      return false;
     }
+    return true;
+  };
 
+  const validateAndSetDiscount = (amt: number, perc: number) => {
+    if (!isDiscountWithinLimit(amt)) return;
     setDiscountAmount(amt.toFixed(2));
     setDiscountPerc(perc.toFixed(2));
   };
@@ -277,6 +284,8 @@ export const DiscountModal: React.FC<DiscountModalProps> = ({
       return;
     }
 
+    // Keep the reason workflow and validate even when saving without blurring.
+    if (!isDiscountWithinLimit(amt)) return;
     const finalRemarks = customRemarks.trim()
       ? `${selectedReasonDesc ? selectedReasonDesc + " - " : ""}${customRemarks.trim()}`
       : selectedReasonDesc;

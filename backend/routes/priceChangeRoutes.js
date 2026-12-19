@@ -7,6 +7,9 @@
 const express = require('express');
 const router = express.Router();
 const { sql, getPool } = require('../config/db');
+const jwt = require('jsonwebtoken');
+const { getCashierSession } = require('../services/cashRefundAccess');
+const { loadCashierLimits } = require('../services/cashierLimits');
 
 // ------------------------------------------------------------------------------
 // GET /api/price-change/check-permission
@@ -86,7 +89,12 @@ router.post('/verify-admin', async (req, res) => {
     const pool = await getPool();
     if (!pool) return res.status(503).json({ success: false, message: 'Database unreachable' });
 
-    const { username, password } = req.body;
+    const { username, password, authorizeCashRefund } = req.body;
+    // JAVITH 19-12-2026,SuMu: Keep manager credential verification and scope refund approval to the authenticated cashier and terminal.
+    const cashier = authorizeCashRefund === true ? getCashierSession(req) : null;
+    if (authorizeCashRefund === true && !cashier) {
+      return res.status(401).json({ success: false, message: 'Sign in again before authorizing a cash refund.' });
+    }
     if (!username || !password) {
       return res.status(400).json({ success: false, message: 'Username and password required' });
     }
@@ -104,10 +112,14 @@ router.post('/verify-admin', async (req, res) => {
     `);
 
     if (result.recordset.length > 0) {
+      const refundApproval = cashier && jwt.sign({
+        purpose: 'cash-refund', userCode: cashier.userCode, terminalCode: cashier.terminalCode,
+      }, req.app.locals.posSessionSecret, { expiresIn: '5m' });
       return res.status(200).json({
         success: true,
         authorized: true,
         adminUser: result.recordset[0].UserName.trim(),
+        ...(refundApproval ? { refundApproval } : {}),
       });
     } else {
       return res.status(401).json({
@@ -124,25 +136,16 @@ router.post('/verify-admin', async (req, res) => {
 
 // ------------------------------------------------------------------------------
 // GET /api/price-change/limits
-// Returns MaxPriceChangeAllowed from tblMaCompany
+// JAVITH 19-12-2026,SuMu: Keep the limits response and resolve it for the signed cashier's NEW group.
 // ------------------------------------------------------------------------------
 router.get('/limits', async (req, res) => {
   try {
     const pool = await getPool();
     if (!pool) return res.status(503).json({ success: false, message: 'Database unreachable' });
 
-    const result = await pool.request().query(`
-      SELECT TOP 1 
-        ISNULL(MaxPriceChangeAllowed, 100) AS MaxPriceChangeAllowed,
-        ISNULL(MaxDiscountAllowed, 100) AS MaxDiscountAllowed
-      FROM tblMaCompany
-    `);
-
-    return res.status(200).json({
-      success: true,
-      maxPriceChangeAllowed: Number(result.recordset[0]?.MaxPriceChangeAllowed || 100),
-      maxDiscountAllowed: Number(result.recordset[0]?.MaxDiscountAllowed || 100),
-    });
+    const limits = await loadCashierLimits(pool, req);
+    if (!limits) return res.status(401).json({ success: false, message: 'Sign in to load cashier limits.' });
+    return res.json({ success: true, ...limits });
   } catch (err) {
     console.error('❌ [PRICE CHANGE LIMITS ERROR]:', err.message);
     return res.status(500).json({ success: false, message: err.message });

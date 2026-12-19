@@ -384,7 +384,8 @@ async function recalculateCartPromotions(pool, cartItems = [], locationCode = ''
   // frmPos1.vb L4269: If fncBreakPrice(code, qty) Then txtPrice.Text = dBreakPrice
   // ----------------------------------------------------------------------------
   for (const item of calculatedItems) {
-    if (item.itemType === '1' || item.itemType === 'BCRS' || item.qty <= 0 || item.isPriceChanged) continue;
+    // JAVITH 19-12-2026,SuMu: Keep carton pricing separate from individual-unit promotions.
+    if (item.itemType === '1' || item.itemType === 'BCRS' || item.itemType === 'CARTON' || item.qty <= 0 || item.isPriceChanged) continue;
     const matchingBreaks = breakRows.filter(
       (b) => b.InventoryCode.toUpperCase() === item.code && item.qty >= Number(b.BreakQty)
     );
@@ -407,7 +408,7 @@ async function recalculateCartPromotions(pool, cartItems = [], locationCode = ''
   // Price sanity check: PromoPrice is only applied if it is lower than SellingPrice
   // ----------------------------------------------------------------------------
   for (const item of calculatedItems) {
-    if (item.itemType === '1' || item.itemType === 'BCRS' || item.qty <= 0 || item.isPriceChanged) continue;
+    if (item.itemType === '1' || item.itemType === 'BCRS' || item.itemType === 'CARTON' || item.qty <= 0 || item.isPriceChanged) continue;
     const promo = itemPromoMap.get(item.code);
     if (promo && promo.promoPrice > 0) {
       if (promo.breakQty === 0 || item.qty >= promo.breakQty) {
@@ -431,8 +432,8 @@ async function recalculateCartPromotions(pool, cartItems = [], locationCode = ''
     const item2Code = pair.ItemCode2.toUpperCase();
     const bundlePrice = Number(pair.DiscountPrice);
 
-    const row1 = calculatedItems.find((it) => it.code === item1Code && it.qty > 0);
-    const row2 = calculatedItems.find((it) => it.code === item2Code && it.qty > 0 && it !== row1);
+    const row1 = calculatedItems.find((it) => it.code === item1Code && it.qty > 0 && it.itemType !== 'CARTON');
+    const row2 = calculatedItems.find((it) => it.code === item2Code && it.qty > 0 && it !== row1 && it.itemType !== 'CARTON');
 
     if (row1 && row2) {
       const qty1 = row1.qty;
@@ -474,7 +475,7 @@ async function recalculateCartPromotions(pool, cartItems = [], locationCode = ''
   for (const [discCode, rule] of multiBuyMap.entries()) {
     // Collect all cart items eligible for this multibuy group
     const eligibleLines = calculatedItems.filter(
-      (it) => rule.eligibleCodes.has(it.code) && it.qty > it.allocatedDPQty
+      (it) => rule.eligibleCodes.has(it.code) && it.qty > it.allocatedDPQty && it.itemType !== 'CARTON'
     );
 
     if (eligibleLines.length === 0) continue;
@@ -559,6 +560,11 @@ async function recalculateCartPromotions(pool, cartItems = [], locationCode = ''
   const gstType = String(billingConfig.gstType || 'Z').trim().toUpperCase();
 
   const finalResult = calculatedItems.map((it) => {
+    if (it.itemType === 'CARTON') {
+      // Preserve the exact carton extension through repricing and refreshes.
+      const amount = Number(it.amount ?? it.Amount ?? 0);
+      return { ...it, amount, Amount: amount };
+    }
     const totalLineDiscount = it.qty < 0 
       ? 0 
       : parseFloat((it.manualDisc + it.promoDisc + it.pairDisc).toFixed(2));

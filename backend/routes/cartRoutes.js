@@ -18,6 +18,13 @@ const router = express.Router();
 const { sql, getPool } = require('../config/db');
 const { resolveSalesmanValue } = require('../services/salesmanService');
 const { loadCompanyBillingConfig } = require('../services/paramService');
+const { getDbLocationCode } = require('../services/locationService');
+const { reconcileCheckoutTender, reconcileCashRefundTender, verifyExternalPaymentReferences } = require('../services/checkoutTender');
+const { getCashierSession, hasManagerApproval, canCashierRefund } = require('../services/cashRefundAccess');
+const { loadCashierLimits, minimumPrice, validateBillDiscount } = require('../services/cashierLimits');
+const { checkoutAttempt, formatCheckoutRemarks, recoverCheckout } = require('../services/checkoutAttempt');
+const { allocateCheckoutLineAmounts } = require('../services/checkoutLineAmounts');
+const { validateCheckoutVouchers, validateVoucherSettlement } = require('../services/checkoutVouchers');
 const {
   computePosSummary,
   resolveItemGstPrec,
@@ -38,24 +45,56 @@ const getCleanTerminalCode = (code) => {
   return code.trim();
 };
 
-// JAVITH 02-12-2026,SuMu: Kept session location preference when supplied; replaced hardcoded 'HQ'
-// fallback with dynamic branch resolution from tblMaTerminal -> tblMaCompany (multi-shop safe).
-async function resolveCheckoutLocationCode(poolOrTx, requestedLocationCode, terminalCode) {
-  const explicitLoc = String(requestedLocationCode || '').trim();
-  if (explicitLoc) return explicitLoc;
+// JAVITH 19-12-2026,SuMu: Keep NEW inventory eligibility and invoice detail values for the company GST calculation.
+async function prepareSaleLines(request, items, billingConfig) {
+  const preparedLines = [];
+  for (const it of items) {
+    const invCode = String(it.code || '').trim();
+    const qtyNum = Number(it.qty) || 1;
+    const priceNum = Number(it.price) || 0;
+    const discNum = Number(it.disc) || 0;
+    // Keep the stored carton extension and pass the base-unit quantity to Sp_POS_SalesDetail for stock movement.
+    const totalVal = String(it.itemType || '').toUpperCase() === 'CARTON' && Number.isFinite(Number(it.amount))
+      ? Number((Number(it.amount) + discNum).toFixed(2)) : parseFloat((qtyNum * priceNum).toFixed(2));
+    const memberDiscNum = Number(it.memberDiscount) || Number(it.memDisc) || 0;
+    const netAmount = qtyNum < 0
+      ? parseFloat((totalVal - discNum).toFixed(2))
+      : Math.max(0, parseFloat((totalVal - discNum).toFixed(2)));
+    const subTotalLine = parseFloat((totalVal - discNum).toFixed(2));
 
-  const cleanTerm = getCleanTerminalCode(terminalCode);
-  const locReq = new sql.Request(poolOrTx);
-  locReq.input('term', sql.VarChar(20), cleanTerm);
-  const locRes = await locReq.query(`
-    SELECT TOP 1
-      NULLIF(RTRIM(LTRIM(term.LocationCode)), '') AS TerminalLocationCode,
-      NULLIF(RTRIM(LTRIM(comp.LocationCode)), '') AS CompanyLocationCode
-    FROM tblMaCompany comp
-    LEFT JOIN tblMaTerminal term ON UPPER(RTRIM(LTRIM(term.TerminalCode))) = UPPER(@term)
-  `);
-  const row = locRes.recordset?.[0];
-  return String(row?.TerminalLocationCode || row?.CompanyLocationCode || '').trim();
+    // Fetch attributes from tblInventory
+    const itemReq = request();
+    itemReq.input('code', sql.VarChar(50), invCode);
+    const itemRes = await itemReq.query('SELECT DepartmentCode, CategoryCode, BrandCode, AverageCost, UnitCost, RetailPrice, OutputTax, ISNULL(NonTaxItem, 0) AS NonTaxItem, Description, InActive, Discontinued FROM tblInventory WHERE UPPER(RTRIM(LTRIM(InventoryCode))) = UPPER(@code)');
+    const attr = itemRes.recordset[0];
+    const eligibility = posItemService.getItemEligibilityError(attr, { allowDeposit: it.isBcrs || it.itemType === 'BCRS' });
+    if (eligibility) {
+      const itemError = new Error(`${invCode}: ${eligibility.message}`);
+      itemError.statusCode = 400;
+      itemError.code = eligibility.errorCode;
+      throw itemError;
+    }
+    const nonTaxItem = Boolean(attr.NonTaxItem ?? it.nonTaxItem);
+    const gstPrec = resolveItemGstPrec({ NonTaxItem: nonTaxItem, OutputTax: attr.OutputTax }, billingConfig);
+    preparedLines.push({ it, attr, invCode, qtyNum, priceNum, totalVal, discNum, memberDiscNum,
+      subTotalLine, subTotal: netAmount, nonTaxItem, gstPrec });
+  }
+  return preparedLines;
+}
+
+function computeSaleSummary(lines, billDiscount, billingConfig) {
+  return computePosSummary(lines.map((line) => ({
+    qty: line.qtyNum,
+    price: line.priceNum,
+    disc: line.discNum,
+    amount: line.subTotal,
+    itemType: line.it.itemType,
+    nonTaxItem: line.nonTaxItem,
+    gstPrec: line.gstPrec,
+    gst: calculateLineGst({
+      netAmount: line.subTotal, gstPrec: line.gstPrec, gstType: billingConfig.gstType, nonTaxItem: line.nonTaxItem,
+    }),
+  })), billDiscount, billingConfig);
 }
 
 // ------------------------------------------------------------------------------
@@ -118,13 +157,14 @@ router.post('/temp-sales/add', async (req, res) => {
     const {
       terminalCode,
       inventoryCode,
+      locationCode,
+      cartonBarcode,
       qty = 1,
       disc = 0,
       overridePrice,
       promoName,
       salesman,
       description,
-      uom,
       isScale = false,
       fixedAmount = null,
     } = req.body;
@@ -141,6 +181,8 @@ router.post('/temp-sales/add', async (req, res) => {
     const discNum = Number(disc) || 0;
     const effectivePromoName = String(promoName || invCode).trim();
     const billingConfig = await loadCompanyBillingConfig(pool);
+    const location = await getDbLocationCode(pool, termCode, locationCode, { preferTerminal: true });
+    if (!location) return res.status(400).json({ success: false, message: 'Stock location could not be resolved for this terminal.' });
 
     // 1. Fetch item master info from tblInventory
     const itemReq = pool.request();
@@ -162,33 +204,43 @@ router.post('/temp-sales/add', async (req, res) => {
         ISNULL(WebInfo, 0) AS WebInfo,
         ISNULL(AllowNegativeStock, 0) AS AllowNegativeStock,
         ISNULL(IsVoucherItem, 0) AS IsVoucherItem,
+        ISNULL(InActive, 0) AS InActive,
+        ISNULL(Discontinued, 0) AS Discontinued,
+        ISNULL(OpenItem, 0) AS OpenItem,
+        ISNULL(AllowZeroPrice, 0) AS AllowZeroPrice,
         ISNULL(SalesmanRequired, 0) AS SalesmanRequired
       FROM tblInventory
       WHERE UPPER(RTRIM(LTRIM(InventoryCode))) = UPPER(@code)
     `);
 
-    if (itemRes.recordset.length === 0) {
-      return res.status(404).json({ success: false, message: `Item [${invCode}] not found in inventory` });
-    }
-
     const item = itemRes.recordset[0];
-    if (String(item.Description || '').toUpperCase() === 'BCRS DEPOSIT') {
-      return res.status(400).json({ success: false, message: 'This Item is for BCRS Deposit. Unable to Scan directly.' });
+    // JAVITH 19-12-2026,SuMu: Keep the existing voucher and quantity checks and apply the scan eligibility gate to touch requests.
+    const eligibility = posItemService.getItemEligibilityError(item);
+    if (eligibility) {
+      return res.status(eligibility.status).json({ success: false, message: eligibility.message, errorCode: eligibility.errorCode });
     }
 
-    const effectiveUom = uom || item.UOM || 'PCS';
+    const carton = cartonBarcode ? await posItemService.resolveInventoryCode(pool, String(cartonBarcode).trim()) : null;
+    if (carton && (!carton.isCarton || carton.resolvedCode?.toUpperCase() !== invCode.toUpperCase())) {
+      return res.status(400).json({ success: false, message: carton.message || 'Carton barcode does not match the item.', errorCode: carton.errorCode });
+    }
+    const effectiveUom = item.UOM || 'PCS';
     const uomNorm = posItemService.normalizeQuantityByUOM(qty, effectiveUom);
     if (uomNorm.decimalRejected) {
       return res.status(400).json({ success: false, message: 'Decimal Quantity Not Allowed For This Item.' });
     }
     const qtyNum = uomNorm.qty;
-    const unitPrice = overridePrice !== undefined && overridePrice !== null
+    const unitPrice = carton ? carton.unitPriceFromCarton : overridePrice !== undefined && overridePrice !== null
       ? Number(overridePrice)
       : Number(item.RetailPrice || item.SellingPrice || 0);
+    if (!Number.isFinite(unitPrice) || unitPrice < 0 || (unitPrice === 0 && !item.AllowZeroPrice) ||
+        (item.OpenItem && overridePrice == null)) {
+      return res.status(400).json({ success: false, errorCode: 'PRICE_REQUIRED', message: 'Please enter a valid price for this item.' });
+    }
     const displayDesc = (description && String(description).trim())
       || posItemService.resolveEffectiveDisplayDesc(item, billingConfig);
     const gstPerc = resolveItemGstPrec(item, billingConfig);
-    const itemTypeFlag = isScale ? '1' : 'NORMAL';
+    const itemTypeFlag = carton ? 'CARTON' : isScale ? '1' : 'NORMAL';
 
     // Voucher mixing check
     const isVoucher = Boolean(item.IsVoucherItem);
@@ -206,17 +258,8 @@ router.post('/temp-sales/add', async (req, res) => {
 
     // Negative stock validation when ALLOWNEGATIVESTOCK = 0 and item AllowNegativeStock = 0
     if (!billingConfig.allowNegativeStock && !Boolean(item.AllowNegativeStock) && qtyNum > 0) {
-      const qoh = await posItemService.getItemStock(pool, item.InventoryCode, billingConfig.locationCode);
-      const sReq = pool.request();
-      sReq.input('term', sql.VarChar(20), termCode);
-      sReq.input('code', sql.VarChar(50), invCode);
-      const sRes = await sReq.query(`
-        SELECT ISNULL(SUM(Qty), 0) AS InCartQty
-        FROM tblTempSales
-        WHERE UPPER(RTRIM(LTRIM(TerminalCode))) = UPPER(@term)
-          AND UPPER(RTRIM(LTRIM(InventoryCode))) = UPPER(@code)
-      `);
-      const existingQty = Number(sRes.recordset?.[0]?.InCartQty || 0);
+      const qoh = await posItemService.getItemStock(pool, item.InventoryCode, location);
+      const existingQty = await posItemService.getCartItemQuantity(pool, termCode, invCode);
       if (existingQty + qtyNum > qoh) {
         return res.status(400).json({ success: false, message: `Negative stock not allowed for ${displayDesc}. Available stock: ${qoh}` });
       }
@@ -224,7 +267,7 @@ router.post('/temp-sales/add', async (req, res) => {
 
     // 2. Check if matching row exists (exact code, desc, price, sign, non-scale, non-KG)
     let existing = { recordset: [] };
-    if (itemTypeFlag !== '1' && String(effectiveUom).trim().toUpperCase() !== 'KG') {
+    if (itemTypeFlag === 'NORMAL' && String(effectiveUom).trim().toUpperCase() !== 'KG') {
       const checkReq = pool.request();
       checkReq.input('term', sql.VarChar(20), termCode);
       checkReq.input('code', sql.VarChar(50), invCode);
@@ -238,7 +281,7 @@ router.post('/temp-sales/add', async (req, res) => {
           AND UPPER(RTRIM(LTRIM(InventoryCode))) = UPPER(@code)
           AND UPPER(RTRIM(LTRIM(ISNULL(Description, '')))) = UPPER(@desc)
           AND ABS(ISNULL(Price, 0) - @price) < 0.01
-          AND RTRIM(LTRIM(ISNULL(ItemType, 'NORMAL'))) NOT IN ('1', 'BCRS')
+          AND RTRIM(LTRIM(ISNULL(ItemType, 'NORMAL'))) NOT IN ('1', 'BCRS', 'CARTON')
           AND ((@isNegative = 1 AND Qty < 0) OR (@isNegative = 0 AND Qty > 0))
         ORDER BY TempID DESC
       `);
@@ -340,6 +383,7 @@ router.post('/temp-sales/add', async (req, res) => {
           itemSalesmanRequired: item.SalesmanRequired,
           cashierId: '',
           terminalCode: termCode,
+          locationCode: location,
         });
         effectiveSalesman = salesmanResolution.salesman;
       }
@@ -392,7 +436,7 @@ router.post('/temp-sales/add', async (req, res) => {
       }
     }
 
-    const { cartItems, summary } = await recalculateAndSyncTempCart(pool, termCode);
+    const { cartItems, summary } = await recalculateAndSyncTempCart(pool, termCode, { locationCode: location });
 
     return res.status(actionType === 'inserted' ? 201 : 200).json({
       success: true,
@@ -422,12 +466,14 @@ router.post('/temp-sales/update-qty', async (req, res) => {
     const pool = await getPool();
     if (!pool) return res.status(503).json({ success: false, message: 'DB unreachable' });
 
-    const { terminalCode, inventoryCode, delta, exactQty, tempId } = req.body;
+    const { terminalCode, inventoryCode, delta, exactQty, tempId, locationCode } = req.body;
     const termCode = getCleanTerminalCode(terminalCode);
     if (!termCode) return res.status(400).json({ success: false, message: 'terminalCode is required' });
 
     const invCode = String(inventoryCode || '').trim();
     const billingConfig = await loadCompanyBillingConfig(pool);
+    const location = await getDbLocationCode(pool, termCode, locationCode, { preferTerminal: true });
+    if (!location) return res.status(400).json({ success: false, message: 'Stock location could not be resolved for this terminal.' });
 
     const request = pool.request();
     request.input('term', sql.VarChar(20), termCode);
@@ -482,7 +528,7 @@ router.post('/temp-sales/update-qty', async (req, res) => {
       const itemQty = Number(row.Qty || 1);
       const itemDisc = Number(row.Discount || 0);
       const itemAmt = Number(row.Amount || (itemQty * itemPrice - itemDisc));
-      console.log('[UPDATE-QTY] Executing sp_SalesDetailClear (qty->0):', { invCode: row.InventoryCode, itemQty, itemPrice, itemAmt, loc: billingConfig.locationCode });
+      console.log('[UPDATE-QTY] Executing sp_SalesDetailClear (qty->0):', { invCode: row.InventoryCode, itemQty, itemPrice, itemAmt, loc: location });
       spReq.input('InvoiceNo', sql.Char(15), 'DELETE');
       spReq.input('InventoryCode', sql.Char(20), String(row.InventoryCode || '').trim().slice(0, 20));
       spReq.input('Description', sql.Char(50), String(row.Description || '').trim().slice(0, 50));
@@ -499,7 +545,7 @@ router.post('/temp-sales/update-qty', async (req, res) => {
       spReq.input('CategoryCode', sql.Char(10), '');
       spReq.input('BrandCode', sql.Char(10), '');
       spReq.input('UserID', sql.Char(10), '');
-      spReq.input('LocationCode', sql.Char(10), String(billingConfig.locationCode || '').trim().slice(0, 10));
+      spReq.input('LocationCode', sql.Char(10), location.slice(0, 10));
       spReq.input('MemberDiscount', sql.Decimal(18, 2), 0);
       spReq.input('GSTType', sql.Char(10), String(billingConfig.gstType || 'Z').slice(0, 10));
       await spReq.execute('sp_SalesDetailClear');
@@ -511,12 +557,12 @@ router.post('/temp-sales/update-qty', async (req, res) => {
         await syncBcrsDepositForParent(pool, {
           terminalCode: termCode,
           parentCode: row.InventoryCode,
-          parentQty: 0,
+          parentQty: row.Qty,
           salesman: row.Salesman || '',
           billingConfig,
         });
       }
-      const { cartItems, summary } = await recalculateAndSyncTempCart(pool, termCode);
+      const { cartItems, summary } = await recalculateAndSyncTempCart(pool, termCode, { locationCode: location });
       return res.status(200).json({ success: true, action: 'deleted', deletedTempId: row.TempID, cartItems, summary, billingConfig });
     }
 
@@ -528,14 +574,18 @@ router.post('/temp-sales/update-qty', async (req, res) => {
 
     // Negative stock check on increase
     if (!billingConfig.allowNegativeStock && !Boolean(row.AllowNegativeStock) && nextQty > Number(row.Qty)) {
-      const qoh = await posItemService.getItemStock(pool, row.InventoryCode, billingConfig.locationCode);
-      if (nextQty > qoh) {
+      const qoh = await posItemService.getItemStock(pool, row.InventoryCode, location);
+      const inCartQty = await posItemService.getCartItemQuantity(pool, termCode, row.InventoryCode);
+      if (inCartQty - Number(row.Qty) + nextQty > qoh) {
         return res.status(400).json({ success: false, message: `Negative stock not allowed for ${row.Description}. Available stock: ${qoh}` });
       }
     }
 
     const isScaleRow = String(row.ItemType || '').toUpperCase() === '1';
-    const itemPrice = (!isScaleRow && Number(row.Charge) > 0) ? Number(row.Charge) : (Number(row.Price) || 0);
+    const isCartonRow = String(row.ItemType || '').toUpperCase() === 'CARTON';
+    // Keep the exact carton gross when changing its base-unit quantity, even if the posted unit price rounds to cents.
+    const itemPrice = isCartonRow ? (Number(row.Amount) + Number(row.Discount || 0)) / Number(row.Qty)
+      : (!isScaleRow && Number(row.Charge) > 0) ? Number(row.Charge) : (Number(row.Price) || 0);
     const itemDisc = Number(row.Discount) || 0;
     const itemGstPrec = resolveItemGstPrec({ NonTaxItem: Boolean(row.NonTaxItem), OutputTax: row.OutputTax || row.GstPrec }, billingConfig);
     const baseAmount = nextQty < 0
@@ -558,7 +608,7 @@ router.post('/temp-sales/update-qty', async (req, res) => {
         ? Math.abs(Number(delta))
         : parseFloat((Number(row.Qty) - Number(exactQty)).toFixed(4));
       const decVal = parseFloat((decQty * itemPrice).toFixed(2));
-      console.log('[UPDATE-QTY] Executing sp_SalesDetailClear (qty decreased):', { invCode: row.InventoryCode, decQty, itemPrice, decVal, loc: billingConfig.locationCode });
+      console.log('[UPDATE-QTY] Executing sp_SalesDetailClear (qty decreased):', { invCode: row.InventoryCode, decQty, itemPrice, decVal, loc: location });
       spReq.input('InvoiceNo', sql.Char(15), 'DELETE');
       spReq.input('InventoryCode', sql.Char(20), String(row.InventoryCode || '').trim().slice(0, 20));
       spReq.input('Description', sql.Char(50), String(row.Description || '').trim().slice(0, 50));
@@ -575,7 +625,7 @@ router.post('/temp-sales/update-qty', async (req, res) => {
       spReq.input('CategoryCode', sql.Char(10), '');
       spReq.input('BrandCode', sql.Char(10), '');
       spReq.input('UserID', sql.Char(10), '');
-      spReq.input('LocationCode', sql.Char(10), String(billingConfig.locationCode || '').trim().slice(0, 10));
+      spReq.input('LocationCode', sql.Char(10), location.slice(0, 10));
       spReq.input('MemberDiscount', sql.Decimal(18, 2), 0);
       spReq.input('GSTType', sql.Char(10), String(billingConfig.gstType || 'Z').slice(0, 10));
       await spReq.execute('sp_SalesDetailClear');
@@ -598,6 +648,13 @@ router.post('/temp-sales/update-qty', async (req, res) => {
     `);
 
     if (Boolean(row.WebInfo)) {
+      // Keep both deposit groups in sync if an edited line switches between a sale and a return.
+      if (Math.sign(nextQty) !== Math.sign(Number(row.Qty))) {
+        await syncBcrsDepositForParent(pool, {
+          terminalCode: termCode, parentCode: row.InventoryCode,
+          parentQty: row.Qty, salesman: row.Salesman || '', billingConfig,
+        });
+      }
       await syncBcrsDepositForParent(pool, {
         terminalCode: termCode,
         parentCode: row.InventoryCode,
@@ -607,7 +664,7 @@ router.post('/temp-sales/update-qty', async (req, res) => {
       });
     }
 
-    const { cartItems, summary } = await recalculateAndSyncTempCart(pool, termCode);
+    const { cartItems, summary } = await recalculateAndSyncTempCart(pool, termCode, { locationCode: location });
 
     return res.status(200).json({ success: true, action: 'updated', qty: nextQty, cartItems, summary, billingConfig });
   } catch (error) {
@@ -756,6 +813,8 @@ router.post('/temp-sales/update-price', async (req, res) => {
     const { terminalCode, inventoryCode, newPrice, tempId } = req.body;
     const termCode = getCleanTerminalCode(terminalCode);
     if (!termCode) return res.status(400).json({ success: false, message: 'terminalCode is required' });
+    const limits = await loadCashierLimits(pool, req, termCode);
+    if (!limits) return res.status(401).json({ success: false, message: 'Sign in at this terminal to change prices.' });
 
     const priceNum = parseFloat(newPrice);
     if (isNaN(priceNum) || priceNum < 0) {
@@ -793,10 +852,17 @@ router.post('/temp-sales/update-price', async (req, res) => {
     // If newPrice >= original Price, update Price = newPrice, Charge = newPrice, Discount = 0, Amount = newPrice * Qty.
     const curRowRes = await pool.request()
       .input('tempId', sql.Int, targetTempId)
-      .query(`SELECT TOP 1 Qty, Price, Charge FROM tblTempSales WHERE TempID = @tempId`);
-    const curRow = curRowRes.recordset[0] || {};
+      .input('term', sql.VarChar(20), termCode)
+      .query(`SELECT TOP 1 Qty, Price, Charge FROM tblTempSales WHERE TempID = @tempId AND RTRIM(LTRIM(TerminalCode)) = @term`);
+    const curRow = curRowRes.recordset[0];
+    if (!curRow) return res.status(404).json({ success: false, message: 'Item not in cart' });
     const qtyNum = Number(curRow.Qty || 1);
     const origPrice = Number(curRow.Price || 0);
+    // JAVITH 19-12-2026,SuMu: Keep the existing Price/Charge calculation after checking the NEW cashier-group limit.
+    const floor = minimumPrice(origPrice, limits.maxPriceChangeAllowed);
+    if (priceNum < floor) {
+      return res.status(400).json({ success: false, message: `Cashier price change limit exceeded. Minimum price: $${floor.toFixed(2)}.` });
+    }
     const isLowerPrice = origPrice > 0 && priceNum < origPrice;
     const updatedPriceCol = isLowerPrice ? origPrice : priceNum;
     const priceDiffDisc = isLowerPrice
@@ -807,6 +873,7 @@ router.post('/temp-sales/update-price', async (req, res) => {
     // Update item price, charge, discount, netDiscount, & amount in tblTempSales
     const upReq = pool.request();
     upReq.input('tempId', sql.Int, targetTempId);
+    upReq.input('term', sql.VarChar(20), termCode);
     upReq.input('price', sql.Decimal(18, 2), updatedPriceCol);
     upReq.input('charge', sql.Decimal(18, 4), priceNum);
     upReq.input('discount', sql.Decimal(18, 2), priceDiffDisc);
@@ -818,7 +885,7 @@ router.post('/temp-sales/update-price', async (req, res) => {
           Discount = @discount,
           NetDiscount = @discount,
           Amount = @amount
-      WHERE TempID = @tempId
+      WHERE TempID = @tempId AND RTRIM(LTRIM(TerminalCode)) = @term
     `);
 
     const { cartItems, summary } = await recalculateAndSyncTempCart(pool, termCode);
@@ -1243,6 +1310,29 @@ router.post('/temp-sales/sync-full', async (req, res) => {
 // writes payment mode into tblPOSPaymodeDetailCur via sp_POS_PayModeDetail,
 // and purges temporary cart items from tblTempSales.
 // ------------------------------------------------------------------------------
+// JAVITH 19-12-2026,SuMu: Keep the pending attempt recoverable after a refresh, including when the committed sale already cleared the cart.
+router.get('/checkout-attempt/:checkoutId', async (req, res) => {
+  const cashier = getCashierSession(req);
+  if (!cashier || !cashier.locationCode) return res.status(401).json({ success: false, message: 'Sign in to recover a checkout.' });
+  let attempt;
+  try {
+    attempt = checkoutAttempt({ checkoutId: req.params.checkoutId });
+  } catch (error) {
+    return res.status(400).json({ success: false, message: error.message });
+  }
+  try {
+    const pool = await getPool();
+    if (!pool) return res.status(503).json({ success: false, message: 'DB unreachable' });
+    const saved = await recoverCheckout(sql, pool, attempt, {
+      terminal: cashier.terminalCode.trim(), cashier: cashier.userCode.trim(), location: cashier.locationCode.trim(),
+    }, { lock: false });
+    return res.json({ success: true, invoiceNo: saved ? String(saved.InvoiceNo).trim() : null });
+  } catch (error) {
+    console.error('[CHECKOUT RECOVERY ERROR]', error.message);
+    return res.status(500).json({ success: false, message: 'Could not check the previous checkout.' });
+  }
+});
+
 router.post('/checkout', async (req, res) => {
   try {
     const pool = await getPool();
@@ -1256,16 +1346,13 @@ router.post('/checkout', async (req, res) => {
       locationCode = '',
       items = [],
       payMode = 'CASH',
-      tenderAmount = 0,
-      totalValue = 0,
-      netTotal = 0,
-      detailDiscount = 0,
+      // JAVITH 19-12-2026,SuMu: Keep single-mode defaults in tender reconciliation so omitted amounts are distinct from explicit zeroes.
+      tenderAmount,
+      netTotal,
       billDiscount = 0,
       billDiscPerc = 0,
       discountRemarks = '',
-      tax = 0,
-      roundOff = 0,
-      balance = 0,
+      balance,
       customerCode = 'CASH',
       customerName = 'CASH',
       memberCode = '',
@@ -1275,21 +1362,31 @@ router.post('/checkout', async (req, res) => {
       isMemberRedemption = false,
       rewardPointsEarned = null,
       salesType = 'CASH',
-      gstType = 'Z',
-      payments = [],
+      payments,
       voucherDiscounts = [],
       memberVouchers = [],
+      voucherDiscountApplied,
       depositNo = '',
       remarks = '',
+      cashRefund = false,
+      refundApproval,
     } = req.body;
 
     const termCode = getCleanTerminalCode(terminalCode);
     if (!termCode) return res.status(400).json({ success: false, message: 'terminalCode is required' });
     const activeCashierId = String(cashierId || '').trim();
     if (!activeCashierId) return res.status(400).json({ success: false, code: 'CASHIER_REQUIRED', message: 'cashierId is required' });
-    if (!items || items.length === 0) return res.status(400).json({ success: false, message: 'No items in cart to checkout' });
+    // Keep the empty-cart rejection and require an item array for checkout calculations.
+    if (!Array.isArray(items) || items.length === 0) return res.status(400).json({ success: false, message: 'No items in cart to checkout' });
+    let attempt;
+    try {
+      attempt = checkoutAttempt(req.body);
+    } catch (error) {
+      return res.status(400).json({ success: false, message: error.message });
+    }
 
-    const resolvedLocationCode = await resolveCheckoutLocationCode(pool, locationCode, termCode);
+    // JAVITH 19-12-2026,SuMu: Keep dynamic shop resolution and use the same till branch for stock checks and invoice stock writes.
+    const resolvedLocationCode = await getDbLocationCode(pool, termCode, locationCode, { preferTerminal: true });
     if (!resolvedLocationCode) {
       return res.status(400).json({
         success: false,
@@ -1299,55 +1396,75 @@ router.post('/checkout', async (req, res) => {
     }
 
     const billingConfig = await loadCompanyBillingConfig(pool);
-    const effectiveGstType = (gstType && ['I', 'E', 'Z'].includes(String(gstType).trim().toUpperCase()))
-      ? String(gstType).trim().toUpperCase()
-      : billingConfig.gstType;
+    // JAVITH 19-12-2026,SuMu: Keep the existing save procedures and use the same company GST mode as the cart.
+    const effectiveGstType = billingConfig.gstType;
+
+    // JAVITH 19-12-2026,SuMu: Keep normal checkout and require signed cashier authorization for DB=NEW cash payouts.
+    if (cashRefund === true) {
+      const cashier = getCashierSession(req);
+      if (!cashier || cashier.userCode.trim() !== activeCashierId ||
+          cashier.terminalCode.trim() !== termCode ||
+          String(cashier.locationCode || '').trim() !== resolvedLocationCode) {
+        return res.status(401).json({ success: false, message: 'Sign in again at this terminal before saving a cash refund.' });
+      }
+      if (!billingConfig.refundMode ||
+          (!hasManagerApproval(req, cashier, refundApproval) && !await canCashierRefund(pool, cashier))) {
+        return res.status(403).json({ success: false, message: 'Cash refunds require refund mode and cashier or manager approval.' });
+      }
+      if (!items.some((item) => Number(item?.qty) < 0) || String(depositNo || '').trim() ||
+          voucherDiscounts?.length || memberVouchers?.length || isMemberRedemption) {
+        return res.status(400).json({ success: false, message: 'A cash refund requires returned items and cannot include a deposit or voucher redemption.' });
+      }
+    }
 
     const transaction = new sql.Transaction(pool);
     await transaction.begin();
 
     try {
-      // 1. Generate consecutive tax invoice number (e.g. HQ0007416)
-      const nextInvReq = new sql.Request(transaction);
-      const nextInvRes = await nextInvReq.execute('sp_POS_GetNextPosInvoiceNo');
-      let officialInvoiceNo = '';
-      if (nextInvRes.recordset && nextInvRes.recordset.length > 0) {
-        officialInvoiceNo = String(nextInvRes.recordset[0].NextInvoiceNo || '').trim();
+      // JAVITH 19-12-2026,SuMu: Keep normal invoice allocation and return the committed invoice when the same checkout is retried.
+      if (attempt) {
+        const saved = await recoverCheckout(sql, transaction, attempt, {
+          terminal: termCode, cashier: activeCashierId, location: resolvedLocationCode,
+        });
+        if (saved) {
+          await transaction.commit();
+          if (!String(saved.Remarks).startsWith(attempt.marker)) {
+            return res.status(409).json({ success: false, code: 'CHECKOUT_CHANGED', message: 'The earlier checkout already saved. Open the saved invoice before starting another checkout.', invoiceNo: String(saved.InvoiceNo).trim() });
+          }
+          return res.json({ success: true, replayed: true, invoiceNo: String(saved.InvoiceNo).trim(),
+            netTotal: Number(saved.NetTotal), tenderAmount: Number(saved.TenderAmount), balance: Number(saved.Balance) });
+        }
       }
-      if (!officialInvoiceNo) {
-        throw new Error('Failed to generate consecutive invoice number from sp_POS_GetNextPosInvoiceNo');
-      }
-
-      console.log(`🧾 [CHECKOUT] Generated Official InvoiceNo: ${officialInvoiceNo} for Terminal: ${termCode}`);
-
-      // Compute fallback summary strictly matching frmPos1 if frontend didn't supply totals
-      const computedSummary = computePosSummary(items, billDiscount || 0, {
-        ...billingConfig,
-        gstType: effectiveGstType,
-      });
-
-      const finalTotalValue = totalValue !== undefined && totalValue !== null ? Number(totalValue) : computedSummary.totalValue;
-      const finalDetailDiscount = detailDiscount !== undefined && detailDiscount !== null ? Number(detailDiscount) : computedSummary.detailDiscount;
+      const preparedLines = await prepareSaleLines(() => new sql.Request(transaction), items, billingConfig);
+      const computedSummary = computeSaleSummary(preparedLines, billDiscount, billingConfig);
+      const finalTotalValue = computedSummary.totalValue;
+      const finalDetailDiscount = computedSummary.detailDiscount;
       const finalBillDiscount = Number(billDiscount) || 0;
+      const finalGst = computedSummary.tax;
+      const finalRoundOff = computedSummary.roundOff;
+      const finalNetTotal = computedSummary.netTotal;
+      if (netTotal != null && Math.round(Number(netTotal) * 100) !== Math.round(finalNetTotal * 100)) {
+        const totalError = new Error('The bill total changed under the current company GST setup. Refresh the cart and confirm the total.');
+        totalError.statusCode = 400;
+        totalError.code = 'CHECKOUT_TOTAL_CHANGED';
+        throw totalError;
+      }
       const finalBillDiscPerc = Number(billDiscPerc) || 0;
       const finalNetDiscount = parseFloat((finalDetailDiscount + finalBillDiscount).toFixed(2));
-      const finalGst = tax !== undefined && tax !== null ? Number(tax) : computedSummary.tax;
-      const finalRoundOff = roundOff !== undefined && roundOff !== null ? Number(roundOff) : computedSummary.roundOff;
-      const finalNetTotal = netTotal !== undefined && netTotal !== null ? Number(netTotal) : computedSummary.netTotal;
-      const finalTender = Number(tenderAmount) || finalNetTotal;
-      const finalBalance = balance !== undefined && balance !== null ? Number(balance) : Math.max(0, parseFloat((finalTender - finalNetTotal).toFixed(2)));
-
-      // JAVITH 02-12-2026,SuMu: Kept fallback CASH line for normal sales; when converting a Deposit
-      // (depositNo present), do NOT fabricate a fallback CASH row because Sp_POS_PaymentByDeposit transfers
-      // the prior deposit tender from tblPaymodeDepositCur (frmPos1.vb L2707-2727).
+      // JAVITH 19-12-2026,SuMu: Keep the original advance locked through conversion and read every tender at this shop.
       const cleanDepositNo = String(depositNo || '').trim();
+      let depositPaid = 0;
+      let depositPayments = [];
       if (cleanDepositNo) {
         const depCheckReq = new sql.Request(transaction);
         depCheckReq.input('depNo', sql.VarChar(20), cleanDepositNo);
+        depCheckReq.input('location', sql.VarChar(20), resolvedLocationCode);
         const depCheckRes = await depCheckReq.query(`
-          SELECT TOP 1 DepositNo, ISNULL(InvoiceCreated, 0) AS InvoiceCreated, ISNULL(CancelFlag, 'N') AS CancelFlag
-          FROM tblDepositHeaderCur
-          WHERE RTRIM(LTRIM(DepositNo)) = @depNo
+          SELECT TOP 1 H.DepositNo, ISNULL(H.InvoiceCreated, 0) AS InvoiceCreated, ISNULL(H.CancelFlag, 'N') AS CancelFlag
+          FROM tblDepositHeaderCur H WITH (UPDLOCK, HOLDLOCK)
+          WHERE RTRIM(LTRIM(H.DepositNo)) = @depNo AND H.LocationCode = @location;
+          SELECT RTRIM(LTRIM(PayMode)) AS payMode, Amount AS amount, SlipNo AS slipNo, Commision AS commission
+          FROM tblPaymodeDepositCur WHERE RTRIM(LTRIM(DepositNo)) = @depNo;
         `);
         const depRow = depCheckRes.recordset?.[0];
         if (!depRow || Boolean(depRow.InvoiceCreated) || String(depRow.CancelFlag).trim().toUpperCase() !== 'N') {
@@ -1356,21 +1473,76 @@ router.post('/checkout', async (req, res) => {
           depErr.code = 'INVALID_DEPOSIT';
           throw depErr;
         }
+        depositPayments = (depCheckRes.recordsets?.[1] || []).map((p) => ({ ...p, priorDeposit: true }));
+        depositPaid = depositPayments.reduce((total, p) => total + Number(p.amount || 0), 0);
       }
 
-      const rawPayments = Array.isArray(payments) ? payments.filter(p => Number(p.amount) > 0) : [];
-      const payList = rawPayments.length > 0
-        ? rawPayments
-        : cleanDepositNo
-          ? []
-          : [{ payMode: payMode || 'CASH', amount: finalNetTotal, slipNo: '' }];
+      let tender;
+      try {
+        // Keep a negative basket out of the sale path even if its submitted invoice total was zeroed.
+        if (cashRefund !== true && items.some((item) => Number(item?.qty) < 0) && computedSummary.netTotal < 0) {
+          throw new Error('Confirm a cash refund to complete a negative bill.');
+        }
+        tender = cashRefund === true
+          ? reconcileCashRefundTender({ payments, tenderAmount, balance, netTotal: finalNetTotal, computedNetTotal: computedSummary.netTotal })
+          : reconcileCheckoutTender({
+              payments: cleanDepositNo && payments == null ? [] : payments,
+              payMode, tenderAmount, balance, netTotal: finalNetTotal, depositPaid,
+            });
+      } catch (tenderErr) {
+        tenderErr.statusCode = 400;
+        tenderErr.code = 'INVALID_TENDER';
+        throw tenderErr;
+      }
+      const { payList, finalTender, finalBalance } = tender;
+      if (!cleanDepositNo && payList.length === 0) {
+        // Keep the legacy zero-amount payment row on a zero-total sale.
+        payList.push({ payMode: payMode || 'CASH', amount: 0, slipNo: '' });
+      }
+      // JAVITH 19-12-2026,SuMu: Keep voucher checks and apply the cashier cap only to the remaining manual discount.
+      let activeVoucherDiscounts, activeMemberVouchers;
+      let verifiedVoucherDiscount = 0;
+      try {
+        activeVoucherDiscounts = await validateCheckoutVouchers(sql, transaction, voucherDiscounts);
+        activeMemberVouchers = await validateCheckoutVouchers(sql, transaction, memberVouchers, true);
+        if (payList.length || activeVoucherDiscounts.length || activeMemberVouchers.length) {
+          const modeFlags = await new sql.Request(transaction).query('SELECT PayMode, isVoucher, isMember FROM tblInvPaymode WHERE Active = 1');
+          verifiedVoucherDiscount = validateVoucherSettlement(activeVoucherDiscounts, activeMemberVouchers, payList, modeFlags.recordset || [], voucherDiscountApplied, finalBillDiscount);
+        }
+      } catch (err) {
+        err.statusCode = 400;
+        err.code = 'INVALID_VOUCHER';
+        throw err;
+      }
 
-      const hasCreditPaymode = payList.some(
-        (p) => String(p.payMode || '').trim().toUpperCase() === 'CREDIT'
-      );
-      const isCreditCustomerSale =
-        hasCreditPaymode ||
-        Boolean(customerCode && String(customerCode).trim().toUpperCase() !== 'CASH' && hasCreditPaymode);
+      await validateBillDiscount(pool, req, termCode, computedSummary.subTotal + finalBillDiscount,
+        finalBillDiscount - verifiedVoucherDiscount);
+      // JAVITH 19-12-2026,SuMu: Keep the actual credit tender check and reject detail keys the existing posting procedure cannot handle.
+      const hasCreditPaymode = payList.some((p) => p.payMode === 'CREDIT' && p.amount > 0);
+      if (hasCreditPaymode && (items.some((it) => !Number(it.qty)) ||
+          new Set(items.map((it) => String(it.code || '').trim().toUpperCase())).size !== items.length)) {
+        const creditLineError = new Error('Credit posting requires one non-zero line per item code. Use one line per item or another payment mode.');
+        creditLineError.statusCode = 400;
+        creditLineError.code = 'CREDIT_LINES_UNSUPPORTED';
+        throw creditLineError;
+      }
+      // JAVITH 19-12-2026,SuMu: Keep one invoice business date from SQL Server across header, tender, A/R and member writes.
+      const dateResult = await new sql.Request(transaction).query(`
+        DECLARE @checkoutTime datetime = GETDATE();
+        SELECT @checkoutTime AS CheckoutTime, CONVERT(char(10), @checkoutTime, 23) AS BusinessDate;
+      `);
+      const { CheckoutTime: checkoutTime, BusinessDate: businessDate } = dateResult.recordset[0];
+
+      // Keep the existing invoice-number procedure and transaction. Invalid payments never reach invoice allocation.
+      const nextInvReq = new sql.Request(transaction);
+      const nextInvRes = await nextInvReq.execute('sp_POS_GetNextPosInvoiceNo');
+      const officialInvoiceNo = String(nextInvRes.recordset?.[0]?.NextInvoiceNo || '').trim();
+      if (!officialInvoiceNo) {
+        throw new Error('Failed to generate consecutive invoice number from sp_POS_GetNextPosInvoiceNo');
+      }
+      console.log(`🧾 [CHECKOUT] Generated Official InvoiceNo: ${officialInvoiceNo} for Terminal: ${termCode}`);
+
+      const isCreditCustomerSale = hasCreditPaymode;
 
       const cleanCustomerCode = String(customerCode || 'CASH').trim() || 'CASH';
       const cleanCustomerName = String(customerName || cleanCustomerCode).trim() || 'CASH';
@@ -1387,7 +1559,8 @@ router.post('/checkout', async (req, res) => {
       );
 
       // Resolve reward points for member sale using non-ERP tables (tblMember / tblMemberType)
-      let calculatedRewardPoint = Number(rewardPointsEarned);
+      // Let an omitted reward value use the current member-type rate. An explicit zero remains zero.
+      let calculatedRewardPoint = rewardPointsEarned == null ? NaN : Number(rewardPointsEarned);
       if (!Number.isFinite(calculatedRewardPoint)) {
         calculatedRewardPoint = 0;
         if (cleanMemberCode) {
@@ -1415,7 +1588,8 @@ router.post('/checkout', async (req, res) => {
         : String(salesType || payList[0]?.payMode || payMode || 'CASH').trim().slice(0, 10);
 
       // 2. Save Header: sp_POS_SalesHeaderSave (for NEW POS sales), or sp_POS_SalesHeader (for Credit Customer sales matching frmPos1)
-      if (!isCreditCustomerSale) {
+      // Keep the NEW header's separate MemberCode whenever a credit customer also has a loyalty member.
+      if (!isCreditCustomerSale || cleanMemberCode) {
         // sp_POS_SalesHeaderSave adds @Gst to @NetTotal when @GstType <> 'I'
         const netTotalForSaveSp = effectiveGstType !== 'I'
           ? parseFloat((finalNetTotal - finalGst).toFixed(2))
@@ -1423,7 +1597,7 @@ router.post('/checkout', async (req, res) => {
 
         const hdrReq = new sql.Request(transaction);
         hdrReq.input('InvoiceNo', sql.Char(15), officialInvoiceNo.slice(0, 15));
-        hdrReq.input('sDate', sql.DateTime, new Date());
+        hdrReq.input('sDate', sql.DateTime, checkoutTime);
         hdrReq.input('TotalValue', sql.Decimal(18, 2), finalTotalValue);
         hdrReq.input('Gst', sql.Decimal(18, 4), finalGst);
         hdrReq.input('DetailDiscount', sql.Decimal(18, 2), finalDetailDiscount);
@@ -1457,18 +1631,18 @@ router.post('/checkout', async (req, res) => {
         hdrReq.input('ShippingAddr2', sql.VarChar(50), '');
         hdrReq.input('ShippingPhone', sql.VarChar(12), '');
         hdrReq.input('ShippingFax', sql.VarChar(12), '');
-        hdrReq.input('Remarks', sql.NVarChar(200), String(remarks || '').slice(0, 200));
+        hdrReq.input('Remarks', sql.NVarChar(200), formatCheckoutRemarks(remarks, attempt));
         hdrReq.input('OfficialRemarks', sql.NVarChar(200), '');
         hdrReq.input('DiscountRemarks', sql.NVarChar(200), String(discountRemarks || '').slice(0, 200));
         hdrReq.input('Delivered', sql.Bit, 0);
         hdrReq.input('DeliverymanId', sql.VarChar(20), '');
-        hdrReq.input('DeliverDate', sql.SmallDateTime, new Date());
+        hdrReq.input('DeliverDate', sql.SmallDateTime, checkoutTime);
 
         await hdrReq.execute('sp_POS_SalesHeaderSave');
       } else {
         const hdrReq = new sql.Request(transaction);
         hdrReq.input('InvoiceNo', sql.VarChar(20), officialInvoiceNo.slice(0, 20));
-        hdrReq.input('InvoiceDate', sql.SmallDateTime, new Date());
+        hdrReq.input('InvoiceDate', sql.SmallDateTime, checkoutTime);
         hdrReq.input('TotalValue', sql.Decimal(18, 2), finalTotalValue);
         hdrReq.input('DetailDiscount', sql.Decimal(18, 2), finalDetailDiscount);
         hdrReq.input('NetDiscountAmount', sql.Decimal(18, 2), finalBillDiscount);
@@ -1494,43 +1668,20 @@ router.post('/checkout', async (req, res) => {
         hdrReq.input('Fax', sql.VarChar(15), '');
         hdrReq.input('GstType', sql.Char(1), String(effectiveGstType || 'Z').slice(0, 1));
         hdrReq.input('RoundOff', sql.Decimal(18, 2), finalRoundOff);
-        hdrReq.input('Remarks', sql.NVarChar(400), String(remarks || '').slice(0, 400));
+        hdrReq.input('Remarks', sql.NVarChar(400), formatCheckoutRemarks(remarks, attempt));
         hdrReq.input('UserID', sql.Char(10), activeCashierId.slice(0, 10));
 
         await hdrReq.execute('sp_POS_SalesHeader');
       }
 
       // 3. Save Line Items via Sp_POS_SalesDetail (writes directly to tblPOSSalesDetailCur)
-      for (const it of items) {
-        const invCode = String(it.code || '').trim();
-        const qtyNum = Number(it.qty) || 1;
-        const priceNum = Number(it.price) || 0;
-        const totalVal = parseFloat((qtyNum * priceNum).toFixed(2));
-        const discNum = Number(it.disc) || 0;
-        const memberDiscNum = Number(it.memberDiscount) || Number(it.memDisc) || 0;
-        const netAmount = qtyNum < 0
-          ? parseFloat((totalVal - discNum).toFixed(2))
-          : Math.max(0, parseFloat((totalVal - discNum).toFixed(2)));
-        const subTotalLine = parseFloat((totalVal - discNum).toFixed(2));
-
-        // Fetch attributes from tblInventory
-        const itemReq = new sql.Request(transaction);
-        itemReq.input('code', sql.VarChar(50), invCode);
-        const itemRes = await itemReq.query('SELECT DepartmentCode, CategoryCode, BrandCode, AverageCost, UnitCost, RetailPrice, OutputTax, ISNULL(NonTaxItem, 0) AS NonTaxItem FROM tblInventory WHERE UPPER(RTRIM(LTRIM(InventoryCode))) = UPPER(@code)');
-        const attr = itemRes.recordset[0] || {};
-        const nonTaxItem = Boolean(it.nonTaxItem ?? attr.NonTaxItem);
-        const gstPrec = resolveItemGstPrec({ NonTaxItem: nonTaxItem, OutputTax: attr.OutputTax || it.gstPrec }, billingConfig);
-        const gst = parseFloat(
-          calculateLineGst({
-            netAmount,
-            gstPrec,
-            gstType: effectiveGstType,
-            nonTaxItem,
-          }).toFixed(4)
-        );
-        const actualSales = effectiveGstType === 'I'
-          ? parseFloat((netAmount - gst).toFixed(2))
-          : netAmount;
+      // JAVITH 19-12-2026,SuMu: Save the same bill discount and GST on both POS and credit invoice detail.
+      const invoiceLines = allocateCheckoutLineAmounts(preparedLines, {
+        billDiscount: finalBillDiscount, tax: finalGst, gstType: effectiveGstType,
+      });
+      for (const line of invoiceLines) {
+        const { it, attr, invCode, qtyNum, priceNum, totalVal, discNum, memberDiscNum,
+          subTotalLine, gstPrec, netDiscount, netAmount, gst, actualSales } = line;
 
         const prmFlag = (it.promoCode || it.discountPriceCode || it.promoDisc > 0 || it.pairDisc > 0) ? 'Y' : 'N';
         const promoCode = String(it.promoCode || it.discountPriceCode || (prmFlag === 'Y' ? 'PRM' : '')).slice(0, 10);
@@ -1547,7 +1698,7 @@ router.post('/checkout', async (req, res) => {
         spReq.input('Price', sql.Decimal(18, 2), priceNum);
         spReq.input('TotalValue', sql.Decimal(18, 2), totalVal);
         spReq.input('Discount', sql.Decimal(18, 2), discNum);
-        spReq.input('NetDiscount', sql.Decimal(18, 2), 0);
+        spReq.input('NetDiscount', sql.Decimal(18, 2), netDiscount);
         spReq.input('MemberDiscount', sql.Decimal(18, 2), memberDiscNum);
         spReq.input('SubTotal', sql.Decimal(18, 2), subTotalLine);
         spReq.input('Gst', sql.Decimal(18, 4), gst);
@@ -1628,42 +1779,50 @@ router.post('/checkout', async (req, res) => {
       }
 
       let remainingChangeToDeduct = Math.max(0, Number(finalBalance) || 0);
+      const invoicePaymentsByMode = new Map();
 
-      for (const p of payList) {
+      // JAVITH 19-12-2026,SuMu: Keep all deposits in the totals and save one row per mode under the DB=NEW payment key.
+      for (const p of [...payList, ...depositPayments]) {
         const pMode = String(p.payMode || 'CASH').trim().toUpperCase();
         const pAmt = Number(p.amount) || 0;
         let recordedAmount = pAmt;
 
-        if (pMode === 'CASH' && remainingChangeToDeduct > 0) {
+        if (!p.priorDeposit && pMode === 'CASH' && remainingChangeToDeduct > 0) {
           const deduct = Math.min(pAmt, remainingChangeToDeduct);
           recordedAmount = parseFloat((pAmt - deduct).toFixed(2));
           remainingChangeToDeduct = parseFloat((remainingChangeToDeduct - deduct).toFixed(2));
         }
 
         const commRate = paymodeCommissions[pMode] || 0;
-        const commAmount = commRate > 0 ? parseFloat(((recordedAmount * commRate) / 100).toFixed(2)) : (Number(p.commission) || 0);
+        // Keep sale commission calculation. A cash refund payout has no payment commission.
+        const commAmount = cashRefund === true ? 0 : !p.priorDeposit && commRate > 0
+          ? parseFloat(((recordedAmount * commRate) / 100).toFixed(2)) : (Number(p.commission) || 0);
+        const payment = invoicePaymentsByMode.get(pMode) || { amount: 0, commission: 0, slipNo: '' };
+        payment.amount = Number((payment.amount + recordedAmount).toFixed(2));
+        payment.commission = Number((payment.commission + commAmount).toFixed(2));
+        payment.slipNo ||= String(p.slipNo || '').trim();
+        invoicePaymentsByMode.set(pMode, payment);
+      }
 
+      for (const [pMode, payment] of invoicePaymentsByMode) {
         const payReq = new sql.Request(transaction);
         payReq.input('InvoiceNo', sql.VarChar(10), officialInvoiceNo.slice(0, 10));
-        payReq.input('sDate', sql.DateTime, new Date());
+        payReq.input('sDate', sql.DateTime, checkoutTime);
         payReq.input('PayMode', sql.VarChar(20), pMode.slice(0, 20));
-        payReq.input('Amount', sql.Money, recordedAmount);
-        payReq.input('Commision', sql.Money, commAmount);
-        payReq.input('SlipNo', sql.VarChar(10), String(p.slipNo || '').trim().slice(0, 10));
+        payReq.input('Amount', sql.Money, payment.amount);
+        payReq.input('Commision', sql.Money, payment.commission);
+        payReq.input('SlipNo', sql.VarChar(10), payment.slipNo.slice(0, 10));
         payReq.input('UserID', sql.VarChar(10), activeCashierId.slice(0, 10));
 
         await payReq.execute('sp_POS_PayModeDetail');
       }
 
-      // JAVITH 02-12-2026,SuMu: Kept sp_POS_PayModeDetail loop for additional tender; added Sp_POS_PaymentByDeposit
-      // when converting an open Deposit to an Invoice (frmPos1.vb L2707-2713).
+      // Keep the same conversion marker and update it after transferring the complete payment breakdown.
       if (cleanDepositNo) {
         const depPayReq = new sql.Request(transaction);
         depPayReq.input('DepositNo', sql.VarChar(20), cleanDepositNo.slice(0, 20));
         depPayReq.input('InvoiceNo', sql.VarChar(20), officialInvoiceNo.slice(0, 20));
-        depPayReq.input('InvoiceDate', sql.DateTime, new Date());
-        depPayReq.input('Userid', sql.VarChar(20), activeCashierId.slice(0, 20));
-        await depPayReq.execute('Sp_POS_PaymentByDeposit');
+        await depPayReq.query('UPDATE tblDepositHeaderCur SET InvoiceCreated = 1, InvoiceNo = @InvoiceNo WHERE DepositNo = @DepositNo');
       }
 
       // If sale has CREDIT tender, validate Credit Limit and post to Accounts Receivable ledger
@@ -1698,7 +1857,7 @@ router.post('/checkout', async (req, res) => {
             (SELECT ISNULL(SUM(ISNULL(BalanceAmt, 0)), 0)
              FROM tblAccountsReceivable
              WHERE RTRIM(LTRIM(CustomerCode)) = @cCode) AS Outstanding
-          FROM tblInvCustomer
+          FROM tblInvCustomer WITH (UPDLOCK, HOLDLOCK)
           WHERE RTRIM(LTRIM(CustomerCode)) = @cCode
         `);
 
@@ -1728,12 +1887,10 @@ router.post('/checkout', async (req, res) => {
         }
 
         try {
-          const sqlDateStr = new Date().toISOString().slice(0, 10);
-
           // 1. Create/Ensure Header in tblSalesInvoiceHeader via sp_creditSalesinvoiceHeader
           const creditHdrReq = new sql.Request(transaction);
           creditHdrReq.input('InvoiceNo', sql.Char(20), officialInvoiceNo.slice(0, 20));
-          creditHdrReq.input('sDate', sql.DateTime, new Date());
+          creditHdrReq.input('sDate', sql.DateTime, checkoutTime);
           creditHdrReq.input('CustomerCode', sql.Char(20), targetCustCode.slice(0, 20));
           creditHdrReq.input('CustomerName', sql.Char(50), custName.slice(0, 50));
           creditHdrReq.input('TenderAmount', sql.Decimal(18, 3), creditAmount);
@@ -1750,24 +1907,8 @@ router.post('/checkout', async (req, res) => {
           await creditHdrReq.execute('sp_creditSalesinvoiceHeader');
 
           // 2. Insert line items into tblSalesInvoiceDetail via sp_creditSalesinvoicedetail
-          const seenInvCodes = new Set();
-          let canRunPostInvoiceSp = true;
-          for (const it of items) {
-            const invCode = String(it.code || '').trim();
-            const upperCode = invCode.toUpperCase();
-            const qtyNum = Number(it.qty) || 1;
-            if (seenInvCodes.has(upperCode) || qtyNum === 0) {
-              canRunPostInvoiceSp = false;
-            }
-            seenInvCodes.add(upperCode);
-
-            const priceNum = Number(it.price) || 0;
-            const totalVal = parseFloat((qtyNum * priceNum).toFixed(2));
-            const discNum = Number(it.disc) || 0;
-            const netAmount = qtyNum < 0 ? parseFloat((totalVal - discNum).toFixed(2)) : Math.max(0, parseFloat((totalVal - discNum).toFixed(2)));
-            const gstPrec = Number(it.gstPrec) || 0;
-            const gstVal = gstPrec > 0 ? parseFloat(((netAmount * gstPrec) / (100 + gstPrec)).toFixed(2)) : 0;
-            const actualSalesVal = parseFloat((netAmount - gstVal).toFixed(2));
+          for (const { it, attr, invCode, qtyNum, priceNum, totalVal, discNum, gstPrec,
+            netDiscount, netAmount, gst, actualSales } of invoiceLines) {
 
             const crDtlReq = new sql.Request(transaction);
             crDtlReq.input('InvoiceNo', sql.Char(20), officialInvoiceNo.slice(0, 20));
@@ -1777,28 +1918,22 @@ router.post('/checkout', async (req, res) => {
             crDtlReq.input('Price', sql.Decimal(18, 4), priceNum);
             crDtlReq.input('TotalValue', sql.Decimal(18, 4), totalVal);
             crDtlReq.input('Discount', sql.Decimal(18, 4), discNum);
-            crDtlReq.input('NetDiscount', sql.Decimal(18, 4), discNum);
+            crDtlReq.input('NetDiscount', sql.Decimal(18, 4), netDiscount);
             crDtlReq.input('NetAmount', sql.Decimal(18, 4), netAmount);
-            crDtlReq.input('ActualSales', sql.Decimal(18, 4), actualSalesVal);
-            crDtlReq.input('Gst', sql.Decimal(18, 4), gstVal);
+            crDtlReq.input('ActualSales', sql.Decimal(18, 4), actualSales);
+            crDtlReq.input('Gst', sql.Decimal(18, 4), gst);
             crDtlReq.input('TaxPerc', sql.Decimal(18, 4), gstPrec);
-            crDtlReq.input('DeptCode', sql.Char(10), 'GENERAL');
+            crDtlReq.input('DeptCode', sql.Char(10), String(attr.DepartmentCode || 'GENERAL').trim().slice(0, 10));
             crDtlReq.input('UserID', sql.Char(10), activeCashierId.slice(0, 10));
             crDtlReq.input('PosRemarks', sql.NVarChar(20), '');
             await crDtlReq.execute('sp_creditSalesinvoicedetail');
           }
 
           // 3. Post Sales Invoice via sp_PostSalesInvoice (fncAccountsPosting parity: sets isPosted=1, logs SI-OUT & packages)
-          if (canRunPostInvoiceSp) {
-            const postInvReq = new sql.Request(transaction);
-            postInvReq.input('SalesInvoiceNo', sql.VarChar(20), officialInvoiceNo.slice(0, 20));
-            postInvReq.input('createuser', sql.VarChar(20), activeCashierId.slice(0, 20));
-            await postInvReq.execute('sp_PostSalesInvoice');
-          }
-          const markPostedReq = new sql.Request(transaction);
-          markPostedReq.input('invNo', sql.VarChar(20), officialInvoiceNo);
-          markPostedReq.input('uId', sql.VarChar(20), activeCashierId.slice(0, 20));
-          await markPostedReq.query('UPDATE tblSalesInvoiceHeader SET isPosted = 1, PostedBy = ISNULL(PostedBy, @uId), PostedDate = ISNULL(PostedDate, GETDATE()) WHERE RTRIM(LTRIM(SalesInvoiceNo)) = RTRIM(LTRIM(@invNo)) AND ISNULL(isPosted, 0) <> 1');
+          const postInvReq = new sql.Request(transaction);
+          postInvReq.input('SalesInvoiceNo', sql.VarChar(20), officialInvoiceNo.slice(0, 20));
+          postInvReq.input('createuser', sql.VarChar(20), activeCashierId.slice(0, 20));
+          await postInvReq.execute('sp_PostSalesInvoice');
 
           // 4. Insert into tblAccountsReceivable via sp_insert_AccountsReceivable (fncAccountsReceivable parity)
           const arInsertReq = new sql.Request(transaction);
@@ -1807,23 +1942,16 @@ router.post('/checkout', async (req, res) => {
           await arInsertReq.execute('sp_insert_AccountsReceivable');
 
           // 5. If split payment includes non-CREDIT paymode(s), record Customer Receipt header/detail (frmPos1.vb:2552-2607)
-          const nonCreditLines = payList.filter(
-            (p) => String(p.payMode || '').trim().toUpperCase() !== 'CREDIT' && (Number(p.amount) || 0) > 0
+          // Keep A/R receipt amounts aligned with the saved net invoice tenders, including advances.
+          const nonCreditLines = [...invoicePaymentsByMode.entries()].filter(
+            ([mode, payment]) => mode !== 'CREDIT' && payment.amount > 0
           );
           if (nonCreditLines.length > 0) {
             let runningPaid = 0;
-            let splitChangeLeft = Math.max(0, Number(finalBalance) || 0);
             let receiptHeaderCreated = false;
 
-            for (const ncLine of nonCreditLines) {
-              const ncMode = String(ncLine.payMode || 'CASH').trim().toUpperCase();
-              let ncAmt = Number(ncLine.amount) || 0;
-              if (ncMode === 'CASH' && splitChangeLeft > 0) {
-                const deduct = Math.min(ncAmt, splitChangeLeft);
-                ncAmt = parseFloat((ncAmt - deduct).toFixed(2));
-                splitChangeLeft = parseFloat((splitChangeLeft - deduct).toFixed(2));
-              }
-              if (ncAmt <= 0) continue;
+            for (const [ncMode, ncLine] of nonCreditLines) {
+              const ncAmt = ncLine.amount;
 
               runningPaid = parseFloat((runningPaid + ncAmt).toFixed(2));
               const runningBal = Math.max(0, parseFloat((finalNetTotal - runningPaid).toFixed(2)));
@@ -1831,14 +1959,14 @@ router.post('/checkout', async (req, res) => {
               if (!receiptHeaderCreated) {
                 const rcptHdrReq = new sql.Request(transaction);
                 rcptHdrReq.input('receiptNo', sql.VarChar(20), officialInvoiceNo.slice(0, 20));
-                rcptHdrReq.input('receiptDate', sql.VarChar(20), sqlDateStr);
+                rcptHdrReq.input('receiptDate', sql.VarChar(20), businessDate);
                 rcptHdrReq.input('voucherRef', sql.VarChar(20), officialInvoiceNo.slice(0, 20));
                 rcptHdrReq.input('customerCode', sql.VarChar(20), targetCustCode.slice(0, 20));
                 rcptHdrReq.input('customerName', sql.VarChar(50), custName.slice(0, 50));
                 rcptHdrReq.input('receiptType', sql.VarChar(20), ncMode.slice(0, 20));
                 rcptHdrReq.input('chequeNo', sql.VarChar(20), String(ncLine.slipNo || ncMode).trim().slice(0, 20));
-                rcptHdrReq.input('chequeDate', sql.VarChar(20), sqlDateStr);
-                rcptHdrReq.input('chequeAmt', sql.Decimal(18, 4), finalNetTotal);
+                rcptHdrReq.input('chequeDate', sql.VarChar(20), businessDate);
+                rcptHdrReq.input('chequeAmt', sql.Decimal(18, 4), finalNetTotal - creditAmount);
                 rcptHdrReq.input('bankCode', sql.VarChar(20), 'BANK');
                 rcptHdrReq.input('bankName', sql.VarChar(50), 'BANK');
                 rcptHdrReq.input('chequeStatus', sql.VarChar(20), 'CLEARED');
@@ -1851,7 +1979,7 @@ router.post('/checkout', async (req, res) => {
               const rcptDtlReq = new sql.Request(transaction);
               rcptDtlReq.input('receiptNo', sql.VarChar(20), officialInvoiceNo.slice(0, 20));
               rcptDtlReq.input('tranNo', sql.VarChar(20), officialInvoiceNo.slice(0, 20));
-              rcptDtlReq.input('tranDate', sql.VarChar(20), sqlDateStr);
+              rcptDtlReq.input('tranDate', sql.VarChar(20), businessDate);
               rcptDtlReq.input('trantype', sql.VarChar(20), 'ARIN');
               rcptDtlReq.input('referenceNo', sql.VarChar(20), '');
               rcptDtlReq.input('payMode', sql.VarChar(1), ncMode.slice(0, 1));
@@ -1882,13 +2010,6 @@ router.post('/checkout', async (req, res) => {
       // added 4b Voucher Discount (Sp_VoucherDiscountDetailSave -> tblVoucherDiscountDetailCur) and
       // Member Point Voucher Redemption (Sp_VoucherDetailSave -> tblVoucherDetailCur & Sp_VoucherPayment -> tblMemberRewardPointUsage)
       // per frmPos1.vb L2657-2706 before Sp_MemberRedemptionPoint executes.
-      const activeVoucherDiscounts = Array.isArray(voucherDiscounts)
-        ? voucherDiscounts.filter((v) => Number(v?.denomination ?? v?.qty ?? 0) > 0 && String(v?.voucherCode || '').trim())
-        : [];
-      const activeMemberVouchers = Array.isArray(memberVouchers)
-        ? memberVouchers.filter((v) => Number(v?.denomination ?? v?.qty ?? 0) > 0 && String(v?.voucherCode || '').trim())
-        : [];
-
       let resolvedMemberPointsBefore = Number(memberPoints) || 0;
       if (activeMemberVouchers.length > 0) {
         if (!cleanMemberCode) {
@@ -1905,7 +2026,7 @@ router.post('/checkout', async (req, res) => {
         memPtsReq.input('mCode', sql.VarChar(20), cleanMemberCode.slice(0, 20));
         const memPtsRes = await memPtsReq.query(`
           SELECT TOP 1 (ISNULL(TotalRewardPoint, 0) - ISNULL(TotalUsagePoint, 0)) AS AvailablePoints
-          FROM tblMember
+          FROM tblMember WITH (UPDLOCK, HOLDLOCK)
           WHERE RTRIM(LTRIM(MemberCode)) = @mCode
         `);
         if (!memPtsRes.recordset || memPtsRes.recordset.length === 0) {
@@ -1933,7 +2054,7 @@ router.post('/checkout', async (req, res) => {
         const vTotal = Number(v.voucherTotal ?? (vAmt * vDenom)) || 0;
         const vdReq = new sql.Request(transaction);
         vdReq.input('InvoiceNo', sql.Char(20), officialInvoiceNo.slice(0, 20));
-        vdReq.input('InvoiceDate', sql.DateTime, new Date());
+        vdReq.input('InvoiceDate', sql.DateTime, checkoutTime);
         vdReq.input('VoucherCode', sql.VarChar(20), vCode);
         vdReq.input('VoucherValue', sql.Decimal(18, 2), vAmt);
         vdReq.input('Denomination', sql.Decimal(18, 2), vDenom);
@@ -1952,7 +2073,7 @@ router.post('/checkout', async (req, res) => {
 
         const mvdReq = new sql.Request(transaction);
         mvdReq.input('InvoiceNo', sql.Char(20), officialInvoiceNo.slice(0, 20));
-        mvdReq.input('InvoiceDate', sql.DateTime, new Date());
+        mvdReq.input('InvoiceDate', sql.DateTime, checkoutTime);
         mvdReq.input('VoucherCode', sql.VarChar(20), mvCode);
         mvdReq.input('VoucherValue', sql.Decimal(18, 2), mvAmt);
         mvdReq.input('Denomination', sql.Decimal(18, 2), mvDenom);
@@ -1966,7 +2087,7 @@ router.post('/checkout', async (req, res) => {
           vpReq.input('LocationCode', sql.Char(10), resolvedLocationCode.slice(0, 10));
           vpReq.input('MemberCode', sql.Char(20), cleanMemberCode.slice(0, 20));
           vpReq.input('InvoiceNo', sql.Char(20), officialInvoiceNo.slice(0, 20));
-          vpReq.input('InvoiceDate', sql.DateTime, new Date());
+          vpReq.input('InvoiceDate', sql.DateTime, checkoutTime);
           vpReq.input('VoucherAmount', sql.Money, mvAmt);
           vpReq.input('VoucherNo', sql.Char(10), mvCode.slice(0, 10));
           vpReq.input('UsagePoint', sql.Decimal(18, 2), mvPts);
@@ -1990,7 +2111,7 @@ router.post('/checkout', async (req, res) => {
           if (allowMemberPrice && (finalNetTotal + finalBillDiscount) >= minBillValue) {
             const msReq = new sql.Request(transaction);
             msReq.input('InvoiceNo', sql.VarChar(20), officialInvoiceNo.slice(0, 20));
-            msReq.input('InvoiceDate', sql.DateTime, new Date());
+            msReq.input('InvoiceDate', sql.DateTime, checkoutTime);
             msReq.input('InvoiceAmount', sql.Decimal(18, 2), finalNetTotal);
             msReq.input('MemberCode', sql.VarChar(20), cleanMemberCode.slice(0, 20));
             msReq.input('MemberSavings', sql.Decimal(18, 2), totalMemberDiscount);
@@ -2015,7 +2136,7 @@ router.post('/checkout', async (req, res) => {
               const mrReq = new sql.Request(transaction);
               mrReq.input('MemberCode', sql.Char(20), cleanMemberCode.slice(0, 20));
               mrReq.input('InvoiceNo', sql.Char(20), officialInvoiceNo.slice(0, 20));
-              mrReq.input('InvoiceDate', sql.DateTime, new Date());
+              mrReq.input('InvoiceDate', sql.DateTime, checkoutTime);
               mrReq.input('PointBefore', sql.Decimal(18, 2), resolvedMemberPointsBefore);
               mrReq.input('VoucherAmount', sql.Money, 0);
               mrReq.input('UserID', sql.Char(10), activeCashierId.slice(0, 10));
@@ -2048,6 +2169,11 @@ router.post('/checkout', async (req, res) => {
         success: true,
         invoiceNo: officialInvoiceNo,
         netTotal: finalNetTotal,
+        // JAVITH 19-12-2026,SuMu: Keep receipt printing after commit and return the GST values that were saved.
+        gstType: effectiveGstType,
+        taxPerc: billingConfig.taxPerc,
+        tax: finalGst,
+        roundOff: finalRoundOff,
         tenderAmount: finalTender,
         balance: finalBalance,
         message: 'Checkout completed successfully',
@@ -2140,6 +2266,11 @@ router.get('/deposits/:depositNo', async (req, res) => {
       SELECT TOP 1
         RTRIM(LTRIM(DepositNo)) AS DepositNo,
         DepositDate,
+        CashierID,
+        TerminalCode,
+        LocationCode,
+        GstType,
+        Balance,
         RTRIM(LTRIM(ISNULL(CustomerCode, 'CASH'))) AS CustomerCode,
         RTRIM(LTRIM(ISNULL(CustomerName, 'CASH'))) AS CustomerName,
         ISNULL(TotalValue, 0) AS TotalValue,
@@ -2200,6 +2331,46 @@ router.get('/deposits/:depositNo', async (req, res) => {
   }
 });
 
+// JAVITH 19-12-2026,SuMu: Keep the existing deposit cancellation procedure and serialize cancellation with conversion at the signed shop.
+router.post('/deposits/:depositNo/cancel', async (req, res) => {
+  const cashier = getCashierSession(req);
+  const depositNo = String(req.params.depositNo || '').trim();
+  if (!cashier || !cashier.locationCode) return res.status(401).json({ success: false, message: 'Sign in again to cancel a deposit.' });
+  if (!depositNo || depositNo.length > 15) return res.status(400).json({ success: false, message: 'Invalid deposit number.' });
+  try {
+    const pool = await getPool();
+    if (!pool) return res.status(503).json({ success: false, message: 'DB unreachable' });
+    if (!await canCashierRefund(pool, cashier)) return res.status(403).json({ success: false, message: 'This cashier cannot cancel a deposit.' });
+    const transaction = new sql.Transaction(pool);
+    await transaction.begin();
+    try {
+      const check = new sql.Request(transaction);
+      check.input('DepositNo', sql.Char(15), depositNo);
+      check.input('Location', sql.Char(10), cashier.locationCode.trim());
+      const open = await check.query(`
+        SELECT DepositNo FROM tblDepositHeaderCur WITH (UPDLOCK, HOLDLOCK)
+        WHERE DepositNo = @DepositNo AND LocationCode = @Location AND ISNULL(InvoiceCreated, 0) = 0
+          AND ISNULL(NULLIF(RTRIM(LTRIM(CancelFlag)), ''), 'N') = 'N';
+      `);
+      if (!open.recordset?.[0]) {
+        await transaction.rollback();
+        return res.status(409).json({ success: false, message: 'This deposit is no longer open at this shop.' });
+      }
+      check.input('TerminalCode', sql.Char(20), cashier.terminalCode.trim());
+      check.input('UserID', sql.Char(10), cashier.userCode.trim());
+      await check.execute('sp_SalesDepositBillCancel');
+      await transaction.commit();
+      return res.json({ success: true, depositNo });
+    } catch (error) {
+      await transaction.rollback();
+      throw error;
+    }
+  } catch (error) {
+    console.error('[DEPOSIT CANCEL ERROR]', error.message);
+    return res.status(500).json({ success: false, message: 'Failed to cancel the deposit.' });
+  }
+});
+
 router.post('/deposit', async (req, res) => {
   try {
     const pool = await getPool();
@@ -2213,19 +2384,14 @@ router.post('/deposit', async (req, res) => {
       payMode = 'CASH',
       payments = [],
       tenderAmount = 0,
-      totalValue = 0,
-      netTotal = 0,
-      detailDiscount = 0,
+      netTotal,
       billDiscount = 0,
       discountRemarks = '',
-      tax = 0,
-      roundOff = 0,
       balance = 0,
       customerCode = 'CASH',
       customerName = 'CASH',
       memberCode = '',
       memberDiscount = 0,
-      gstType = 'Z',
     } = req.body;
 
     const termCode = getCleanTerminalCode(terminalCode);
@@ -2233,8 +2399,14 @@ router.post('/deposit', async (req, res) => {
     const activeCashierId = String(cashierId || '').trim();
     if (!activeCashierId) return res.status(400).json({ success: false, code: 'CASHIER_REQUIRED', message: 'cashierId is required' });
     if (!items || items.length === 0) return res.status(400).json({ success: false, message: 'No items in cart for deposit' });
+    let attempt;
+    try {
+      attempt = checkoutAttempt(req.body);
+    } catch (error) {
+      return res.status(400).json({ success: false, message: error.message });
+    }
 
-    const resolvedLocationCode = await resolveCheckoutLocationCode(pool, locationCode, termCode);
+    const resolvedLocationCode = await getDbLocationCode(pool, termCode, locationCode, { preferTerminal: true });
     if (!resolvedLocationCode) {
       return res.status(400).json({
         success: false,
@@ -2244,46 +2416,84 @@ router.post('/deposit', async (req, res) => {
     }
 
     const billingConfig = await loadCompanyBillingConfig(pool);
-    const effectiveGstType = (gstType && ['I', 'E', 'Z'].includes(String(gstType).trim().toUpperCase()))
-      ? String(gstType).trim().toUpperCase()
-      : billingConfig.gstType;
-
-    const computedSummary = computePosSummary(items, billDiscount || 0, {
-      ...billingConfig,
-      gstType: effectiveGstType,
-    });
-    const finalTotalValue = totalValue !== undefined && totalValue !== null ? Number(totalValue) : computedSummary.totalValue;
-    const finalDetailDiscount = detailDiscount !== undefined && detailDiscount !== null ? Number(detailDiscount) : computedSummary.detailDiscount;
-    const finalBillDiscount = Number(billDiscount) || 0;
-    const finalGst = tax !== undefined && tax !== null ? Number(tax) : computedSummary.tax;
-    const finalRoundOff = roundOff !== undefined && roundOff !== null ? Number(roundOff) : computedSummary.roundOff;
-    const finalNetTotal = netTotal !== undefined && netTotal !== null ? Number(netTotal) : computedSummary.netTotal;
-
-    const payList = (Array.isArray(payments) && payments.length > 0)
-      ? payments.filter(p => Number(p.amount) > 0)
-      : [{ payMode: payMode || 'CASH', amount: Number(tenderAmount) || finalNetTotal, slipNo: '' }];
-    const totalDepositTender = parseFloat(payList.reduce((s, p) => s + (Number(p.amount) || 0), 0).toFixed(2));
-    if (totalDepositTender <= 0) {
-      return res.status(400).json({ success: false, message: 'Deposit payment amount must be greater than 0.' });
-    }
-    const finalTender = Number(tenderAmount) > 0 ? Number(tenderAmount) : totalDepositTender;
-    const finalBalance = balance !== undefined && balance !== null
-      ? Math.max(0, Number(balance))
-      : Math.max(0, parseFloat((finalTender - finalNetTotal).toFixed(2)));
-
-    const cleanCustomerCode = String(customerCode || 'CASH').trim() || 'CASH';
-    const cleanCustomerName = String(customerName || cleanCustomerCode).trim() || 'CASH';
-    const cleanMemberCode = memberCode && String(memberCode).trim().toUpperCase() !== 'CASH'
-      ? String(memberCode).trim()
-      : '';
-    const totalMemberDiscount = Number(memberDiscount) || items.reduce(
-      (acc, it) => acc + (Number(it.memberDiscount) || Number(it.memDisc) || 0),
-      0
-    );
+    // JAVITH 19-12-2026,SuMu: Keep the existing save procedures and use the same company GST mode as the cart.
+    const effectiveGstType = billingConfig.gstType;
 
     const transaction = new sql.Transaction(pool);
     await transaction.begin();
     try {
+      // JAVITH 19-12-2026,SuMu: Keep existing deposit numbering and recover an already committed advance after a retry.
+      if (attempt) {
+        const saved = await recoverCheckout(sql, transaction, attempt, {
+          terminal: termCode, cashier: activeCashierId, location: resolvedLocationCode,
+        }, { deposit: true });
+        if (saved) {
+          await transaction.commit();
+          const savedNo = String(saved.InvoiceNo).trim();
+          if (!String(saved.Remarks).startsWith(attempt.marker)) {
+            return res.status(409).json({ success: false, code: 'DEPOSIT_CHANGED', depositNo: savedNo });
+          }
+          return res.json({ success: true, replayed: true, depositNo: savedNo, netTotal: Number(saved.NetTotal),
+            depositPaidAmount: Number(saved.TenderAmount) - Number(saved.Balance) });
+        }
+      }
+      const preparedLines = await prepareSaleLines(() => new sql.Request(transaction), items, billingConfig);
+      const computedSummary = computeSaleSummary(preparedLines, billDiscount, billingConfig);
+      const finalTotalValue = computedSummary.totalValue;
+      const finalDetailDiscount = computedSummary.detailDiscount;
+      const finalBillDiscount = Number(billDiscount) || 0;
+      const finalGst = computedSummary.tax;
+      const finalRoundOff = computedSummary.roundOff;
+      const finalNetTotal = computedSummary.netTotal;
+      if (netTotal != null && Math.round(Number(netTotal) * 100) !== Math.round(finalNetTotal * 100)) {
+        const totalError = new Error('The bill total changed under the current company GST setup. Refresh the cart and confirm the total.');
+        totalError.statusCode = 400;
+        totalError.code = 'CHECKOUT_TOTAL_CHANGED';
+        throw totalError;
+      }
+      const payList = (Array.isArray(payments) && payments.length > 0)
+        ? payments.filter(p => Number(p.amount) > 0)
+        : [{ payMode: payMode || 'CASH', amount: Number(tenderAmount) || finalNetTotal, slipNo: '' }];
+      const totalDepositTender = parseFloat(payList.reduce((s, p) => s + (Number(p.amount) || 0), 0).toFixed(2));
+      if (totalDepositTender <= 0) {
+        await transaction.rollback();
+        return res.status(400).json({ success: false, message: 'Deposit payment amount must be greater than 0.' });
+      }
+      // Keep partial deposits and validate their terminal references before allocating a deposit number.
+      try {
+        verifyExternalPaymentReferences(payList);
+        const modeFlags = await pool.request().query('SELECT PayMode, isVoucher, isMember FROM tblInvPaymode WHERE Active = 1');
+        validateVoucherSettlement([], [], payList, modeFlags.recordset || [], 0, 0);
+      } catch (err) {
+        await transaction.rollback();
+        return res.status(400).json({ success: false, message: err.message });
+      }
+      const finalTender = Number(tenderAmount) > 0 ? Number(tenderAmount) : totalDepositTender;
+      const finalBalance = balance !== undefined && balance !== null
+        ? Math.max(0, Number(balance))
+        : Math.max(0, parseFloat((finalTender - finalNetTotal).toFixed(2)));
+      // Keep partial advances valid while reconciling their tender and cash-only change.
+      const nonCashDeposit = payList.filter((p) => String(p.payMode).trim().toUpperCase() !== 'CASH');
+      if (nonCashDeposit.some((p) => String(p.payMode).trim().toUpperCase() === 'CREDIT') ||
+          nonCashDeposit.reduce((sum, p) => sum + Number(p.amount), 0) > finalNetTotal + 0.001 ||
+          Math.round(finalTender * 100) !== Math.round(totalDepositTender * 100) ||
+          Math.round(finalBalance * 100) !== Math.max(0, Math.round(totalDepositTender * 100) - Math.round(finalNetTotal * 100))) {
+        await transaction.rollback();
+        return res.status(400).json({ success: false, message: 'Deposit tender and cash change do not match the bill.' });
+      }
+
+      const cleanCustomerCode = String(customerCode || 'CASH').trim() || 'CASH';
+      const cleanCustomerName = String(customerName || cleanCustomerCode).trim() || 'CASH';
+      const cleanMemberCode = memberCode && String(memberCode).trim().toUpperCase() !== 'CASH'
+        ? String(memberCode).trim()
+        : '';
+      const totalMemberDiscount = Number(memberDiscount) || items.reduce(
+        (acc, it) => acc + (Number(it.memberDiscount) || Number(it.memDisc) || 0),
+        0
+      );
+
+      await validateBillDiscount(pool, req, termCode, computedSummary.subTotal + finalBillDiscount, finalBillDiscount);
+
       // 1. Generate DepositNo via Sp_GetUpdateDepositNo
       const nextDepRes = await new sql.Request(transaction).execute('Sp_GetUpdateDepositNo');
       const officialDepositNo = String(nextDepRes.recordset?.[0]?.NextDepositNo || '').trim();
@@ -2327,28 +2537,17 @@ router.post('/deposit', async (req, res) => {
       depHdrReq.input('DiscountRemarks', sql.NVarChar(200), String(discountRemarks || '').slice(0, 200));
       depHdrReq.input('UserID', sql.Char(10), activeCashierId.slice(0, 10));
       await depHdrReq.execute('sp_SalesDepositHeader');
+      if (attempt) {
+        const markerReq = new sql.Request(transaction);
+        markerReq.input('DepositNo', sql.Char(15), officialDepositNo);
+        markerReq.input('marker', sql.NVarChar(200), attempt.marker);
+        await markerReq.query('UPDATE tblDepositHeaderCur SET Remarks = @marker WHERE DepositNo = @DepositNo');
+      }
 
       // 3. Save Deposit Line Items via sp_SalesDepositDetail
-      for (const it of items) {
-        const invCode = String(it.code || '').trim();
-        const qtyNum = Number(it.qty) || 1;
-        const priceNum = Number(it.price) || 0;
-        const totalVal = parseFloat((qtyNum * priceNum).toFixed(2));
-        const discNum = Number(it.disc) || 0;
-        const memberDiscNum = Number(it.memberDiscount) || Number(it.memDisc) || 0;
-        const netAmount = qtyNum < 0
-          ? parseFloat((totalVal - discNum).toFixed(2))
-          : Math.max(0, parseFloat((totalVal - discNum).toFixed(2)));
-
-        const itemReq = new sql.Request(transaction);
-        itemReq.input('code', sql.VarChar(50), invCode);
-        const itemRes = await itemReq.query('SELECT DepartmentCode, CategoryCode, BrandCode, OutputTax, ISNULL(NonTaxItem, 0) AS NonTaxItem FROM tblInventory WHERE UPPER(RTRIM(LTRIM(InventoryCode))) = UPPER(@code)');
-        const attr = itemRes.recordset?.[0] || {};
-        const nonTaxItem = Boolean(it.nonTaxItem ?? attr.NonTaxItem);
-        const gstPrec = resolveItemGstPrec({ NonTaxItem: nonTaxItem, OutputTax: attr.OutputTax || it.gstPrec }, billingConfig);
-        const gst = parseFloat(
-          calculateLineGst({ netAmount, gstPrec, gstType: effectiveGstType, nonTaxItem }).toFixed(4)
-        );
+      for (const { it, attr, invCode, qtyNum, priceNum, totalVal, discNum, memberDiscNum,
+        subTotal: netAmount, gstPrec, nonTaxItem } of preparedLines) {
+        const gst = calculateLineGst({ netAmount, gstPrec, gstType: effectiveGstType, nonTaxItem });
         const actualSales = effectiveGstType === 'I' ? parseFloat((netAmount - gst).toFixed(2)) : netAmount;
         const prmFlag = (it.promoCode || it.discountPriceCode || it.promoDisc > 0 || it.pairDisc > 0) ? 'Y' : 'N';
         const salesmanCode = String(it.salesman || '').trim().slice(0, 10);
@@ -2429,6 +2628,9 @@ router.post('/deposit', async (req, res) => {
       });
     } catch (txErr) {
       await transaction.rollback();
+      if (txErr.statusCode === 400) {
+        return res.status(400).json({ success: false, code: txErr.code || 'VALIDATION_ERROR', message: txErr.message });
+      }
       throw txErr;
     }
   } catch (err) {

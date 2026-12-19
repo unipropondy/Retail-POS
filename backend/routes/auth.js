@@ -114,6 +114,7 @@ module.exports = function (jwtSecret) {
           MAX(RTRIM(LTRIM(ValidateDate))) AS ValidateDate,
           MAX(RTRIM(LTRIM(CompanyName))) AS CompanyName
         FROM dbo.tblMaCompany
+        WHERE CompanyCode = '1'
       `);
 
       const total =
@@ -133,10 +134,13 @@ module.exports = function (jwtSecret) {
       }
 
       const rawValidateDate = result.recordset[0].ValidateDate || "";
+      // JAVITH 19-12-2026,SuMu: Keep license handling and return the company name from the NEW sign-on row (frmSignOn.vb).
+      const companyName = result.recordset[0].CompanyName || "";
       if (!rawValidateDate.trim()) {
         // No expiration date set = active license
         return {
           authorized: true,
+          companyName,
           licenseExpired: false,
           daysRemaining: null,
           rawDate: "",
@@ -148,6 +152,7 @@ module.exports = function (jwtSecret) {
       if (!expiryDate) {
         return {
           authorized: true,
+          companyName,
           licenseExpired: false,
           daysRemaining: null,
           rawDate: rawValidateDate,
@@ -178,6 +183,7 @@ module.exports = function (jwtSecret) {
 
       return {
         authorized: true,
+        companyName,
         licenseExpired: false,
         daysRemaining,
         rawDate: rawValidateDate,
@@ -274,20 +280,11 @@ module.exports = function (jwtSecret) {
         });
       }
 
-      // JAVITH 08-12-2026,SuMu: Fetch company display name from dbo.tblCompany.Name.
-      let companyName = "";
-      try {
-        const compNameRes = await pool.request().query("SELECT TOP 1 RTRIM(LTRIM(Name)) AS Name FROM dbo.tblCompany");
-        companyName = compNameRes.recordset[0]?.Name || "";
-      } catch (_) {
-        // ignore if tblCompany is unavailable
-      }
-
       return res.status(200).json({
         success: true,
         configured: true,
         computerName,
-        companyName,
+        companyName: license.companyName,
         terminal: {
           terminalCode: terminal.TerminalCode,
           terminalName: terminal.TerminalName,

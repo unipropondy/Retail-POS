@@ -10,6 +10,8 @@
 //              - Zero crash guarantee: Safe COM port discovery and error catching
 // ==============================================================================
 
+const configService = require('../config/configService');
+
 let SerialPortClass = null;
 try {
   SerialPortClass = require('serialport').SerialPort;
@@ -42,6 +44,18 @@ class ScaleService {
       console.warn('⚠️ [SCALE SERVICE] Failed to list COM ports:', err.message);
       return [];
     }
+  }
+
+  // JAVITH 19-12-2026,SuMu: Keep the scale endpoint's port overrides and defaults for checkout reads too.
+  readConfiguredWeight({ port, baud } = {}) {
+    const portSetting = String(configService.get('COMPort') ?? '').trim();
+    const legacySetting = String(configService.get('WeighingScale') ?? '').trim();
+    const legacyPort = /^(?:COM\d+|[2-9]|[1-9]\d+)$/i.test(legacySetting) ? legacySetting : '';
+    const configuredPort = portSetting || legacyPort;
+    const comPort = configuredPort && (configuredPort.toUpperCase().startsWith('COM')
+      ? configuredPort.toUpperCase() : `COM${configuredPort}`);
+    const baudRate = parseInt(baud || configService.get('ScaleBaudRate') || '9600', 10);
+    return this.readLiveWeight(String(port || comPort || 'COM8').trim(), baudRate);
   }
 
   // Poll live weight from configured COM port

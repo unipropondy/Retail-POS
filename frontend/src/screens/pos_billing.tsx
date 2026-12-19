@@ -62,6 +62,7 @@ import { DiscountModal } from "../components/DiscountModal";
 import DenominationModal from "../components/DenominationModal";
 import {
   PosPaymentModal,
+  requiresExternalPaymentReference,
   SplitPaymentLine,
   VoucherRedemptionPayload,
 } from "../components/PosPaymentModal";
@@ -121,6 +122,8 @@ export interface TouchItem {
   UOM: string;
   Stock?: number;
   AllowZeroPrice?: boolean | number;
+  OpenItem?: boolean | number;
+  CartonBarcode?: string;
   IsFixedPrice?: boolean | number;
   hasImage?: number; // 1 = BLOB image exists in DB, 0 = no image (show icon)
 }
@@ -168,6 +171,9 @@ interface CartItem {
 interface PosBillingProps {
   onLogout?: (notice?: { message: string; type?: "success" | "info" }) => void;
   cashierName?: string;
+  // JAVITH 19-12-2026,SuMu: Keep cashierName for display and use the sign-on UserCode for checkout.
+  cashierId: string;
+  cashierSessionToken?: string;
   terminalCode?: string;
   locationCode?: string;
   isSalesMan?: boolean;
@@ -221,6 +227,8 @@ function getCategoryIcon(
 export default function PosBillingScreen({
   onLogout,
   cashierName,
+  cashierId,
+  cashierSessionToken,
   terminalCode,
   locationCode,
   isSalesMan,
@@ -367,6 +375,9 @@ export default function PosBillingScreen({
   const prevCartLengthRef = useRef<number>(0);
   // Sequence counter to track latest mutation request
   const cartMutationSeqRef = useRef<number>(0);
+  // JAVITH 19-12-2026,SuMu: Keep rapid taps responsive while committing touch items in order against the same till's stock.
+  const stockMutationQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const pendingStockMutationsRef = useRef(0);
 
   /**
    * Safe Cart Reconciler:
@@ -374,7 +385,7 @@ export default function PosBillingScreen({
    * even when rapid mutations have occurred, while preserving optimistic quantities and pending adds.
    */
   const reconcileCartWithServer = React.useCallback(
-    (serverItems: CartItem[], requestSeq: number, targetItemCode?: string) => {
+    (serverItems: CartItem[], requestSeq: number, targetItemCode?: string, stockMutation?: "add" | "qty") => {
       if (!Array.isArray(serverItems)) return;
       const isLatest = requestSeq === cartMutationSeqRef.current;
 
@@ -382,7 +393,7 @@ export default function PosBillingScreen({
         if (isLatest) {
           // Exact match with latest mutation: server is source of truth
           const serverCodes = new Set(serverItems.map((c: CartItem) => c.code));
-          const missingOptimistic = prev.filter(
+          const missingOptimistic = stockMutation ? [] : prev.filter(
             (p) => !serverCodes.has(p.code),
           );
           const merged = serverItems.map((c: CartItem, idx: number) => {
@@ -396,6 +407,7 @@ export default function PosBillingScreen({
               parseFloat(Number(c.qty).toFixed(2)) === Number(c.qty);
             const preserveLocalFractionalQty =
               existing &&
+              c.itemType !== "CARTON" &&
               serverRoundedToTwo &&
               !Number.isInteger(existing.qty) &&
               Math.abs(existing.qty - c.qty) < 0.01 &&
@@ -427,12 +439,13 @@ export default function PosBillingScreen({
         } else {
           // Newer mutation was initiated, but we MUST merge promotion discounts from this response
           // so multi-buy discounts (e.g. 5th Kingfisher) are NOT discarded!
-          return prev.map((localItem) => {
+          const adjusted = prev.map((localItem) => {
             const matchingServerItem = serverItems.find(
               (si) =>
                 (si.id && si.id === localItem.id) || si.code === localItem.code,
             );
             if (!matchingServerItem) return localItem;
+            if (localItem.itemType === "CARTON") return localItem;
 
             // Merge server-calculated promotion fields while keeping current local qty if local is newer
             const hasPromo = Boolean(
@@ -471,6 +484,9 @@ export default function PosBillingScreen({
               ),
             };
           });
+          if (stockMutation !== "add") return adjusted;
+          const ids = new Set(adjusted.map((item) => item.id));
+          return [...adjusted, ...serverItems.filter((item) => item.code === targetItemCode && !ids.has(item.id))];
         }
       });
 
@@ -494,6 +510,36 @@ export default function PosBillingScreen({
     },
     [],
   );
+
+  // JAVITH 19-12-2026,SuMu: Keep server promotion reconciliation and never display a rejected stock mutation as an accepted sale line.
+  const enqueueStockMutation = (path: string, payload: Record<string, unknown>, itemCode: string, isAdd = false) => {
+    pendingStockMutationsRef.current++;
+    const operation = stockMutationQueueRef.current.then(async () => {
+      const currentSeq = ++cartMutationSeqRef.current;
+      try {
+        const res = await fetch(`${API_URL}/api/cart/temp-sales/${path}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...payload, terminalCode: (terminalCode || "").trim(), locationCode: effectiveLocation }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success || !Array.isArray(data.cartItems)) {
+          throw new Error(data.message || "The cart could not be updated.");
+        }
+        if (data.billingConfig) setBillingConfig(data.billingConfig);
+        if (data.action === "deleted") {
+          setCart((items) => items.filter((row) => row.id !== String(data.deletedTempId)));
+        }
+        reconcileCartWithServer(data.cartItems, currentSeq, itemCode, isAdd ? "add" : "qty");
+      } catch (error) {
+        showAlert(isAdd ? "Item Not Added" : "Quantity Not Updated", error instanceof Error ? error.message : "The cart could not be updated.", "warning");
+      } finally {
+        pendingStockMutationsRef.current--;
+      }
+    });
+    stockMutationQueueRef.current = operation;
+    return operation;
+  };
 
   // Helper to scroll cart view to the bottom cleanly across native and web
   const scrollToCartBottom = (animated = true) => {
@@ -605,6 +651,8 @@ export default function PosBillingScreen({
   const [showPosPaymentModal, setShowPosPaymentModal] = useState(false);
   const showPosPaymentModalRef = useRef<boolean>(false);
   showPosPaymentModalRef.current = showPosPaymentModal;
+  // JAVITH 19-12-2026,SuMu: Keep the modal's own submit state and also guard one-touch checkout while a sale is saving.
+  const checkoutSubmittingRef = useRef(false);
   const [receiptSummary, setReceiptSummary] = useState<{
     total: number;
     tender: number;
@@ -613,6 +661,28 @@ export default function PosBillingScreen({
     items?: CartItem[];
   } | null>(null);
   const [lastFinishedInvoice, setLastFinishedInvoice] = useState<string>("");
+  const pendingCheckoutKey = `@pos_pending_checkout:${(locationCode || "").trim()}:${(terminalCode || "").trim()}:${cashierId.trim()}`;
+  // JAVITH 19-12-2026,SuMu: Recover a committed invoice after reload without touching an active cart or repeating payment.
+  useEffect(() => {
+    if (!cashierSessionToken) return;
+    let active = true;
+    void (async () => {
+      const pendingId = await AsyncStorage.getItem(pendingCheckoutKey);
+      if (!pendingId) return;
+      const res = await fetch(`${API_URL}/api/cart/checkout-attempt/${encodeURIComponent(pendingId)}`, {
+        headers: { Authorization: `Bearer ${cashierSessionToken}` },
+      });
+      if (!res.ok || !active) return;
+      const result = await res.json();
+      if (!result.invoiceNo || !active) return;
+      await AsyncStorage.removeItem(pendingCheckoutKey);
+      if (!active) return;
+      setLastFinishedInvoice(result.invoiceNo);
+      setCustomAlert({ visible: true, title: "Checkout Already Saved", type: "info", confirmText: "OK",
+        message: `Invoice ${result.invoiceNo} was recovered. Check the saved invoice before taking or paying any money again.` });
+    })().catch(() => { /* Keep the pending reference for the next retry. */ });
+    return () => { active = false; };
+  }, [cashierSessionToken, pendingCheckoutKey]);
 
   // Hold & Release Modal States (F6 Hold / F7 Release)
   const [showHoldListModal, setShowHoldListModal] = useState<boolean>(false);
@@ -623,8 +693,10 @@ export default function PosBillingScreen({
   const [suggestedHoldNo, setSuggestedHoldNo] = useState<number>(1);
   const [showAdminAuthModal, setShowAdminAuthModal] = useState<boolean>(false);
   const [adminAuthContext, setAdminAuthContext] = useState<
-    "HOLD" | "PRICE_CHANGE" | "AUTO_MODE" | "CASH_DRAWER" | "REFUND"
+    "HOLD" | "PRICE_CHANGE" | "AUTO_MODE" | "CASH_DRAWER" | "REFUND" | "REFUND_CHECKOUT"
   >("HOLD");
+  // JAVITH 19-12-2026,SuMu: Keep the manager approval for this return until the sale is cleared or saved.
+  const refundApprovalRef = useRef<string | undefined>(undefined);
   const [showClearAdminModal, setShowClearAdminModal] =
     useState<boolean>(false);
   const [pendingReleaseHoldNo, setPendingReleaseHoldNo] = useState<
@@ -855,6 +927,7 @@ export default function PosBillingScreen({
   const [activeDeposit, setActiveDeposit] = useState<{
     depositNo: string;
     depositPaidAmount: number;
+    payments: SplitPaymentLine[];
   } | null>(null);
 
   // Refs for auto-focusing inputs
@@ -911,8 +984,6 @@ export default function PosBillingScreen({
     setTimeout(tryFocus, 250);
   };
   // Debounce & accumulation refs for high-speed (+) and (-) clicks
-  const qtySyncDebounceTimerRef = useRef<any>(null);
-  const pendingQtyDeltaMapRef = useRef<{ [tempIdOrCode: string]: number }>({});
 
   // JAVITH 04-12-2026,SuMu: Customer Display & Dual Display state/refs (DisplayNew.vb & pole display parity)
   const [dualDisplayEnabled, setDualDisplayEnabled] = useState<boolean>(false);
@@ -1352,13 +1423,15 @@ export default function PosBillingScreen({
     }
   };
 
-  // Load Price Change limits from tblMaCompany
+  // JAVITH 19-12-2026,SuMu: Keep the price prompts and load limits for the signed cashier group.
   const fetchPriceChangeLimits = async () => {
     try {
-      const res = await fetch(`${API_URL}/api/price-change/limits`);
+      const res = await fetch(`${API_URL}/api/price-change/limits`, {
+        headers: { Authorization: `Bearer ${cashierSessionToken || ""}` },
+      });
       const data = await res.json();
       if (res.ok && data.success) {
-        setMaxPriceChangeAllowed(Number(data.maxPriceChangeAllowed) || 100);
+        setMaxPriceChangeAllowed(Number(data.maxPriceChangeAllowed));
       }
     } catch {}
   };
@@ -1600,6 +1673,47 @@ export default function PosBillingScreen({
   // ---------------------------------------------------------------------------
   // CART OPERATIONS
   // ---------------------------------------------------------------------------
+  // JAVITH 19-12-2026,SuMu: Keep the Qty confirmation flow and leave the weight empty until the cashier enters it.
+  const stageManualWeight = (
+    item: TouchItem,
+    price: number,
+    desc: string,
+    salesman: string,
+    reason?: string,
+  ) => {
+    const staged = { touchItem: item, price, desc, salesman, needsWeight: true };
+    pendingItemAddRef.current = staged;
+    setPendingItemAdd(staged);
+    setIsScaleLockedQty(false);
+    setSkuCode(item.InventoryCode);
+    setSkuDesc(desc);
+    setFastPrice(price.toFixed(2));
+    setFastQty("");
+    isManualFastQtyEnteredRef.current = false;
+    fastQtyDirtyRef.current = false;
+    suppressNextQtyBlurRef.current = false;
+    setActiveItem({ name: desc, qty: 0, price, stock: Number(item.Stock) || 0 });
+
+    const focusQty = () => setTimeout(() => fastQtyInputRef.current?.focus(), 60);
+    if (reason) {
+      showAlert("Scale Weight Unavailable", `${reason} Enter the weight in kilograms.`, "warning", focusQty);
+    } else {
+      focusQty();
+    }
+  };
+
+  const stageScannedWeight = (data: any, salesman: string) => {
+    const item = data.item;
+    const price = Number(item.Price) || 0;
+    stageManualWeight(
+      { ...item, GroupCode: item.GroupCode || "GENERAL", SortOrder: 0 },
+      price,
+      item.Description,
+      salesman,
+      data.message,
+    );
+  };
+
   const handleAddItem = async (
     item: TouchItem,
     explicitQty?: number,
@@ -1621,8 +1735,6 @@ export default function PosBillingScreen({
     if (skuMultMatch) {
       setSkuCode("");
     }
-    // JAVITH 08-12-2026,SuMu: Always return cursor focus to SKU Code input when adding an item.
-    setTimeout(() => skuInputRef.current?.focus(), 50);
     const rawQtyToAdd =
       explicitQty !== undefined
         ? explicitQty
@@ -1652,52 +1764,32 @@ export default function PosBillingScreen({
     // 2. If weight is placed (> 0 KG), automatically take the live scale weight.
     // 3. If scale is 0 or offline, stage item on top bar and focus Qty field.
     // -------------------------------------------------------------------------
-    if (isScaleItem && explicitQty === undefined && !wasManualFastQty) {
-      let scaleWeightOk = false;
+    // JAVITH 19-12-2026,SuMu: Keep explicit quantities and report why a touch item needs manual weight.
+    if (isScaleItem && explicitQty === undefined && !wasManualFastQty && !skuMultQty) {
+      let reason = "Could not reach the counter scale.";
       try {
         const scaleRes = await fetch(`${API_URL}/api/scale/read`);
         const scaleData = await scaleRes.json();
-        if (scaleRes.ok && scaleData.success && Number(scaleData.weight) > 0) {
-          const measuredWeight = Number(scaleData.weight);
+        const measuredWeight = Number(scaleData.weight);
+        if (scaleRes.ok && scaleData.success && Number.isFinite(measuredWeight) && measuredWeight > 0) {
           effectiveQtyToAdd = isNegativeMode
-            ? -Math.abs(measuredWeight)
+            ? -measuredWeight
             : measuredWeight;
           setIsScaleLockedQty(true);
-          scaleWeightOk = true;
+          reason = "";
+        } else {
+          reason = scaleData.success ? "Place the item on the scale for a positive reading." : (scaleData.message || reason);
         }
-      } catch {
-        scaleWeightOk = false;
-      }
+      } catch {}
 
-      if (!scaleWeightOk) {
-        // Scale returned 0.00, disconnected, or unreachable: prompt / focus Qty field for manual weight input
-        const staged = {
-          touchItem: item,
-          price: finalPrice,
-          desc: finalDesc,
-          salesman: finalSalesman,
-        };
-        setIsScaleLockedQty(false);
-        setSkuCode(item.InventoryCode);
-        setSkuDesc(finalDesc);
-        setFastPrice(Number(finalPrice).toFixed(2));
-        fastQtyDirtyRef.current = false;
-        suppressNextQtyBlurRef.current = false;
-        setFastQty("");
-        setActiveItem({
-          name: finalDesc,
-          qty: 0,
-          price: finalPrice,
-          stock: initialStock,
-        });
-        pendingItemAddRef.current = staged;
-        setPendingItemAdd(staged);
-        setTimeout(() => {
-          fastQtyInputRef.current?.focus();
-        }, 60);
+      if (reason) {
+        stageManualWeight(item, finalPrice, finalDesc, finalSalesman, reason);
         return;
       }
     }
+
+    // Keep returning to SKU after a weight or a quantity is available.
+    setTimeout(() => skuInputRef.current?.focus(), 50);
 
     // Check if item has $0.00 price (Zero-Price Item workflow) OR if Price Change mode is ON:
     // If bPriceChange is active, prompt manual price entry with the existing item price pre-filled
@@ -1744,7 +1836,7 @@ export default function PosBillingScreen({
 
     // Check if item has $0.00 price (Zero-Price Item workflow):
     // Do NOT add to cart immediately. Populate SKU, Description, and prompt in 2nd box (Price)!
-    if (Number(finalPrice) <= 0) {
+    if (item.OpenItem || (Number(finalPrice) <= 0 && !item.AllowZeroPrice)) {
       setSkuCode(item.InventoryCode);
       setSkuDesc(finalDesc);
       setPendingZeroPriceItem({
@@ -1755,6 +1847,7 @@ export default function PosBillingScreen({
         Price: 0,
         UOM: item.UOM || "PCS",
         Stock: initialStock,
+        CartonBarcode: item.CartonBarcode,
       });
       setActiveItem({
         name: finalDesc,
@@ -1820,120 +1913,20 @@ export default function PosBillingScreen({
       showAlert("High Quantity Warning", warnMsg, "warning");
     }
 
-    const currentSeq = ++cartMutationSeqRef.current;
-
-    setActiveItem({
-      name: finalDesc,
+    // JAVITH 19-12-2026,SuMu: Keep server promotions and display a cart line after the till accepts its eligibility and stock.
+    void enqueueStockMutation("add", {
+      inventoryCode: item.InventoryCode,
+      cartonBarcode: item.CartonBarcode,
       qty: effectiveQtyToAdd,
-      price: finalPrice,
-      stock: initialStock,
-    });
+      disc: discToAdd,
+      overridePrice: finalPrice,
+      description: finalDesc,
+      salesman: finalSalesman,
+    }, item.InventoryCode, true);
 
-    const itemUom = (item.UOM || "PCS").trim().toUpperCase();
-    const uomNorm = normalizeQtyByUom(effectiveQtyToAdd, itemUom);
-    if (uomNorm.decimalRejected) {
-      showAlert(
-        "Invalid Quantity",
-        "Decimal Quantity Not Allowed For This Item.",
-        "warning",
-      );
-      return;
-    }
-    effectiveQtyToAdd = uomNorm.qty;
-
-    setCart((prev) => {
-      // Find existing non-scale item from the end (latest line) matching code, desc, price, and sign
-      let existingIdx = -1;
-      for (let i = prev.length - 1; i >= 0; i--) {
-        if (
-          !isScaleItem &&
-          prev[i].itemType !== "1" &&
-          prev[i].itemType !== "BCRS" &&
-          prev[i].code === item.InventoryCode &&
-          prev[i].description.toUpperCase() === finalDesc.toUpperCase() &&
-          Math.abs(Number(prev[i].price) - Number(finalPrice)) < 0.01 &&
-          ((effectiveQtyToAdd < 0 && prev[i].qty < 0) ||
-            (effectiveQtyToAdd > 0 && prev[i].qty > 0))
-        ) {
-          existingIdx = i;
-          break;
-        }
-      }
-
-      if (existingIdx > -1) {
-        const updated = prev.map((c, i) =>
-          i === existingIdx
-            ? {
-                ...c,
-                qty: c.qty + effectiveQtyToAdd,
-                disc: c.disc + discToAdd,
-                amount: parseFloat(
-                  (
-                    (c.qty + effectiveQtyToAdd) * (c.normalPrice || c.price) -
-                    (c.disc + discToAdd)
-                  ).toFixed(2),
-                ),
-              }
-            : c,
-        );
-        setSelectedCartIndex(existingIdx);
-        return updated;
-      } else {
-        const newItem: CartItem = {
-          id: Date.now().toString() + Math.random().toString(),
-          code: item.InventoryCode,
-          description: finalDesc,
-          qty: effectiveQtyToAdd,
-          price: finalPrice,
-          disc: discToAdd,
-          amount: parseFloat(
-            (effectiveQtyToAdd * finalPrice - discToAdd).toFixed(2),
-          ),
-          gst: 0.0,
-          salesman: finalSalesman,
-          uom: item.UOM || "PCS",
-          stock: initialStock,
-        };
-        const nextCart = [...prev, newItem];
-        setSelectedCartIndex(nextCart.length - 1);
-        shouldAutoScrollRef.current = true;
-        return nextCart;
-      }
-    });
-
-    // Mirror to tblTempSales & receive atomic recalculated promotion cart
-    try {
-      const activeTerm = (terminalCode || "").trim();
-      fetch(`${API_URL}/api/cart/temp-sales/add`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          terminalCode: activeTerm,
-          inventoryCode: item.InventoryCode,
-          qty: effectiveQtyToAdd,
-          disc: discToAdd,
-          overridePrice: finalPrice,
-          description: finalDesc,
-          salesman: finalSalesman,
-          uom: item.UOM || "PCS",
-        }),
-      })
-        .then((res) => res.json())
-        .then((data) => {
-          if (data?.billingConfig) {
-            setBillingConfig(data.billingConfig);
-          }
-          if (data && data.success && Array.isArray(data.cartItems)) {
-            reconcileCartWithServer(
-              data.cartItems,
-              currentSeq,
-              item.InventoryCode,
-            );
-          }
-        })
-        .catch(() => {});
-    } catch {}
-
+    // JAVITH 19-12-2026,SuMu: Keep the item-entry reset and discard any previous staged weight.
+    pendingItemAddRef.current = null;
+    setPendingItemAdd(null);
     // Reset top item-entry fields and clear exchange/refund mode (VB.NET subClearDetail)
     setSkuCode("");
     setSkuDesc("");
@@ -2013,7 +2006,9 @@ export default function PosBillingScreen({
         setShowAdminAuthModal(true);
       }
     } catch {
-      subRefund();
+      // Keep Refund mode behind the existing permission or manager verification when lookup fails.
+      setAdminAuthContext("REFUND");
+      setShowAdminAuthModal(true);
     }
   };
   const handleFastPriceCommit = async (enteredPriceStr: string) => {
@@ -2068,11 +2063,10 @@ export default function PosBillingScreen({
         );
         if (
           originalPrice > 0 &&
-          maxPriceChangeAllowed > 0 &&
           maxPriceChangeAllowed < 100
         ) {
           const minAllowedPrice =
-            originalPrice * (1 - maxPriceChangeAllowed / 100);
+            Math.round(originalPrice * (100 - maxPriceChangeAllowed)) / 100;
           if (enteredPrice < minAllowedPrice) {
             showAlert(
               "Price Change Limit Exceeded",
@@ -2090,9 +2084,10 @@ export default function PosBillingScreen({
       try {
         const res = await fetch(`${API_URL}/api/inventory/direct-sku`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${cashierSessionToken || ""}` },
           body: JSON.stringify({
-            skuCode: targetItem.InventoryCode,
+            skuCode: targetItem.CartonBarcode || targetItem.InventoryCode,
+            qtyInBaseUnits: Boolean(targetItem.CartonBarcode),
             terminalCode: activeTerm,
             qty: targetQty,
             disc: targetDisc,
@@ -2104,6 +2099,7 @@ export default function PosBillingScreen({
         });
 
         const data = await res.json();
+        if (!res.ok || !data.success) throw new Error(data.message || "The item could not be added.");
         if (data && data.success && Array.isArray(data.cartItems)) {
           reconcileCartWithServer(
             data.cartItems,
@@ -2142,11 +2138,10 @@ export default function PosBillingScreen({
         const origItemPrice = targetItem.price;
         if (
           origItemPrice > 0 &&
-          maxPriceChangeAllowed > 0 &&
           maxPriceChangeAllowed < 100
         ) {
           const minAllowedPrice =
-            origItemPrice * (1 - maxPriceChangeAllowed / 100);
+            Math.round(origItemPrice * (100 - maxPriceChangeAllowed)) / 100;
           if (enteredPrice < minAllowedPrice) {
             showAlert(
               "Price Change Limit Exceeded",
@@ -2161,54 +2156,24 @@ export default function PosBillingScreen({
         const activeTerm = (terminalCode || "").trim();
         const currentSeq = ++cartMutationSeqRef.current;
         // Immediate optimistic UI update (frmPos1.vb subCalcAmount/subAddtoGrid parity)
-        setCart((prev) =>
-          prev.map((c, i) => {
-            if (i !== targetIdx) return c;
-            const origPrice = c.price;
-            const isLower = origPrice > 0 && enteredPrice < origPrice;
-            const priceDiffDisc = isLower
-              ? parseFloat(((origPrice - enteredPrice) * c.qty).toFixed(2))
-              : 0;
-            return {
-              ...c,
-              price: isLower ? origPrice : enteredPrice,
-              disc: priceDiffDisc,
-              amount: parseFloat((c.qty * enteredPrice).toFixed(2)),
-            };
-          }),
-        );
-        setActiveItem({
-          name: targetItem.description,
-          qty: targetItem.qty,
-          price: enteredPrice,
-          stock: 0,
-        });
-
         // Persist to backend tblTempSales
         try {
-          fetch(`${API_URL}/api/cart/temp-sales/update-price`, {
+          const res = await fetch(`${API_URL}/api/cart/temp-sales/update-price`, {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${cashierSessionToken || ""}` },
             body: JSON.stringify({
               terminalCode: activeTerm,
               inventoryCode: targetItem.code,
               tempId: targetItem.id,
               newPrice: enteredPrice,
             }),
-          })
-            .then((res) => res.json())
-            .then((data) => {
-              if (
-                currentSeq === cartMutationSeqRef.current &&
-                data &&
-                data.success &&
-                Array.isArray(data.cartItems)
-              ) {
-                setCart(data.cartItems);
-              }
-            })
-            .catch(() => {});
-        } catch {}
+          });
+          const result = await res.json();
+          if (!res.ok || !result.success) throw new Error(result.message || "Price change was rejected.");
+          reconcileCartWithServer(result.cartItems, currentSeq, targetItem.code);
+        } catch (err: any) {
+          showAlert("Price Change", err.message || "Price change failed.", "warning");
+        }
       }
     }
   };
@@ -2244,7 +2209,8 @@ export default function PosBillingScreen({
     if (isNaN(parsed) || parsed <= 0) {
       fastQtyDirtyRef.current = false;
       isManualFastQtyEnteredRef.current = false;
-      setFastQty("1");
+      // JAVITH 19-12-2026,SuMu: Keep the usual quantity reset and leave a pending weight blank.
+      setFastQty(pendingItemAddRef.current?.needsWeight ? "" : "1");
       return;
     }
 
@@ -2317,65 +2283,11 @@ export default function PosBillingScreen({
         isManualFastQtyEnteredRef.current = false;
         setFastQty("1");
 
-        setCart((prev) =>
-          prev.map((c, i) => {
-            if (i === targetIdx) {
-              return {
-                ...c,
-                qty: finalQty,
-                amount: parseFloat((finalQty * c.price - c.disc).toFixed(2)),
-              };
-            }
-            return c;
-          }),
-        );
-
-        setActiveItem((prev) => ({
-          ...prev,
-          qty: finalQty,
-        }));
-
-        try {
-          const activeTerm = (terminalCode || "").trim();
-          const currentSeq = ++cartMutationSeqRef.current;
-          fetch(`${API_URL}/api/cart/temp-sales/update-qty`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              terminalCode: activeTerm,
-              inventoryCode: targetItem.code,
-              tempId: targetItem.id,
-              exactQty: finalQty,
-            }),
-          })
-            .then((res) => res.json())
-            .then((data) => {
-              if (data && data.success && Array.isArray(data.cartItems)) {
-                reconcileCartWithServer(
-                  data.cartItems,
-                  currentSeq,
-                  targetItem.code,
-                );
-                const reMatched = data.cartItems.find(
-                  (ci: any) =>
-                    (ci.id && ci.id === targetItem.id) ||
-                    ci.code === targetItem.code,
-                );
-                if (reMatched) {
-                  const keepLocalQty =
-                    !Number.isInteger(finalQty) &&
-                    Math.abs(finalQty - Number(reMatched.qty)) < 0.01;
-                  setActiveItem((prevActive) => ({
-                    ...prevActive,
-                    name: reMatched.description,
-                    qty: keepLocalQty ? finalQty : reMatched.qty,
-                    price: reMatched.price,
-                  }));
-                }
-              }
-            })
-            .catch(() => {});
-        } catch {}
+        void enqueueStockMutation("update-qty", {
+          inventoryCode: targetItem.code,
+          tempId: targetItem.id,
+          exactQty: finalQty,
+        }, targetItem.code);
       }
     }
   };
@@ -2554,114 +2466,12 @@ export default function PosBillingScreen({
       return;
     }
 
-    const itemKey = targetItem.id ? String(targetItem.id) : targetItem.code;
-    let computedExactQty = targetItem.qty;
-
-    // 1. Immediately update cart and amount synchronously
-    setCart((prev) => {
-      const updated = prev
-        .map((c, i) => {
-          if (i === targetIdx) {
-            const nextQty = c.qty + delta;
-            computedExactQty = nextQty;
-            if (nextQty === 0) return null;
-            return {
-              ...c,
-              qty: nextQty,
-              amount: parseFloat((nextQty * c.price - c.disc).toFixed(2)),
-            };
-          }
-          return c;
-        })
-        .filter(Boolean) as CartItem[];
-
-      // Keep active item HUD in sync immediately
-      if (computedExactQty !== 0) {
-        setActiveItem((prevActive) => ({
-          ...prevActive,
-          name: targetItem.description,
-          qty: computedExactQty,
-          price: targetItem.price,
-        }));
-        setFastQty("1");
-        isManualFastQtyEnteredRef.current = false;
-      } else {
-        const nextActiveIdx = Math.min(targetIdx, updated.length - 1);
-        if (nextActiveIdx >= 0 && updated[nextActiveIdx]) {
-          const nextIt = updated[nextActiveIdx];
-          setActiveItem({
-            name: nextIt.description,
-            qty: nextIt.qty,
-            price: nextIt.price,
-            stock: 0,
-          });
-          setFastQty("1");
-          isManualFastQtyEnteredRef.current = false;
-          setSelectedCartIndex(nextActiveIdx);
-        } else {
-          setActiveItem({
-            name: "READY TO SCAN / SELECT ITEM",
-            qty: 0,
-            price: 0.0,
-            stock: 0,
-          });
-          setFastQty("1");
-          isManualFastQtyEnteredRef.current = false;
-          setSelectedCartIndex(-1);
-        }
-      }
-
-      return updated;
-    });
-
-    // 2. Accumulate delta for rapid-click batching
-    pendingQtyDeltaMapRef.current[itemKey] =
-      (pendingQtyDeltaMapRef.current[itemKey] || 0) + delta;
-
-    // 3. Send exact target quantity to MSSQL to guarantee 100% precision
-    if (qtySyncDebounceTimerRef.current) {
-      clearTimeout(qtySyncDebounceTimerRef.current);
-    }
-
-    const currentSeq = ++cartMutationSeqRef.current;
-    qtySyncDebounceTimerRef.current = setTimeout(async () => {
-      delete pendingQtyDeltaMapRef.current[itemKey];
-
-      try {
-        const activeTerm = (terminalCode || "").trim();
-        const res = await fetch(`${API_URL}/api/cart/temp-sales/update-qty`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            terminalCode: activeTerm,
-            inventoryCode: targetItem.code,
-            tempId: targetItem.id,
-            exactQty: computedExactQty,
-          }),
-        });
-
-        const data = await res.json();
-        // Reconcile server promotion calculations safely into cart
-        if (res.ok && data && data.success && Array.isArray(data.cartItems)) {
-          reconcileCartWithServer(data.cartItems, currentSeq, targetItem.code);
-          const reMatched = data.cartItems.find(
-            (ci: any) =>
-              (ci.id && ci.id === targetItem.id) || ci.code === targetItem.code,
-          );
-          if (reMatched && currentSeq === cartMutationSeqRef.current) {
-            setActiveItem((prevActive) => ({
-              ...prevActive,
-              name: reMatched.description,
-              qty: reMatched.qty,
-              price: reMatched.price,
-            }));
-            setFastQty("1");
-          }
-        }
-      } catch (err) {
-        console.warn("Failed to sync quantity update to server:", err);
-      }
-    }, 80);
+    // Send each click in order so branch stock is checked against the last accepted quantity.
+    void enqueueStockMutation("update-qty", {
+      inventoryCode: targetItem.code,
+      tempId: targetItem.id,
+      delta,
+    }, targetItem.code);
   };
 
   // Repeat Last Item / Duplicate Item (Exact VB.NET Ctrl + X / subRepeatItem workflow)
@@ -2804,6 +2614,8 @@ export default function PosBillingScreen({
 
   // Screen Reset Process - Mirrors subClearHeader() & subClearDetail()
   const resetPosScreenState = () => {
+    // Keep the existing screen reset and discard any pending manager refund approval.
+    refundApprovalRef.current = undefined;
     setCart([]);
     setSelectedCartIndex(-1);
     setNumpadValue("");
@@ -2999,6 +2811,7 @@ export default function PosBillingScreen({
 
   // F2 Clear Click Handler - Step-by-step VB.NET permission & confirmation flow
   const handleClearCart = async () => {
+    if (pendingStockMutationsRef.current) return;
     if (isClearing) return;
 
     // If cart is already empty, reset screen inputs and clean terminal temp tables
@@ -3146,6 +2959,7 @@ export default function PosBillingScreen({
 
   // F6 HOLD Button handler
   const handleHoldBill = async () => {
+    if (pendingStockMutationsRef.current) return;
     // Condition 1: Check if HOLDBILL is enabled (App.config HOLDBILL = 0 disables parking)
     if (!isEnabled("HOLDBILL")) {
       showAlert(
@@ -3248,16 +3062,29 @@ export default function PosBillingScreen({
         return false;
       }
 
-      if (adminAuthContext === "REFUND") {
+      // JAVITH 19-12-2026,SuMu: Reuse the existing manager dialog for refund entry or payout approval.
+      if (adminAuthContext === "REFUND" || adminAuthContext === "REFUND_CHECKOUT") {
+        const authorizeCashRefund = Boolean(cashierSessionToken);
         const res = await fetch(`${API_URL}/api/price-change/verify-admin`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ username: user, password: pass }),
+          headers: {
+            "Content-Type": "application/json",
+            ...(cashierSessionToken ? { Authorization: `Bearer ${cashierSessionToken}` } : {}),
+          },
+          body: JSON.stringify({ username: user, password: pass, authorizeCashRefund }),
         });
         const data = await res.json();
         if (res.ok && data.authorized) {
-          subRefund();
+          refundApprovalRef.current = data.refundApproval;
+          if (adminAuthContext === "REFUND_CHECKOUT") {
+            confirmCashRefund();
+          } else {
+            subRefund();
+          }
           return true;
+        }
+        if (data.message && res.status === 401 && !data.authorized) {
+          showAlert("Cash Refund", data.message, "warning");
         }
         return false;
       }
@@ -3666,6 +3493,7 @@ export default function PosBillingScreen({
           rawCode: rawInput,
           rawInput: rawInput,
           currentQty: fastQty,
+          readScale: !isManualFastQtyEnteredRef.current && Math.abs(parseFloat(fastQty) || 1) === 1,
           currentCartItems: currentCartItems,
           locationCode: effectiveLocation,
           salesmanCode: forcedSalesman || salesMan || effectiveLocation,
@@ -3692,18 +3520,27 @@ export default function PosBillingScreen({
         setSalesMan(data.salesman);
       }
 
+      // JAVITH 19-12-2026,SuMu: Keep lookup validation and stage missing weight before any price or cart action.
+      if (data.requiresWeightInput && data.item) {
+        setShowDescDropdown(false);
+        stageScannedWeight(data, data.salesman || forcedSalesman || salesMan || effectiveLocation);
+        return;
+      }
+
       // Check if item has 0 price (requires price prompt)
       if (data.requiresPricePrompt && data.item) {
         const itemPrice = Number(data.item.RetailPrice ?? data.item.Price ?? 0);
+        const itemQty = Number(data.item.Qty ?? fastQty) || 1;
         setSkuCode(data.item.InventoryCode);
         setSkuDesc(data.item.Description);
         setPendingZeroPriceItem(data.item);
         setActiveItem({
           name: data.item.Description,
-          qty: Number(fastQty) || 1,
+          qty: itemQty,
           price: itemPrice,
           stock: data.item.Stock || 0,
         });
+        setFastQty(String(itemQty));
         setFastPrice(itemPrice > 0 ? itemPrice.toFixed(2) : "");
         showAlert(
           "Amount Required",
@@ -3759,25 +3596,6 @@ export default function PosBillingScreen({
         return;
       }
 
-      // Live Serial Scale Polling (VB.NET txtQty_GotFocus: fncGetWeightfromWeighingScale)
-      // If item is priced by weight (UOM = 'KG') and not pre-weighed via sticker barcode
-      let scaleResolvedQty = data.quantity;
-      if (data.item?.UOM === "KG" && !data.isWeighingScale) {
-        try {
-          const scaleRes = await fetch(`${API_URL}/api/scale/read`);
-          const scaleData = await scaleRes.json();
-          if (
-            scaleRes.ok &&
-            scaleData.success &&
-            Number(scaleData.weight) > 0
-          ) {
-            scaleResolvedQty = Number(scaleData.weight);
-            data.quantity = scaleResolvedQty;
-            data.isWeighingScale = true; // Lock weight from hardware scale
-          }
-        } catch {}
-      }
-
       // Complete cart insertion
       finalizeValidatedItemAdd(data, data.salesman || forcedSalesman);
     } catch (err: any) {
@@ -3810,7 +3628,7 @@ export default function PosBillingScreen({
     });
 
     // Check if weighing scale locked manual quantity
-    if (data.isWeighingScale) {
+    if (data.isWeighingScale || data.isLiveWeight) {
       setIsScaleLockedQty(true);
     } else {
       setIsScaleLockedQty(false);
@@ -3825,6 +3643,9 @@ export default function PosBillingScreen({
       SellingPrice: finalPrice,
       RetailPrice: Number(itemData.RetailPrice) || finalPrice,
       UOM: itemData.UOM || "PCS",
+      CartonBarcode: itemData.CartonBarcode,
+      AllowZeroPrice: itemData.AllowZeroPrice,
+      OpenItem: itemData.OpenItem,
     };
 
     handleAddItem(
@@ -3865,9 +3686,12 @@ export default function PosBillingScreen({
     setIsProcessingSku(true);
 
     try {
+      await stockMutationQueueRef.current;
       const activeTerm = (terminalCode || "").trim();
       const currentQtyNum = parseFloat(fastQty) || 1;
       const currentDiscNum = parseFloat(fastDisc) || 0;
+      // JAVITH 19-12-2026,SuMu: Keep cashier-entered quantities and request a scale poll for an unweighed scan.
+      const readScale = !isManualFastQtyEnteredRef.current && Math.abs(currentQtyNum) === 1;
 
       // Exact VB.NET Parity: If Manual Mode is ON (isAutoMode === false)
       // Do NOT insert directly into tblTempSales. Look up item details and focus Fast Quantity input!
@@ -3879,6 +3703,7 @@ export default function PosBillingScreen({
             rawCode: enteredSku,
             rawInput: enteredSku,
             currentQty: fastQty,
+            readScale,
             currentCartItems: cart.map((c) => ({
               InventoryCode: c.code,
               Qty: c.qty,
@@ -3905,6 +3730,10 @@ export default function PosBillingScreen({
         }
 
         const itemData = lookupData.item;
+        if (lookupData.requiresWeightInput) {
+          stageScannedWeight(lookupData, lookupData.salesman || salesMan || effectiveLocation);
+          return;
+        }
         const finalPrice =
           lookupData.price !== undefined && !isNaN(Number(lookupData.price))
             ? Number(lookupData.price)
@@ -3936,6 +3765,9 @@ export default function PosBillingScreen({
             SellingPrice: finalPrice,
             RetailPrice: Number(itemData.RetailPrice) || finalPrice,
             UOM: itemData.UOM || "PCS",
+              CartonBarcode: itemData.CartonBarcode,
+              AllowZeroPrice: itemData.AllowZeroPrice,
+              OpenItem: itemData.OpenItem,
           },
           price: finalPrice,
           desc: itemData.Description,
@@ -3956,6 +3788,7 @@ export default function PosBillingScreen({
           skuCode: enteredSku,
           terminalCode: activeTerm,
           qty: currentQtyNum,
+          readScale,
           disc: currentDiscNum,
           ...(specialPriceChoice ? { specialPriceChoice } : {}),
           salesmanCode: salesMan || effectiveLocation,
@@ -4015,6 +3848,11 @@ export default function PosBillingScreen({
       }
 
       // Check if item has 0 price (requires price prompt) or Price Change Mode is active
+      if (data.requiresWeightInput && data.item) {
+        stageScannedWeight(data, salesMan || effectiveLocation);
+        return;
+      }
+
       if (bPriceChange) {
         if (data.item?.IsFixedPrice) {
           showAlert(
@@ -4049,16 +3887,17 @@ export default function PosBillingScreen({
 
       if (data.requiresPricePrompt && data.item) {
         const itemPrice = Number(data.item.RetailPrice ?? data.item.Price ?? 0);
+        const itemQty = Number(data.item.Qty ?? currentQtyNum) || 1;
         setSkuCode(data.item.InventoryCode);
         setSkuDesc(data.item.Description);
         setPendingZeroPriceItem(data.item);
         setActiveItem({
           name: data.item.Description,
-          qty: currentQtyNum,
+          qty: itemQty,
           price: itemPrice,
           stock: data.item.Stock || 0,
         });
-        setFastQty(String(currentQtyNum));
+        setFastQty(String(itemQty));
         setFastPrice(itemPrice > 0 ? itemPrice.toFixed(2) : "");
         showAlert(
           "Amount Required",
@@ -4077,7 +3916,7 @@ export default function PosBillingScreen({
         const targetCode = data.item?.InventoryCode || enteredSku;
         let itemsToReconcile = data.cartItems;
         const starIdx = enteredSku.indexOf("*");
-        if (starIdx > 0) {
+        if (starIdx > 0 && data.item?.ItemType !== "CARTON") {
           const prefixQty = parseFloat(
             enteredSku.slice(0, starIdx).replace(/,/g, "."),
           );
@@ -4117,7 +3956,7 @@ export default function PosBillingScreen({
       if (data.item) {
         setActiveItem({
           name: data.item.Description,
-          qty: currentQtyNum,
+          qty: Number(data.item.Qty ?? currentQtyNum),
           price: data.item.Price,
           stock: data.item.Stock !== undefined ? data.item.Stock : 0,
         });
@@ -4127,6 +3966,11 @@ export default function PosBillingScreen({
       }
 
       // Reset SKU input and reset fast inputs (VB.NET subClearDetail)
+      // JAVITH 19-12-2026,SuMu: Keep the next scan independent of the previous manual quantity.
+      pendingItemAddRef.current = null;
+      setPendingItemAdd(null);
+      fastQtyDirtyRef.current = false;
+      isManualFastQtyEnteredRef.current = false;
       setSkuCode("");
       setSkuDesc("");
       setShowDescDropdown(false);
@@ -4173,6 +4017,7 @@ export default function PosBillingScreen({
   // - Automatically saves, kicks cash drawer, prints receipt, and resets screen.
   // ---------------------------------------------------------------------------
   const handleDirectTender = async (modeName: string) => {
+    if (pendingStockMutationsRef.current || isProcessingSkuRef.current) return;
     if (cart.length === 0) {
       showAlert(
         "Cart Empty",
@@ -4181,16 +4026,27 @@ export default function PosBillingScreen({
       );
       return;
     }
-    const tenderVal = currentTender > 0 ? currentTender : grandTotal;
-    const changeVal =
-      tenderVal > grandTotal
-        ? parseFloat((tenderVal - grandTotal).toFixed(2))
-        : 0;
+    // Keep one-touch payment for sales and require an explicit cash payout confirmation for a negative bill.
+    if (grandTotal < 0) {
+      await requestCashRefund();
+      return;
+    }
+    // JAVITH 19-12-2026,SuMu: Keep one-touch cash. External tenders open payment entry to record the terminal's approval reference.
+    if (requiresExternalPaymentReference(modeName)) {
+      setSelectedPayMode(modeName);
+      setShowPosPaymentModal(true);
+      return;
+    }
+    // JAVITH 19-12-2026,SuMu: Keep exact tender as the one-touch default, using the remaining balance on recalled deposits.
+    // Pass the actual cash received so sp_POS_PayModeDetail gets the amount after change once, as in frmPos1.fncPaymodeDetailSave.
+    const amountDue = Math.max(
+      0,
+      grandTotal - (activeDeposit?.depositPaidAmount ?? 0),
+    );
+    const tenderVal = currentTender > 0 ? currentTender : amountDue;
 
     await handleCompleteSaleWithSplit(
-      [{ payMode: modeName, amount: grandTotal }],
-      tenderVal,
-      changeVal,
+      [{ payMode: modeName, amount: Number(tenderVal.toFixed(2)) }],
       isPrintOn,
     );
   };
@@ -4427,55 +4283,146 @@ export default function PosBillingScreen({
 
   // Checkout (Net Total to Pay F4) -> Opens Modern POS Payment Modal (frmPayment.vb parity)
   const handleCheckout = () => {
-    if (cart.length === 0) return;
+    if (pendingStockMutationsRef.current || isProcessingSkuRef.current) return;
+    // Keep F4 available on an empty till so deposits can be recalled without replacing a sale.
+    // Keep F4 split payment for sales and route a negative total to the cash refund confirmation.
+    if (grandTotal < 0) {
+      void requestCashRefund();
+      return;
+    }
     setShowPosPaymentModal(true);
+  };
+
+  // JAVITH 19-12-2026,SuMu: Keep the normal checkout and use the DB=NEW signed cash payment for refund-only bills and negative exchanges.
+  const confirmCashRefund = () => {
+    showConfirm(
+      "Confirm Cash Refund",
+      `Record a refund of $${Math.abs(grandTotal).toFixed(2)} to be paid in cash?`,
+      () => void handleCompleteSaleWithSplit(
+        [{ payMode: "CASH", amount: grandTotal }],
+        isPrintOn,
+        undefined,
+        true,
+      ),
+      undefined,
+      "Record Cash Refund",
+    );
+  };
+
+  const requestCashRefund = async () => {
+    if (checkoutSubmittingRef.current || pendingStockMutationsRef.current || isProcessingSkuRef.current) return;
+    if (!paramMasterFlags.refundAllowed || activeDeposit || !cart.some((item) => item.qty < 0)) {
+      showAlert("Cash Refund Unavailable", "Refund mode must be enabled and the bill must include a return with no active deposit.", "warning");
+      return;
+    }
+    if (!cashierSessionToken) {
+      showAlert("Sign In Again", "Sign in again before recording a cash refund.", "warning");
+      return;
+    }
+    if (refundApprovalRef.current) {
+      confirmCashRefund();
+      return;
+    }
+    try {
+      const res = await fetch(`${API_URL}/api/price-change/check-permission?cashierId=${encodeURIComponent(cashierName || "")}`);
+      const data = await res.json();
+      if (res.ok && data.allowed) {
+        confirmCashRefund();
+        return;
+      }
+    } catch {
+      // Keep the existing manager authorization as the fallback when permission cannot be confirmed.
+    }
+    setAdminAuthContext("REFUND_CHECKOUT");
+    setShowAdminAuthModal(true);
   };
 
   const handleCompleteSaleWithSplit = async (
     payments: SplitPaymentLine[],
-    totalTendered: number,
-    changeDue: number,
     shouldPrintReceipt: boolean,
     voucherPayload?: VoucherRedemptionPayload,
+    cashRefund = false,
   ) => {
+    // JAVITH 19-12-2026,SuMu: Keep voucher and deposit handling, and validate the same payment breakdown for F4 and one-touch sales.
+    if (checkoutSubmittingRef.current || pendingStockMutationsRef.current || isProcessingSkuRef.current) return;
+    checkoutSubmittingRef.current = true;
     try {
       const activeTerm = (terminalCode || "").trim();
-      const activeUser = (cashierName || "").trim();
+      const activeUser = cashierId.trim();
       const activeLoc = (locationCode || "").trim();
+      if ((grandTotal < 0) !== cashRefund) {
+        throw new Error("Confirm a cash refund to complete a negative bill.");
+      }
       // JAVITH 02-12-2026,SuMu, Bavani 02-12-2026,SuMu: Kept existing split checkout math;
       // added voucher discount & member point voucher payloads for tblVoucherDetailCur / tblVoucherDiscountDetailCur.
       const voucherDiscApplied = Number(voucherPayload?.appliedAsDiscount || 0);
-      const finalNet = Math.max(
-        0,
-        parseFloat((grandTotal - voucherDiscApplied).toFixed(2)),
-      );
       const effectiveBillDiscount = parseFloat(
         ((billDiscountAmount || 0) + voucherDiscApplied).toFixed(2),
       );
+      // JAVITH 19-12-2026,SuMu: Keep voucher-as-payment unchanged and recalculate GST and rounding when a voucher reduces the bill.
+      const saleTotals = voucherDiscApplied ? computePosSummary(cart, effectiveBillDiscount, billingConfig) : posSummary;
+      const finalNet = cashRefund ? grandTotal : Math.max(0, saleTotals.grandTotal);
       const effectiveDiscountRemarks = [
         billDiscountRemarks,
         voucherPayload?.discountRemarks,
       ]
         .filter(Boolean)
         .join(" | ");
-      const finalTender = totalTendered > 0 ? totalTendered : finalNet;
+      const amountDue = Math.max(
+        0,
+        Math.round(finalNet * 100) - Math.round((activeDeposit?.depositPaidAmount ?? 0) * 100),
+      );
+      let tenderCents = 0;
+      let nonCashCents = 0;
+      for (const payment of payments) {
+        const amountCents = Math.round(payment.amount * 100);
+        tenderCents += amountCents;
+        if (payment.payMode.trim().toUpperCase() !== "CASH") {
+          nonCashCents += amountCents;
+        }
+      }
+      if (!cashRefund && tenderCents < amountDue) {
+        throw new Error(
+          `Payment incomplete. $${((amountDue - tenderCents) / 100).toFixed(2)} is still due.`,
+        );
+      }
+      if (nonCashCents > amountDue) {
+        throw new Error("Non-cash payments cannot exceed the amount due.");
+      }
+      const finalTender = tenderCents / 100;
+      const changeDue = cashRefund ? 0 : (tenderCents - amountDue) / 100;
       const primaryPayMode =
         payments && payments.length > 0 && payments[0].payMode
           ? payments[0].payMode
           : selectedPayMode || "CASH";
+      const hasCreditTender = payments.some((p) => p.payMode.trim().toUpperCase() === "CREDIT" && p.amount > 0);
+      const saleCustomerCode = (hasCreditTender ? currentCustomer?.CustomerCode : activeMember?.memberCode || currentCustomer?.CustomerCode) || "CASH";
+      const saleCustomerName = (hasCreditTender ? currentCustomer?.CustomerName : activeMember?.memberName || currentCustomer?.CustomerName) || "CASH";
       const cartSnapshot = [...cart];
 
       // 1. Transactional persist to SQL Server with split paymodes
+      // JAVITH 19-12-2026,SuMu: Keep the same checkout reference after a timeout or refresh for this cashier and terminal.
+      const pendingKey = pendingCheckoutKey;
+      let checkoutId = await AsyncStorage.getItem(pendingKey);
+      if (!checkoutId) {
+        checkoutId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
+        await AsyncStorage.setItem(pendingKey, checkoutId);
+      }
       const res = await fetch(`${API_URL}/api/cart/checkout`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${cashierSessionToken || ""}`,
+        },
         body: JSON.stringify({
           terminalCode: activeTerm,
           cashierId: activeUser,
+          checkoutId,
           locationCode: activeLoc,
           items: cartSnapshot,
           payMode: primaryPayMode,
           payments: payments,
+          ...(cashRefund ? { cashRefund: true, refundApproval: refundApprovalRef.current } : {}),
           tenderAmount: finalTender,
           totalValue: subTotal,
           netTotal: finalNet,
@@ -4486,15 +4433,12 @@ export default function PosBillingScreen({
           billDiscount: effectiveBillDiscount,
           billDiscPerc: billDiscountPerc || 0,
           discountRemarks: effectiveDiscountRemarks,
-          tax: taxAmount || 0,
-          roundOff: roundOff || 0,
+          tax: saleTotals.taxAmount,
+          roundOff: saleTotals.roundOff,
           balance: changeDue,
-          customerCode:
-            activeMember?.memberCode ||
-            (currentCustomer ? currentCustomer.CustomerCode : "CASH"),
-          customerName:
-            activeMember?.memberName ||
-            (currentCustomer ? currentCustomer.CustomerName : "CASH"),
+          // Keep the member for loyalty and the selected credit customer for the A/R invoice.
+          customerCode: saleCustomerCode,
+          customerName: saleCustomerName,
           memberCode: activeMember?.memberCode || "",
           memberPoints: Number(activeMember?.availableRewardPoints || 0),
           memberDiscount: cartSnapshot.reduce(
@@ -4505,6 +4449,7 @@ export default function PosBillingScreen({
           ),
           voucherDiscounts: voucherPayload?.voucherDiscounts || [],
           memberVouchers: voucherPayload?.memberVouchers || [],
+          voucherDiscountApplied: voucherDiscApplied,
           isMemberRedemption: Boolean(
             (voucherPayload?.memberVouchers?.length || 0) > 0,
           ),
@@ -4512,12 +4457,29 @@ export default function PosBillingScreen({
           salesType: primaryPayMode,
           gstType: billingConfig.gstType || "Z",
         }),
+      }).catch(() => {
+        throw new Error("Checkout status is unknown. Retry the same bill without taking payment again.");
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => {
+        throw new Error("Checkout status is unknown. Retry the same bill without taking payment again.");
+      });
       if (!res.ok || !data.success) {
+        if (cashRefund && res.status === 403) refundApprovalRef.current = undefined;
+        if (data.code === "CHECKOUT_CHANGED" && data.invoiceNo) {
+          setLastFinishedInvoice(data.invoiceNo);
+          showConfirm("Earlier Checkout Saved", `Invoice ${data.invoiceNo} was already saved. Clear this cart before starting a new sale.`, async () => {
+            await AsyncStorage.removeItem(pendingKey);
+            setShowPosPaymentModal(false);
+            resetPosScreenState();
+          }, undefined, "Clear Cart");
+          return;
+        }
+        if (data.code === "CHECKOUT_TOTAL_CHANGED") void fetchBillingConfig();
+        if (res.status === 400) await AsyncStorage.removeItem(pendingKey);
         throw new Error(data.message || "Failed to save sale in database.");
       }
+      await AsyncStorage.removeItem(pendingKey).catch(() => {});
 
       const generatedInvoiceNo = data.invoiceNo || "";
       if (generatedInvoiceNo) {
@@ -4537,9 +4499,9 @@ export default function PosBillingScreen({
         items: cartSnapshot,
         summary: {
           subTotal,
-          discount: totalDiscount,
-          tax: taxAmount,
-          roundOff,
+          discount: saleTotals.totalDiscount,
+          tax: saleTotals.taxAmount,
+          roundOff: saleTotals.roundOff,
           netTotal: finalNet,
           totalQty: cartSnapshot.reduce(
             (acc, c) => acc + (Number(c.qty) || 0),
@@ -4578,9 +4540,21 @@ export default function PosBillingScreen({
       }, 4500);
       resetPosScreenState();
       setLastCompletedTender({ tendered: finalTender, changeDue });
+      // Keep the completed invoice display and confirm the cash payout only after the save succeeds.
+      if (cashRefund && !data.replayed) {
+        showAlert(
+          "Cash Refund Recorded",
+          `Pay $${Math.abs(finalTender).toFixed(2)} in cash. Invoice ${generatedInvoiceNo}.`,
+          "success",
+        );
+      }
+      if (data.replayed) {
+        showAlert("Checkout Already Saved", `Invoice ${generatedInvoiceNo} was recovered. Check the saved invoice before taking or paying any money again.`, "info");
+      }
 
       // 2. Direct Spooler Print + Cash Drawer Kick (non-blocking in background)
-      if (shouldPrintReceipt || isEnabled("PrintReceipt")) {
+      // JAVITH 19-12-2026,SuMu: Keep asynchronous receipt printing and honor the cashier's explicit Save Without Print action.
+      if (shouldPrintReceipt && !data.replayed) {
         const printer = (config.ReceiptPrinter || "").trim();
         const memberDiscSum = cartSnapshot.reduce(
           (acc, c) =>
@@ -4596,7 +4570,7 @@ export default function PosBillingScreen({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             billNo: generatedInvoiceNo || "INV-NEW",
-            cashier: activeUser,
+            cashier: cashierName || activeUser,
             counter: activeTerm,
             salesman: salesMan || activeLoc,
             items: cartSnapshot,
@@ -4605,23 +4579,20 @@ export default function PosBillingScreen({
             billDiscount: billDiscountAmount || 0,
             memberDiscount: memberDiscSum,
             voucherDiscount: voucherDiscApplied,
-            tax: taxAmount,
-            gstType: billingConfig.gstType || "Z",
-            taxPerc: Number(billingConfig.taxPerc || 0),
-            roundOff: roundOff || 0,
+            tax: data.tax ?? saleTotals.taxAmount,
+            gstType: data.gstType ?? billingConfig.gstType ?? "Z",
+            taxPerc: Number(data.taxPerc ?? billingConfig.taxPerc ?? 0),
+            roundOff: data.roundOff ?? saleTotals.roundOff,
             grandTotal: finalNet,
-            payments: payments.map((p) => ({
+            payments: [...(activeDeposit?.payments || []), ...payments].map((p) => ({
               mode: p.payMode,
               amount: p.amount,
             })),
-            tendered: finalTender,
+            tendered: finalTender + (activeDeposit?.depositPaidAmount || 0),
+            openCashDrawer: payments.some((p) => p.payMode.trim().toUpperCase() === "CASH" && p.amount !== 0),
             change: changeDue,
-            customerCode:
-              activeMember?.memberCode ||
-              (currentCustomer ? currentCustomer.CustomerCode : ""),
-            customerName:
-              activeMember?.memberName ||
-              (currentCustomer ? currentCustomer.CustomerName : ""),
+            customerCode: saleCustomerCode,
+            customerName: saleCustomerName,
             mobile:
               (activeMember as any)?.mobileNo ||
               (currentCustomer ? currentCustomer.Phone || "" : ""),
@@ -4629,8 +4600,21 @@ export default function PosBillingScreen({
             printerName: printer,
             terminalCode: activeTerm,
           }),
-        }).catch((printErr) => {
-          console.warn("Direct receipt print warning:", printErr);
+        }).then(async (printResponse) => {
+          if (!printResponse.ok) throw new Error((await printResponse.json()).message || "Printer did not accept the receipt.");
+        }).catch(() => {
+          showAlert("Receipt Print Failed", `Invoice ${generatedInvoiceNo} was saved. Reprint it from View Bill.`, "warning");
+        });
+      } else if (!data.replayed && payments.some((p) => p.payMode.trim().toUpperCase() === "CASH" && p.amount !== 0)) {
+        // Keep the cash drawer available on a committed cash sale when receipt printing was skipped.
+        void fetch(`${API_URL}/api/cash-drawer/kick`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ cashierId: activeUser, terminalCode: activeTerm, reason: "Cash checkout without receipt", printerName: config.ReceiptPrinter }),
+        }).then(async (drawerResponse) => {
+          if (!drawerResponse.ok || !(await drawerResponse.json()).success) throw new Error("Cash drawer did not open.");
+        }).catch(() => {
+          showAlert("Cash Drawer Unavailable", `Invoice ${generatedInvoiceNo} was saved. Open the drawer manually.`, "warning");
         });
       }
     } catch (e: any) {
@@ -4640,6 +4624,8 @@ export default function PosBillingScreen({
         e.message || "Failed to complete checkout.",
         "warning",
       );
+    } finally {
+      checkoutSubmittingRef.current = false;
     }
   };
 
@@ -4651,7 +4637,8 @@ export default function PosBillingScreen({
     changeDue: number,
   ) => {
     const activeTerm = (terminalCode || "").trim();
-    const activeUser = (cashierName || "").trim();
+    // JAVITH 19-12-2026,SuMu: Keep the existing deposit save and record the cashier's sign-on UserCode.
+    const activeUser = cashierId.trim();
     const activeLoc = (locationCode || "").trim();
     const cartSnapshot = [...cart];
     const primaryPayMode =
@@ -4659,12 +4646,20 @@ export default function PosBillingScreen({
         ? payments[0].payMode
         : selectedPayMode || "CASH";
 
+    // Keep a separate attempt reference for advances so a lost response cannot record the deposit twice.
+    const pendingKey = `${pendingCheckoutKey}:deposit`;
+    let checkoutId = await AsyncStorage.getItem(pendingKey);
+    if (!checkoutId) {
+      checkoutId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
+      await AsyncStorage.setItem(pendingKey, checkoutId);
+    }
     const res = await fetch(`${API_URL}/api/cart/deposit`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${cashierSessionToken || ""}` },
       body: JSON.stringify({
         terminalCode: activeTerm,
         cashierId: activeUser,
+        checkoutId,
         locationCode: activeLoc,
         items: cartSnapshot,
         payMode: primaryPayMode,
@@ -4696,12 +4691,22 @@ export default function PosBillingScreen({
         ),
         gstType: billingConfig.gstType || "Z",
       }),
-    });
+    }).catch(() => { throw new Error("Deposit status is unknown. Retry the same deposit without taking payment again."); });
 
     const data = await res.json();
     if (!res.ok || !data.success) {
+      if (data.code === "DEPOSIT_CHANGED" && data.depositNo) {
+        showConfirm("Earlier Deposit Saved", `Deposit ${data.depositNo} was already recorded. Clear this cart before starting another deposit.`, async () => {
+          await AsyncStorage.removeItem(pendingKey);
+          setShowPosPaymentModal(false);
+          resetPosScreenState();
+        }, undefined, "Clear Cart");
+        return;
+      }
+      if (res.status === 400) await AsyncStorage.removeItem(pendingKey);
       throw new Error(data.message || "Failed to save deposit.");
     }
+    await AsyncStorage.removeItem(pendingKey).catch(() => {});
 
     setShowPosPaymentModal(false);
     resetPosScreenState();
@@ -4710,9 +4715,52 @@ export default function PosBillingScreen({
       `Deposit ${data.depositNo} saved ($${Number(data.depositPaidAmount || 0).toFixed(2)} paid).`,
       "success",
     );
+    if (!data.replayed && isPrintOn && isEnabled("PrintDeposit")) {
+      void printDepositReceipt(data.depositNo, false).catch(() => {
+        showAlert("Deposit Print Failed", `Deposit ${data.depositNo} was saved. Reprint it from the deposit list.`, "warning");
+      });
+    }
+  };
+
+  // JAVITH 19-12-2026,SuMu: Print or reprint the persisted advance and keep cancellation separate from returning the actual payment.
+  const printDepositReceipt = async (depositNo: string, isReprint = true) => {
+    const res = await fetch(`${API_URL}/api/cart/deposits/${encodeURIComponent(depositNo)}`);
+    const { deposit, message } = await res.json();
+    if (!res.ok || !deposit) throw new Error(message || "Deposit could not be loaded for printing.");
+    const printRes = await fetch(`${API_URL}/api/print/receipt`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ billNo: depositNo, date: deposit.DepositDate, cashier: deposit.CashierID,
+        counter: deposit.TerminalCode, terminalCode, customerCode: deposit.CustomerCode, customerName: deposit.CustomerName,
+        items: deposit.items, subTotal: deposit.TotalValue, discount: deposit.DetailDiscount,
+        billDiscount: deposit.NetDiscount, gstType: deposit.GstType, tax: deposit.Gst, grandTotal: deposit.NetTotal,
+        roundOff: deposit.RoundOff, payments: deposit.paymodes.map((p: SplitPaymentLine) => ({ mode: p.payMode, amount: p.amount })),
+        tendered: deposit.depositPaidAmount, change: 0, isDeposit: true, isReprint,
+        template: config.ReceiptTemplate, printerName: config.ReceiptPrinter }),
+    });
+    if (!printRes.ok) throw new Error((await printRes.json()).message || "The printer did not accept the deposit receipt.");
+  };
+
+  const handleCancelDeposit = (depositNo: string) => {
+    setShowPosPaymentModal(false);
+    showConfirm("Cancel Deposit", `Cancel deposit ${depositNo}? Return any funds separately using the original payment method.`, async () => {
+      try {
+        const response = await fetch(`${API_URL}/api/cart/deposits/${encodeURIComponent(depositNo)}/cancel`, {
+          method: "POST", headers: { Authorization: `Bearer ${cashierSessionToken || ""}` },
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.message || "Deposit cancellation failed.");
+        if (activeDeposit?.depositNo === depositNo) resetPosScreenState();
+        showAlert("Deposit Cancelled", `Deposit ${depositNo} was cancelled.`, "success");
+      } catch (error) {
+        showAlert("Deposit Cancellation Failed", error instanceof Error ? error.message : "Could not cancel deposit.", "warning");
+      }
+    }, undefined, "Cancel Deposit", "Keep Deposit");
   };
 
   const handleLoadDeposit = async (depositNo: string) => {
+    // Keep the existing recall and prevent it from silently replacing an active cart.
+    if (cart.length > 0) throw new Error("Clear or hold the active bill before loading a deposit.");
     const res = await fetch(
       `${API_URL}/api/cart/deposits/${encodeURIComponent(depositNo)}`,
     );
@@ -4721,6 +4769,9 @@ export default function PosBillingScreen({
       throw new Error(data.message || "Failed to load deposit details.");
     }
     const dep = data.deposit;
+    if (dep.InvoiceCreated || String(dep.CancelFlag || "N").trim().toUpperCase() !== "N") {
+      throw new Error("This deposit is no longer open.");
+    }
     const loadedItems: CartItem[] = (dep.items || []).map(
       (it: any, idx: number) => ({
         id: `dep_${dep.DepositNo}_${idx}`,
@@ -4748,13 +4799,15 @@ export default function PosBillingScreen({
     setActiveDeposit({
       depositNo: String(dep.DepositNo).trim(),
       depositPaidAmount: Number(dep.depositPaidAmount || 0),
+      payments: dep.paymodes || [],
     });
   };
 
   const handleFinishSale = async (shouldPrintReceipt: boolean = false) => {
     try {
       const activeTerm = (terminalCode || "").trim();
-      const activeUser = (cashierName || "").trim();
+      // JAVITH 19-12-2026,SuMu: Keep the single-mode checkout request and record the cashier's sign-on UserCode.
+      const activeUser = cashierId.trim();
       const activeLoc = (locationCode || "").trim();
       const finalTender =
         receiptSummary?.tender ||
@@ -4773,7 +4826,7 @@ export default function PosBillingScreen({
       // 1. Transactional persist to SQL Server (sp_POS_GetNextPosInvoiceNo -> sp_POS_SalesHeader -> sp_SalesDetail -> sp_POS_PayModeDetail)
       const res = await fetch(`${API_URL}/api/cart/checkout`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${cashierSessionToken || ""}` },
         body: JSON.stringify({
           terminalCode: activeTerm,
           cashierId: activeUser,
@@ -4813,6 +4866,10 @@ export default function PosBillingScreen({
       });
 
       const data = await res.json();
+      // A rejected invoice must leave the receipt confirmation and cart available for correction.
+      if (!res.ok || !data.success) {
+        throw new Error(data.message || "Failed to save sale in database.");
+      }
       const generatedInvoiceNo =
         data.success && data.invoiceNo ? data.invoiceNo : "";
       if (generatedInvoiceNo) {
@@ -4820,7 +4877,7 @@ export default function PosBillingScreen({
       }
 
       // 2. Direct Spooler Print + Cash Drawer Kick
-      if (shouldPrintReceipt || isEnabled("PrintReceipt")) {
+      if (shouldPrintReceipt) {
         const printer = (config.ReceiptPrinter || "").trim();
         // JAVITH 15-12-2026,SuMu: Pass full discount breakdown, GST metadata, roundOff, and template parity fields.
         const detailDiscSum = cartSnapshot.reduce(
@@ -4838,7 +4895,7 @@ export default function PosBillingScreen({
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               billNo: generatedInvoiceNo || "INV-NEW",
-              cashier: activeUser,
+              cashier: cashierName || activeUser,
               counter: activeTerm,
               salesman: salesMan || activeLoc,
               items: cartSnapshot,
@@ -4847,10 +4904,10 @@ export default function PosBillingScreen({
               billDiscount: billDiscountAmount || 0,
               memberDiscount: memberDiscSum,
               voucherDiscount: 0,
-              tax: taxAmount,
-              gstType: billingConfig.gstType || "Z",
-              taxPerc: Number(billingConfig.taxPerc || 0),
-              roundOff: roundOff || 0,
+              tax: data.tax ?? taxAmount,
+              gstType: data.gstType ?? billingConfig.gstType ?? "Z",
+              taxPerc: Number(data.taxPerc ?? billingConfig.taxPerc ?? 0),
+              roundOff: data.roundOff ?? roundOff ?? 0,
               grandTotal: finalNet,
               payments: [
                 {
@@ -4871,6 +4928,12 @@ export default function PosBillingScreen({
       }
     } catch (e) {
       console.warn("Checkout sync warning:", e);
+      showAlert(
+        "Checkout Error",
+        e instanceof Error ? e.message : "Failed to complete checkout.",
+        "warning",
+      );
+      return;
     }
     setShowReceiptModal(false);
     resetPosScreenState();
@@ -5064,68 +5127,28 @@ export default function PosBillingScreen({
       skuInputRef.current?.focus();
       return;
     }
+    if (field === "qty") {
+      await enqueueStockMutation("update-qty", { inventoryCode: targetItem.code, tempId: targetItem.id, exactQty: parsed }, targetItem.code);
+      isCommittingCellRef.current = false;
+      skuInputRef.current?.focus();
+      return;
+    }
 
-    // Immediate optimistic UI update
+    // JAVITH 19-12-2026,SuMu: Keep quantity editing immediate and display price changes after group validation.
     const currentSeq = ++cartMutationSeqRef.current;
-    setCart((prev) =>
-      prev.map((c, i) => {
-        if (i !== idx) return c;
-        if (field === "qty") {
-          return {
-            ...c,
-            qty: parsed,
-            amount: parseFloat((parsed * c.price).toFixed(2)),
-          };
-        } else {
-          const origPrice = c.normalPrice || c.price;
-          const priceDiffDisc = Math.max(
-            0,
-            parseFloat(((origPrice - parsed) * c.qty).toFixed(2)),
-          );
-          return {
-            ...c,
-            normalPrice: origPrice,
-            price: parsed,
-            disc: priceDiffDisc,
-            amount: parseFloat((c.qty * parsed).toFixed(2)),
-          };
-        }
-      }),
-    );
 
     const activeTerm = (terminalCode || "").trim();
     try {
-      const endpoint =
-        field === "qty"
-          ? `${API_URL}/api/cart/temp-sales/update-qty`
-          : `${API_URL}/api/cart/temp-sales/update-price`;
-      const payload =
-        field === "qty"
-          ? {
-              terminalCode: activeTerm,
-              inventoryCode: targetItem.code,
-              tempId: targetItem.id,
-              exactQty: parsed,
-            }
-          : {
-              terminalCode: activeTerm,
-              inventoryCode: targetItem.code,
-              tempId: targetItem.id,
-              newPrice: parsed,
-            };
-      const res = await fetch(endpoint, {
+      const res = await fetch(`${API_URL}/api/cart/temp-sales/update-price`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${cashierSessionToken || ""}` },
+        body: JSON.stringify({ terminalCode: activeTerm, inventoryCode: targetItem.code, tempId: targetItem.id, newPrice: parsed }),
       });
-      const data = await res.json();
-      if (res.ok && data.success && Array.isArray(data.cartItems)) {
-        if (currentSeq === cartMutationSeqRef.current) {
-          setCart(data.cartItems);
-        }
-      }
-    } catch (err) {
-      console.warn("Error updating cart cell:", err);
+      const result = await res.json();
+      if (!res.ok || !result.success) throw new Error(result.message || "Price change was rejected.");
+      reconcileCartWithServer(result.cartItems, currentSeq, targetItem.code);
+    } catch (err: any) {
+      showAlert("Price Change", err.message || "Price change failed.", "warning");
     } finally {
       isCommittingCellRef.current = false;
       skuInputRef.current?.focus();
@@ -5165,10 +5188,9 @@ export default function PosBillingScreen({
     }
     if (
       originalPrice > 0 &&
-      maxPriceChangeAllowed > 0 &&
       maxPriceChangeAllowed < 100
     ) {
-      const minAllowedPrice = originalPrice * (1 - maxPriceChangeAllowed / 100);
+      const minAllowedPrice = Math.round(originalPrice * (100 - maxPriceChangeAllowed)) / 100;
       if (newPrice < minAllowedPrice) {
         showAlert(
           "Price Change Limit Exceeded",
@@ -5182,38 +5204,14 @@ export default function PosBillingScreen({
     // JAVITH 11-12-2026,SuMu: Exact frmPos1.vb subCalcAmount/subAddtoGrid parity:
     // If newPrice < origPrice, keep origPrice in Price, put (origPrice - newPrice) * Qty in Discount, and Amount = newPrice * Qty.
     // If newPrice >= origPrice, update Price = newPrice, Discount = 0, Amount = newPrice * Qty.
-    // 1. Immediate optimistic UI update so change is reflected instantaneously without delay
     const currentSeq = ++cartMutationSeqRef.current;
-    setCart((prev) =>
-      prev.map((c, i) => {
-        if (i !== targetIdx && c.id !== targetItem.id) return c;
-        const origPrice = c.price;
-        const isLower = origPrice > 0 && newPrice < origPrice;
-        const priceDiffDisc = isLower
-          ? parseFloat(((origPrice - newPrice) * c.qty).toFixed(2))
-          : 0;
-        return {
-          ...c,
-          normalPrice: isLower ? origPrice : newPrice,
-          price: isLower ? origPrice : newPrice,
-          disc: priceDiffDisc,
-          amount: parseFloat((c.qty * newPrice).toFixed(2)),
-        };
-      }),
-    );
-    setActiveItem({
-      name: targetItem.description,
-      qty: targetItem.qty,
-      price: newPrice,
-      stock: 0,
-    });
 
     // 2. Call backend API to persist the price change and recalculate promotions
     const activeTerm = (terminalCode || "").trim();
     try {
       const res = await fetch(`${API_URL}/api/cart/temp-sales/update-price`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${cashierSessionToken || ""}` },
         body: JSON.stringify({
           terminalCode: activeTerm,
           inventoryCode: targetItem.code,
@@ -5222,16 +5220,13 @@ export default function PosBillingScreen({
         }),
       });
 
-      const data = await res.json();
-      if (res.ok && data.success && Array.isArray(data.cartItems)) {
-        if (currentSeq === cartMutationSeqRef.current) {
-          setCart(data.cartItems);
-        }
-        // JAVITH 08-12-2026,SuMu: One-time Price Change — automatically disable bPriceChange after price update succeeds.
-        setBPriceChange(false);
-      }
+      const result = await res.json();
+      if (!res.ok || !result.success) throw new Error(result.message || "Price change was rejected.");
+      reconcileCartWithServer(result.cartItems, currentSeq, targetItem.code);
+      // Keep one-time price change mode enabled until the server accepts the price.
+      setBPriceChange(false);
     } catch (err: any) {
-      console.warn("Error updating price on server:", err);
+      showAlert("Price Change", err.message || "Price change failed.", "warning");
     } finally {
       setShowPriceChangeModal(false);
       setOverridePrice("");
@@ -8084,6 +8079,10 @@ export default function PosBillingScreen({
         visible={showPosPaymentModal}
         onClose={() => setShowPosPaymentModal(false)}
         grandTotal={grandTotal}
+        hasItems={cart.length > 0}
+        getBillTotalAfterVoucherDiscount={(discount) => discount
+          ? computePosSummary(cart, billDiscountAmount + discount, billingConfig).grandTotal
+          : grandTotal}
         availablePayModes={payModes}
         defaultPayMode={selectedPayMode || "CASH"}
         customerCode={currentCustomer ? currentCustomer.CustomerCode : "CASH"}
@@ -8104,6 +8103,8 @@ export default function PosBillingScreen({
         activeDepositPaid={Number(activeDeposit?.depositPaidAmount || 0)}
         onSaveAsDeposit={handleSaveAsDeposit}
         onLoadDeposit={handleLoadDeposit}
+        onPrintDeposit={printDepositReceipt}
+        onCancelDeposit={handleCancelDeposit}
         onRequestCustomerSelect={() => setShowCustomerSelectModal(true)}
         onCompleteSale={handleCompleteSaleWithSplit}
       />
@@ -8116,10 +8117,11 @@ export default function PosBillingScreen({
         backendUrl={API_URL}
         primaryColor={currentTheme.primary}
         currentCustomerCode={currentCustomer?.CustomerCode}
-        requiredAmount={grandTotal}
+        requiredAmount={0}
         onSelectCustomer={(cust) => {
           setCurrentCustomer(cust);
-          setSelectedPayMode(payMode3Name);
+          // JAVITH 19-12-2026,SuMu: Keep the selected customer while preserving the split lines already entered in the payment modal.
+          if (!showPosPaymentModal) setSelectedPayMode(payMode3Name);
           setShowPosPaymentModal(true);
         }}
         onClose={() => setShowCustomerSelectModal(false)}
@@ -8817,7 +8819,7 @@ export default function PosBillingScreen({
         onClose={() => setShowDiscountModal(false)}
         subTotal={posSummary.grossLineTotal}
         initialDiscountAmount={billDiscountAmount}
-        cashierGroupCode="CASHIER"
+        cashierSessionToken={cashierSessionToken}
         backendUrl={API_URL}
         onSaveDiscount={(discAmt, discPerc, reasonDesc, reasonCode) => {
           setBillDiscountAmount(discAmt);
@@ -8830,7 +8832,7 @@ export default function PosBillingScreen({
           // Synchronize summary into tblTempSalesSummary (Savesummarytemp)
           fetch(`${API_URL}/api/discounts/sync-temp-summary`, {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${cashierSessionToken || ""}` },
             body: JSON.stringify({
               terminalCode: (terminalCode || "1").trim(),
               totalItems: cart.length,
@@ -8857,7 +8859,7 @@ export default function PosBillingScreen({
           const nextSum = computePosSummary(cart, 0, billingConfig);
           fetch(`${API_URL}/api/discounts/sync-temp-summary`, {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${cashierSessionToken || ""}` },
             body: JSON.stringify({
               terminalCode: (terminalCode || "1").trim(),
               totalItems: cart.length,

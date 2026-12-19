@@ -158,7 +158,7 @@ function formatReceiptDateTime(inputDate, createDate) {
 // ------------------------------------------------------------------------------
 // Helper: Print Company Master Header matching clsPrint.vb
 // ------------------------------------------------------------------------------
-function printHeader(b, company, { isReprint, isVoid, billNo, dateFormatted, timeFormatted, counter, cashier, salesman }) {
+function printHeader(b, company, { isReprint, isVoid, isDeposit, billNo, dateFormatted, timeFormatted, counter, cashier, salesman }) {
   b.alignCenter();
   b.setBold(true).setDoubleHeight(true);
   b.textLine(company.CompanyName || company.Name || 'RETAIL SUPERMARKET');
@@ -173,11 +173,15 @@ function printHeader(b, company, { isReprint, isVoid, billNo, dateFormatted, tim
   if (phoneFax) b.textLine(phoneFax);
 
   if (company.GSTRegNo) b.textLine(`GST Registration No : ${company.GSTRegNo}`);
+  // JAVITH 19-12-2026,SuMu: Keep GST registration separate from business registration, as in clsPrint.vb.
+  if (company.BizRegNo) b.textLine(`Business Reg No : ${company.BizRegNo}`);
 
   if (isReprint) {
     b.lineFeed();
     b.setBold(true).textLine('*** DUPLICATE COPY ***').setBold(false);
   }
+  // JAVITH 19-12-2026,SuMu: Keep the existing sales headers and identify an advance deposit slip separately.
+  if (isDeposit) b.textLine('DEPOSIT RECEIPT');
   if (isVoid) {
     b.lineFeed();
     b.setBold(true).textLine('*** VOID BILL ***').setBold(false);
@@ -233,7 +237,8 @@ function printTotalsAndTenders(b, {
   }
   // JAVITH 15-12-2026,SuMu: Dynamic GST label from tblMaCompany TaxType (I/E/Z) & TaxPerc (clsPrint.vb parity).
   const normGstType = String(gstType || 'Z').trim().toUpperCase();
-  if (tax > 0 && normGstType !== 'Z') {
+  // JAVITH 19-12-2026,SuMu: Keep the existing GST labels and show negative tax on refunds.
+  if (Number(tax) !== 0 && normGstType !== 'Z') {
     const gstLabel = normGstType === 'E'
       ? `[ Gst (Exclusive) ${Number(taxPerc || 0).toFixed(0)}% :`
       : `[ Gst (Inclusive) ${Number(taxPerc || 0).toFixed(0)}% :`;
@@ -263,8 +268,13 @@ function printTotalsAndTenders(b, {
   const hasCash = payments.some(p => (p.mode || p.payMode || '').toUpperCase().includes('CASH'));
   if (hasCash) {
     b.divider('-');
-    b.row('Amount Tendered   :', `$${Number(tendered || grandTotal).toFixed(2)}`);
-    b.row('Change Due        :', `$${Number(change || 0).toFixed(2)}`);
+    // Keep tender and change on sales. A negative cash payment is the amount paid out on a refund.
+    if (Number(grandTotal) < 0) {
+      b.row('Cash Refund       :', `$${Math.abs(Number(tendered || grandTotal)).toFixed(2)}`);
+    } else {
+      b.row('Amount Tendered   :', `$${Number(tendered || grandTotal).toFixed(2)}`);
+      b.row('Change Due        :', `$${Number(change || 0).toFixed(2)}`);
+    }
   }
 
   // Member / Customer details if present

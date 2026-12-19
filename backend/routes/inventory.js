@@ -21,7 +21,43 @@ const { resolveSalesmanValue } = require('../services/salesmanService');
 const { getDbLocationCode } = require('../services/locationService');
 const { loadCompanyBillingConfig } = require('../services/paramService');
 const { resolveItemGstPrec, calculateLineGst } = require('../services/billingCalcService');
+const scaleService = require('../services/scaleService');
+const { loadCashierLimits, minimumPrice } = require('../services/cashierLimits');
 const { syncBcrsDepositForParent, recalculateAndSyncTempCart } = require('../services/tempCartSyncService');
+
+// JAVITH 19-12-2026,SuMu: Keep printed weights, cartons and supplied quantities on their existing paths.
+async function readInventoryWeight(requested, item, inputCode, unprefixedCode, resolved, barcode) {
+  if (requested !== true || inputCode !== unprefixedCode || resolved.isCarton || barcode.isScale ||
+      String(item.UOM || '').trim().toUpperCase() !== 'KG') return null;
+
+  const setting = String(configService.get('WeighingScale') ?? '').trim().toUpperCase();
+  if (!/^(?:TRUE|Y|[1-9]\d*|COM\d+)$/.test(setting)) return { message: '' };
+
+  const reading = await scaleService.readConfiguredWeight();
+  const weight = Number(reading.weight);
+  if (reading.success && Number.isFinite(weight) && weight > 0) return { weight };
+  return { message: reading.success ? 'Place the item on the scale for a positive reading.' : reading.message };
+}
+
+function pendingWeightResponse(item, description, price, stock, message) {
+  return {
+    success: true,
+    requiresWeightInput: true,
+    message,
+    item: {
+      InventoryCode: item.InventoryCode,
+      Description: description,
+      RetailPrice: price,
+      SellingPrice: price,
+      Price: price,
+      UOM: item.UOM,
+      Stock: stock,
+      IsFixedPrice: Boolean(item.IsFixedPrice),
+      AllowZeroPrice: Boolean(item.AllowZeroPrice),
+      OpenItem: Boolean(item.OpenItem),
+    },
+  };
+}
 const posItemService = require('../services/posItemService');
 
 // ------------------------------------------------------------------------------
@@ -80,7 +116,8 @@ router.get('/touch-items', async (req, res) => {
     }
 
     const { groupCode, locationCode, terminalCode, maxData } = req.query;
-    const loc = await getDbLocationCode(pool, terminalCode, locationCode);
+    const loc = await getDbLocationCode(pool, terminalCode, locationCode, { preferTerminal: true });
+    if (!loc) return res.status(400).json({ success: false, message: 'Stock location could not be resolved.' });
     const parsedMaxData = maxData ? parseInt(maxData, 10) : NaN;
     // If maxData is explicitly passed as 0 or 'all', do not limit. Otherwise use parsed or App.config setting.
     const maxItems = (!isNaN(parsedMaxData) && parsedMaxData > 0)
@@ -101,6 +138,7 @@ router.get('/touch-items', async (req, res) => {
         ISNULL(inv.RetailPrice, 0) AS RetailPrice,
         RTRIM(LTRIM(ISNULL(inv.UOM, 'PCS'))) AS UOM,
         ISNULL(inv.AllowZeroPrice, 0) AS AllowZeroPrice,
+        ISNULL(inv.OpenItem, 0) AS OpenItem,
         ISNULL(inv.IsFixedPrice, 0) AS IsFixedPrice,
         ISNULL((
           SELECT SUM(s.QtyOnHand)
@@ -112,6 +150,8 @@ router.get('/touch-items', async (req, res) => {
       FROM tblInventoryTSList ts WITH (NOLOCK)
       INNER JOIN tblInventory inv WITH (NOLOCK) ON ts.InventoryCode = inv.InventoryCode
       WHERE ts.IsActive = 1
+        AND ISNULL(inv.InActive, 0) = 0 AND ISNULL(inv.Discontinued, 0) = 0
+        AND UPPER(RTRIM(LTRIM(inv.Description))) <> 'BCRS DEPOSIT'
     `;
 
     const request = pool.request();
@@ -250,7 +290,8 @@ router.post('/lookup', async (req, res) => {
       return res.status(400).json({ success: false, message: 'Item code is required' });
     }
 
-    const effectiveLoc = await getDbLocationCode(pool, terminalCode, locationCode);
+    const effectiveLoc = await getDbLocationCode(pool, terminalCode, locationCode, { preferTerminal: true });
+    if (!effectiveLoc) return res.status(400).json({ success: false, message: 'Stock location could not be resolved.' });
 
     const posItemService = require('../services/posItemService');
 
@@ -264,6 +305,7 @@ router.post('/lookup', async (req, res) => {
 
     // 3. Resolve SKU / Barcode / Carton Barcode
     const resolveRes = await posItemService.resolveInventoryCode(pool, searchCode);
+    if (resolveRes.errorCode) return res.status(400).json({ success: false, ...resolveRes });
     if (!resolveRes.resolvedCode) {
       return res.status(404).json({
         success: false,
@@ -274,41 +316,9 @@ router.post('/lookup', async (req, res) => {
 
     // 4. Retrieve complete master inventory record
     const item = await posItemService.getInventoryMaster(pool, resolveRes.resolvedCode);
-    if (!item) {
-      return res.status(404).json({
-        success: false,
-        message: 'Inventory record not found in tblInventory.',
-        errorCode: 'ITEM_NOT_FOUND',
-      });
-    }
-
-    // 5. VB.NET Item Validations
-    // Check A: BCRS Deposit directly scanned
-    if (item.Description.toUpperCase() === 'BCRS DEPOSIT') {
-      return res.status(400).json({
-        success: false,
-        message: 'This Item is for BCRS Deposit. Unable to Scan directly.',
-        errorCode: 'BCRS_DEPOSIT_DIRECT',
-      });
-    }
-
-    // Check B: Discontinued
-    if (Boolean(item.Discontinued)) {
-      return res.status(400).json({
-        success: false,
-        message: 'Item is Discontinued. Not Allowed to do any Transaction!',
-        errorCode: 'ITEM_DISCONTINUED',
-      });
-    }
-
-    // Check C: InActive
-    if (Boolean(item.InActive)) {
-      return res.status(400).json({
-        success: false,
-        message: 'Item is InActive. Not Allowed to do any Transaction!',
-        errorCode: 'ITEM_INACTIVE',
-      });
-    }
+    // JAVITH 19-12-2026,SuMu: Keep barcode resolution and share the eligibility gate with touch adds.
+    const eligibility = posItemService.getItemEligibilityError(item);
+    if (eligibility) return res.status(eligibility.status).json({ success: false, ...eligibility });
 
     const billingConfig = await loadCompanyBillingConfig(pool);
     const displayDesc = posItemService.resolveEffectiveDisplayDesc(item, billingConfig);
@@ -320,20 +330,29 @@ router.post('/lookup', async (req, res) => {
       rawBasePrice = resolveRes.unitPriceFromCarton;
     }
 
-    const rawQty = resolveRes.isCarton ? parsedQty * resolveRes.cartonQty : parsedQty;
+    // JAVITH 19-12-2026,SuMu: Keep branch stock validation and run it against the measured quantity.
+    const liveWeight = await readInventoryWeight(req.body.readScale, item, inputCode, unprefixCode, resolveRes, scaleRes);
+    const qoh = await posItemService.getItemStock(pool, item.InventoryCode, effectiveLoc);
+    if (liveWeight && !liveWeight.weight) {
+      return res.json(pendingWeightResponse(item, displayDesc, rawBasePrice, qoh, liveWeight.message));
+    }
+
+    const rawQty = resolveRes.isCarton
+      ? parsedQty * resolveRes.cartonQty
+      : (liveWeight?.weight ? liveWeight.weight * Math.sign(parsedQty) : parsedQty);
     const scaleCalc = posItemService.computeScalePricing(scaleRes, rawQty, rawBasePrice);
     const uomNorm = posItemService.normalizeQuantityByUOM(scaleCalc.qty, item.UOM || 'PCS');
+    if (uomNorm.decimalRejected || (resolveRes.isCarton && Math.abs(rawQty - uomNorm.qty) > 0.00005)) {
+      return res.status(400).json({ success: false, errorCode: 'DECIMAL_QTY_NOT_ALLOWED', message: 'The quantity does not fit the item stock unit.' });
+    }
 
     let price = scaleRes.isScale ? scaleCalc.unitPrice : rawBasePrice;
     const effectiveQty = scaleRes.isScale ? scaleCalc.qty : uomNorm.qty;
 
-    // 6. QOH Stock Check
-    const qoh = await posItemService.getItemStock(pool, item.InventoryCode, effectiveLoc);
-
     // Check E: Zero Price allowance
     const allowZero = Boolean(item.AllowZeroPrice);
-    if (price <= 0 && !allowZero) {
-      if (String(item.UOM || '').trim().toUpperCase() !== 'KG') {
+    if ((price <= 0 && !allowZero) || item.OpenItem) {
+      if (item.OpenItem || resolveRes.isCarton || String(item.UOM || '').trim().toUpperCase() !== 'KG') {
         return res.status(200).json({
           success: true,
           requiresPricePrompt: true,
@@ -345,6 +364,10 @@ router.post('/lookup', async (req, res) => {
             RetailPrice: 0,
             Price: 0,
             UOM: item.UOM || 'PCS',
+            Qty: effectiveQty,
+            CartonBarcode: resolveRes.cartonBarcode,
+            OpenItem: Boolean(item.OpenItem),
+            AllowZeroPrice: allowZero,
             Stock: qoh !== undefined ? qoh : 0,
             QOH: qoh !== undefined ? qoh : 0,
             NonTaxItem: Boolean(item.NonTaxItem),
@@ -359,12 +382,12 @@ router.post('/lookup', async (req, res) => {
     }
 
     // Negative stock check (when ALLOWNEGATIVESTOCK = 0 and item AllowNegativeStock = 0)
-    if (!billingConfig.allowNegativeStock && !Boolean(item.AllowNegativeStock) && effectiveQty > 0 && effectiveQty > qoh) {
-      return res.status(400).json({
-        success: false,
-        errorCode: 'NEGATIVE_STOCK_NOT_ALLOWED',
-        message: `Negative stock not allowed for ${displayDesc}. Available stock: ${qoh}`,
-      });
+    if (!billingConfig.allowNegativeStock && !Boolean(item.AllowNegativeStock) && effectiveQty > 0) {
+      const inCart = terminalCode ? await posItemService.getCartItemQuantity(pool, terminalCode, item.InventoryCode) : 0;
+      if (inCart + effectiveQty > qoh) {
+        return res.status(400).json({ success: false, errorCode: 'NEGATIVE_STOCK_NOT_ALLOWED',
+          message: `Negative stock not allowed for ${displayDesc}. Available stock: ${qoh}` });
+      }
     }
 
     const allowFraction = uomNorm.allowFraction;
@@ -404,6 +427,7 @@ router.post('/lookup', async (req, res) => {
       quantity: effectiveQty,
       stock: qoh,
       isWeighingScale: scaleRes.isScale,
+      isLiveWeight: Boolean(liveWeight?.weight),
       itemType: scaleCalc.itemType,
       fixedAmount: scaleCalc.fixedAmount,
       item: {
@@ -423,6 +447,7 @@ router.post('/lookup', async (req, res) => {
         FixedAmount: scaleCalc.fixedAmount,
         IsCarton: resolveRes.isCarton,
         CartonQty: resolveRes.cartonQty || 1,
+        CartonBarcode: resolveRes.cartonBarcode,
         CartonPrice: resolveRes.cartonPrice || 0,
         DepartmentCode: item.DepartmentCode,
         CategoryCode: item.CategoryCode,
@@ -595,6 +620,7 @@ router.post('/direct-sku', async (req, res) => {
       overridePrice,
       overrideDesc,
       specialPriceChoice,
+      qtyInBaseUnits = false,
       salesmanCode,
       cashierId,
       locationCode = '',
@@ -619,6 +645,7 @@ router.post('/direct-sku', async (req, res) => {
     const allowScale = configService.get('ALLOWWEIGHINSCALE') !== '0';
     const scaleRes = posItemService.parseWeighingScaleBarcode(unprefixCode, allowScale);
     const resolveRes = await posItemService.resolveInventoryCode(pool, scaleRes.code);
+    if (resolveRes.errorCode) return res.status(400).json({ success: false, ...resolveRes });
 
     if (!resolveRes.resolvedCode) {
       return res.status(404).json({
@@ -629,41 +656,13 @@ router.post('/direct-sku', async (req, res) => {
     }
 
     const item = await posItemService.getInventoryMaster(pool, resolveRes.resolvedCode);
-    if (!item) {
-      return res.status(404).json({
-        success: false,
-        errorCode: 'ITEM_NOT_FOUND',
-        message: 'Invalid SKU Code. Item not found in Inventory.',
-      });
-    }
-
-    // Step 3: Validate item eligibility
-    if (Boolean(item.Discontinued)) {
-      return res.status(400).json({
-        success: false,
-        errorCode: 'ITEM_DISCONTINUED',
-        message: 'Item is Discontinued. Not Allowed to do any Transaction!',
-      });
-    }
-
-    if (Boolean(item.InActive)) {
-      return res.status(400).json({
-        success: false,
-        errorCode: 'ITEM_INACTIVE',
-        message: 'Item is InActive. Not Allowed to do any Transaction!',
-      });
-    }
-
-    if (String(item.Description || '').trim().toUpperCase() === 'BCRS DEPOSIT') {
-      return res.status(400).json({
-        success: false,
-        errorCode: 'BCRS_DEPOSIT_DIRECT',
-        message: 'This Item is for BCRS Deposit. Unable to Scan directly.',
-      });
-    }
+    // Keep the same inactive, discontinued and BCRS restrictions on direct entry.
+    const eligibility = posItemService.getItemEligibilityError(item);
+    if (eligibility) return res.status(eligibility.status).json({ success: false, ...eligibility });
 
     // Resolve terminal LocationCode from DB (tblmaTerminal / tblMaCompany) if not provided
-    const loc = await getDbLocationCode(pool, termCode, locationCode);
+    const loc = await getDbLocationCode(pool, termCode, locationCode, { preferTerminal: true });
+    if (!loc) return res.status(400).json({ success: false, message: 'Stock location could not be resolved for this terminal.' });
 
     // Check voucher vs normal item mixing (frmPos1 L1413-1436)
     const isVoucher = Boolean(item.IsVoucherItem);
@@ -696,7 +695,7 @@ router.post('/direct-sku', async (req, res) => {
     }
 
     // Chilled / Special item prompt (frmPos1 L1687-1702)
-    if (overridePrice === undefined && !scaleRes.isScale && Boolean(item.Chilled) && Number(item.ChilledPrice || 0) > 0) {
+    if (overridePrice === undefined && !scaleRes.isScale && !resolveRes.isCarton && Boolean(item.Chilled) && Number(item.ChilledPrice || 0) > 0) {
       if (specialPriceChoice === 'special') {
         baseUnitPrice = Number(item.ChilledPrice);
       } else if (specialPriceChoice === 'original') {
@@ -722,11 +721,20 @@ router.post('/direct-sku', async (req, res) => {
       }
     }
 
-    const rawQtyBeforeScale = resolveRes.isCarton ? prefixedQty * resolveRes.cartonQty : prefixedQty;
+    // JAVITH 19-12-2026,SuMu: Keep sticker pricing and carton conversion. Wait for a live or manual weight before saving KG items.
+    const liveWeight = await readInventoryWeight(req.body.readScale, item, trimmedSku, unprefixCode, resolveRes, scaleRes);
+    const qoh = await posItemService.getItemStock(pool, item.InventoryCode, loc);
+    if (liveWeight && !liveWeight.weight) {
+      return res.json(pendingWeightResponse(item, displayDesc, baseUnitPrice, qoh, liveWeight.message));
+    }
+
+    const rawQtyBeforeScale = resolveRes.isCarton && !qtyInBaseUnits
+      ? prefixedQty * resolveRes.cartonQty
+      : (liveWeight?.weight ? liveWeight.weight * Math.sign(prefixedQty) : prefixedQty);
     const scaleCalc = posItemService.computeScalePricing(scaleRes, rawQtyBeforeScale, baseUnitPrice);
     const uomNorm = posItemService.normalizeQuantityByUOM(scaleCalc.qty, item.UOM || 'PCS');
 
-    if (uomNorm.decimalRejected) {
+    if (uomNorm.decimalRejected || (resolveRes.isCarton && Math.abs(rawQtyBeforeScale - uomNorm.qty) > 0.00005)) {
       return res.status(400).json({
         success: false,
         errorCode: 'DECIMAL_QTY_NOT_ALLOWED',
@@ -735,20 +743,27 @@ router.post('/direct-sku', async (req, res) => {
     }
 
     const qtyNum = scaleRes.isScale ? scaleCalc.qty : uomNorm.qty;
-    const effectiveItemType = scaleCalc.itemType;
+    // Keep the base-unit stock quantity and identify carton lines separately so a two-decimal display price does not change the carton total.
+    const effectiveItemType = resolveRes.isCarton ? 'CARTON' : scaleCalc.itemType;
     const hasOverridePrice = overridePrice !== undefined && overridePrice !== null && Number(overridePrice) > 0;
     const retailPrice = hasOverridePrice
       ? Number(overridePrice)
       : (scaleRes.isScale ? scaleCalc.unitPrice : baseUnitPrice);
+    // JAVITH 19-12-2026,SuMu: Keep chilled, carton and sticker pricing. Enforce the cashier limit on manual reductions.
+    if (hasOverridePrice && retailPrice < baseUnitPrice) {
+      const limits = await loadCashierLimits(pool, req, termCode);
+      if (!limits) return res.status(401).json({ success: false, message: 'Sign in at this terminal to change prices.' });
+      const floor = minimumPrice(baseUnitPrice, limits.maxPriceChangeAllowed);
+      if (retailPrice < floor) {
+        return res.status(400).json({ success: false, message: `Cashier price change limit exceeded. Minimum price: $${floor.toFixed(2)}.` });
+      }
+    }
     // JAVITH 11-12-2026,SuMu: When Price Change (overridePrice) lowers price below baseUnitPrice, record (baseUnitPrice - retailPrice) * qty as Discount without double-subtracting from Amount.
     const isPriceChangeDiscount = hasOverridePrice && baseUnitPrice > retailPrice;
     const effectiveDiscNum = isPriceChangeDiscount
       ? parseFloat(((baseUnitPrice - retailPrice) * qtyNum).toFixed(2))
       : discNum;
     const allowZero = Boolean(item.AllowZeroPrice);
-
-    // Fetch QOH stock on hand
-    const qoh = await posItemService.getItemStock(pool, item.InventoryCode, loc);
 
     const isOpenItem = Boolean(item.OpenItem);
     // JAVITH 17-12-2026,SuMu: Prompt for Price (move cursor to Price column) when tblInventory.OpenItem = 1 or retailPrice <= 0.
@@ -765,6 +780,7 @@ router.post('/direct-sku', async (req, res) => {
           Stock: qoh !== undefined ? qoh : 0,
           QOH: qoh !== undefined ? qoh : 0,
           Qty: qtyNum,
+          CartonBarcode: resolveRes.cartonBarcode,
           UOM: item.UOM || 'PCS',
           IsFixedPrice: Boolean(item.IsFixedPrice),
         },
@@ -774,16 +790,7 @@ router.post('/direct-sku', async (req, res) => {
 
     // Negative stock validation when ALLOWNEGATIVESTOCK = 0 and item AllowNegativeStock = 0
     if (!billingConfig.allowNegativeStock && !Boolean(item.AllowNegativeStock) && qtyNum > 0) {
-      const stockInCartReq = pool.request();
-      stockInCartReq.input('term', sql.VarChar(20), termCode);
-      stockInCartReq.input('code', sql.VarChar(50), item.InventoryCode);
-      const stockInCartRes = await stockInCartReq.query(`
-        SELECT ISNULL(SUM(Qty), 0) AS InCartQty
-        FROM tblTempSales
-        WHERE UPPER(RTRIM(LTRIM(TerminalCode))) = UPPER(@term)
-          AND UPPER(RTRIM(LTRIM(InventoryCode))) = UPPER(@code)
-      `);
-      const existingQty = Number(stockInCartRes.recordset?.[0]?.InCartQty || 0);
+      const existingQty = await posItemService.getCartItemQuantity(pool, termCode, item.InventoryCode);
       if (existingQty + qtyNum > qoh) {
         return res.status(400).json({
           success: false,
@@ -817,7 +824,7 @@ router.post('/direct-sku', async (req, res) => {
     // Exact frmPos1 subAddtoGrid merge criteria (L4951-4952, L5365):
     // Merge only when NOT weighing scale (ItemType <> '1' and UOM <> 'KG'), same code, same desc, same price, and same sign
     let existing = { recordset: [] };
-    if (effectiveItemType !== '1' && String(item.UOM || '').trim().toUpperCase() !== 'KG') {
+    if (effectiveItemType === 'NORMAL' && String(item.UOM || '').trim().toUpperCase() !== 'KG') {
       const checkReq = pool.request();
       checkReq.input('term', sql.VarChar(20), termCode);
       checkReq.input('code', sql.VarChar(50), invCode);
@@ -831,7 +838,7 @@ router.post('/direct-sku', async (req, res) => {
           AND UPPER(RTRIM(LTRIM(InventoryCode))) = UPPER(@code)
           AND UPPER(RTRIM(LTRIM(ISNULL(Description, '')))) = UPPER(@desc)
           AND ABS(CASE WHEN ISNULL(Charge, 0) > 0 THEN Charge ELSE ISNULL(Price, 0) END - @price) < 0.01
-          AND RTRIM(LTRIM(ISNULL(ItemType, 'NORMAL'))) NOT IN ('1', 'BCRS')
+          AND RTRIM(LTRIM(ISNULL(ItemType, 'NORMAL'))) NOT IN ('1', 'BCRS', 'CARTON')
           AND ((@isNegative = 1 AND Qty < 0) OR (@isNegative = 0 AND Qty > 0))
         ORDER BY TempID DESC
       `);
@@ -976,12 +983,14 @@ router.post('/direct-sku', async (req, res) => {
         Price: retailPrice,
         UOM: item.UOM || 'PCS',
         Stock: qoh,
+        Qty: qtyNum,
         Salesman: effectiveSalesman,
         WebInfo: Boolean(item.WebInfo),
         NonTaxItem: Boolean(item.NonTaxItem),
         OutputTax: gstPerc,
         IsScale: scaleRes.isScale,
         ItemType: effectiveItemType,
+        CartonBarcode: resolveRes.cartonBarcode,
       },
       salesman: effectiveSalesman,
       cartItems,

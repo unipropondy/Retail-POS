@@ -120,6 +120,7 @@ router.post('/receipt', async (req, res) => {
       isVoid,
       isHold,
       isDeposit,
+      openCashDrawer,
       printerName,
       terminalCode,
       template,
@@ -165,15 +166,24 @@ router.post('/receipt', async (req, res) => {
 
     if (pool) {
       try {
-        const compRes = await pool.request().query('SELECT TOP 1 * FROM tblMaCompany');
+        // JAVITH 19-12-2026,SuMu: Keep the receipt templates and load the NEW company header fields used by clsPrint.vb.
+        const compRes = await pool.request().query(`
+          SELECT TOP 1 CompanyName, Address1, Address2, Country, PostalCode, Phone, Fax, TaxRegNo, BizRegNo, TaxType, TaxPerc
+          FROM dbo.tblMaCompany
+          WHERE CompanyCode = '1'
+        `);
         if (compRes.recordset.length > 0) {
           const c = compRes.recordset[0];
           company = {
-            CompanyName: (c.CompanyName || c.Company_Name || '').trim() || company.CompanyName,
-            Address1: (c.Address1 || c.Address_1 || '').trim(),
-            Address2: (c.Address2 || c.Address_2 || '').trim(),
-            TelNo: (c.Phone || c.TelNo || '').trim(),
-            GSTRegNo: (c.TaxRegNo || c.BizRegNo || c.GSTNo || '').trim(),
+            CompanyName: (c.CompanyName || '').trim() || company.CompanyName,
+            Address1: (c.Address1 || '').trim(),
+            Address2: (c.Address2 || '').trim(),
+            Country: (c.Country || '').trim(),
+            PostalCode: (c.PostalCode || '').trim(),
+            TelNo: (c.Phone || '').trim(),
+            Fax: (c.Fax || '').trim(),
+            GSTRegNo: (c.TaxRegNo || '').trim(),
+            BizRegNo: (c.BizRegNo || '').trim(),
             TaxType: String(c.TaxType || 'Z').trim().toUpperCase(),
             TaxPerc: Number(c.TaxPerc || 0),
           };
@@ -183,7 +193,9 @@ router.post('/receipt', async (req, res) => {
       }
     }
 
-    const receiptBuffer = buildSaleReceipt({
+    const paymentLines = payments || [{ mode: 'CASH', amount: grandTotal }];
+    // JAVITH 19-12-2026,SuMu: Keep configured print copies and open the drawer only for the first original cash receipt.
+    const receipt = {
       company,
       billNo: billNo || 'INV-00000',
       date: date || new Date(),
@@ -201,8 +213,8 @@ router.post('/receipt', async (req, res) => {
       taxPerc: taxPerc !== undefined ? Number(taxPerc) : Number(company.TaxPerc || 0),
       roundOff: Number(roundOff) || 0,
       grandTotal: grandTotal || 0,
-      payments: payments || [{ mode: 'CASH', amount: grandTotal }],
-      tendered: tendered || grandTotal,
+      payments: paymentLines,
+      tendered: tendered ?? grandTotal,
       change: change || 0,
       customerCode: customerCode || '',
       customerName: customerName || '',
@@ -210,13 +222,18 @@ router.post('/receipt', async (req, res) => {
       terminalInfo,
       isReprint: Boolean(isReprint),
       isVoid: Boolean(isVoid),
+      isDeposit: Boolean(isDeposit),
       template: template || undefined,
-      kickDrawerOnCash: true,
-    });
+    };
+    const kickDrawerOnFirstCopy = openCashDrawer !== false && !isReprint && !isVoid && !isHold && paymentLines.some((line) =>
+      String(line.mode ?? line.payMode).trim().toUpperCase() === 'CASH' && Number(line.amount) !== 0);
 
-    // JAVITH 15-12-2026,SuMu: Spool asynchronously with pre-compiled DLL so payment/POS UI never stalls after checkout.
+    // Keep asynchronous Windows spooling and report a failed copy instead of returning an unconditional success.
     for (let copyIdx = 0; copyIdx < copyCount; copyIdx++) {
-      sendRawToPrinterAsync(targetPrinter, receiptBuffer).catch(() => {});
+      const receiptBuffer = buildSaleReceipt({ ...receipt, kickDrawerOnCash: copyIdx === 0 && kickDrawerOnFirstCopy });
+      if (!await sendRawToPrinterAsync(targetPrinter, receiptBuffer)) {
+        throw new Error(`Printer did not accept copy ${copyIdx + 1} of ${copyCount}.`);
+      }
     }
 
     return res.status(200).json({

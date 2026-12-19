@@ -158,6 +158,7 @@ export function computePosSummary(
     gst?: number;
     gstPrec?: number;
     nonTaxItem?: boolean;
+    itemType?: string;
   }>,
   billDiscount = 0,
   billingConfig: BillingConfig = DEFAULT_BILLING_CONFIG,
@@ -180,7 +181,8 @@ export function computePosSummary(
     const nonTax = Boolean(row.nonTaxItem);
     const rowGstPrec = nonTax ? 0 : Number(row.gstPrec ?? 0);
 
-    totalValue += qty * price;
+    // JAVITH 19-12-2026,SuMu: Keep the server's exact carton amount in the bill summary.
+    totalValue += row.itemType === 'CARTON' ? amt + disc : qty * price;
     totalQty += qty;
     lineNetSum += amt;
     detailDiscount += disc;
@@ -197,19 +199,20 @@ export function computePosSummary(
   let nGST = 0;
   let rawNetTotal = subTotalAfterBillDisc;
 
+  // JAVITH 19-12-2026,SuMu: Keep the sale formulas and include signed GST on returns and exchanges.
   if (gstType === 'I') {
-    if (safeBillDisc === 0 && itemGstSum > 0) {
+    if (safeBillDisc === 0 && itemGstSum !== 0) {
       nGST = itemGstSum;
-    } else if (taxableLineNetSum > 0 && lineNetSum !== 0) {
+    } else if (taxableLineNetSum !== 0 && lineNetSum !== 0) {
       const ratio = subTotalAfterBillDisc / lineNetSum;
       const weightedTaxable = taxableLineNetSum * ratio;
       nGST = gstPerc > 0 ? (weightedTaxable * gstPerc) / (100 + gstPerc) : itemGstSum * ratio;
     }
     rawNetTotal = subTotalAfterBillDisc;
   } else if (gstType === 'E') {
-    if (safeBillDisc === 0 && itemGstSum > 0) {
+    if (safeBillDisc === 0 && itemGstSum !== 0) {
       nGST = itemGstSum;
-    } else if (taxableLineNetSum > 0 && lineNetSum !== 0) {
+    } else if (taxableLineNetSum !== 0 && lineNetSum !== 0) {
       const ratio = subTotalAfterBillDisc / lineNetSum;
       const weightedTaxable = taxableLineNetSum * ratio;
       nGST = gstPerc > 0 ? (weightedTaxable * gstPerc) / 100 : itemGstSum * ratio;

@@ -188,6 +188,7 @@ async function loadCompanyBillingConfig(pool) {
   }
 
   try {
+    // JAVITH 19-12-2026,SuMu: Keep the NEW company row selected by frmSignOn.vb and the existing sales header procedures.
     const [compRes, paramMaster] = await Promise.all([
       pool.request().query(`
         SELECT TOP 1
@@ -199,6 +200,7 @@ async function loadCompanyBillingConfig(pool) {
           ISNULL(MaxPriceChangeAllowed, 100) AS MaxPriceChangeAllowed,
           RTRIM(LTRIM(ISNULL(LocationCode, ''))) AS LocationCode
         FROM tblMaCompany
+        WHERE CompanyCode = '1'
       `),
       loadParamMaster(pool),
     ]);

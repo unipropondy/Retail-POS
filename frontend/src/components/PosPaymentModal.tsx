@@ -32,6 +32,11 @@ export interface SplitPaymentLine {
   slipNo?: string;
 }
 
+// JAVITH 19-12-2026,SuMu: Keep the configured payment names and require the external terminal's approval reference for digital tenders.
+export function requiresExternalPaymentReference(payMode: string) {
+  return /NETS|PAY\s*NOW|PAYWAY|CASH\s*CARD|FLASH\s*PAY|AMEX|MASTER|VISA|DINERS|EZ\s*LINK|MSWIPE|YEAH\s*PAY|\b(?:CARD|CDC|QR|UPI)\b/i.test(payMode);
+}
+
 // JAVITH 02-12-2026,SuMu, Bavani 02-12-2026,SuMu: Voucher redemption structures (frmPayingMode.vb / frmVoucher.vb parity)
 export interface VoucherDiscountSelection {
   voucherCode: string;
@@ -66,6 +71,8 @@ interface PosPaymentModalProps {
   visible: boolean;
   onClose: () => void;
   grandTotal: number;
+  hasItems: boolean;
+  getBillTotalAfterVoucherDiscount: (discount: number) => number;
   availablePayModes: Array<{ PayMode: string; Description?: string; isVoucher?: boolean; isMember?: boolean }>;
   defaultPayMode?: string;
   customerCode?: string;
@@ -82,11 +89,12 @@ interface PosPaymentModalProps {
     changeDue: number
   ) => Promise<void>;
   onLoadDeposit?: (depositNo: string) => Promise<void>;
+  onPrintDeposit?: (depositNo: string) => Promise<void>;
+  onCancelDeposit?: (depositNo: string) => void;
   onRequestCustomerSelect?: () => void;
+  // JAVITH 19-12-2026,SuMu: Keep slip numbers and voucher selections. The shared sale handler derives tender and change from the payment lines.
   onCompleteSale: (
     payments: SplitPaymentLine[],
-    totalTendered: number,
-    changeDue: number,
     shouldPrintReceipt: boolean,
     voucherPayload?: VoucherRedemptionPayload
   ) => Promise<void>;
@@ -96,6 +104,8 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
   visible,
   onClose,
   grandTotal,
+  hasItems,
+  getBillTotalAfterVoucherDiscount,
   availablePayModes,
   defaultPayMode = 'CASH',
   customerCode = 'CASH',
@@ -108,6 +118,8 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
   activeDepositPaid = 0,
   onSaveAsDeposit,
   onLoadDeposit,
+  onPrintDeposit,
+  onCancelDeposit,
   onRequestCustomerSelect,
   onCompleteSale,
 }) => {
@@ -188,7 +200,7 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
   const depositAlreadyPaid = Number(activeDepositPaid || 0);
   const payableTotal = Math.max(
     0,
-    parseFloat((grandTotal - nonPaymodeVoucherDiscount - depositAlreadyPaid).toFixed(2))
+    parseFloat((getBillTotalAfterVoucherDiscount(nonPaymodeVoucherDiscount) - depositAlreadyPaid).toFixed(2))
   );
 
   // Derived Calculations
@@ -347,7 +359,8 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
     const nextNonPaymodeDisc = parseFloat(
       ((!hasRegularVoucherPaymode ? regTot : 0) + (!hasMemberVoucherPaymode ? memTot : 0)).toFixed(2)
     );
-    const nextPayable = Math.max(0, parseFloat((grandTotal - nextNonPaymodeDisc).toFixed(2)));
+    // JAVITH 19-12-2026,SuMu: Keep voucher pay modes and discounts while applying the paid deposit to the auto-filled tender.
+    const nextPayable = Math.max(0, parseFloat((getBillTotalAfterVoucherDiscount(nextNonPaymodeDisc) - depositAlreadyPaid).toFixed(2)));
     const remainingCashOrSelected = Math.max(
       0,
       parseFloat((nextPayable - (hasRegularVoucherPaymode ? regTot : 0) - (hasMemberVoucherPaymode ? memTot : 0)).toFixed(2))
@@ -376,6 +389,8 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
   };
 
   const handleClearVouchers = () => {
+    // Keep manually edited lines and restore the amount still due after the deposit.
+    const payableWithoutVouchers = Math.max(0, parseFloat((grandTotal - depositAlreadyPaid).toFixed(2)));
     setVoucherError(null);
     setRegularVoucherRows(prev => prev.map(r => ({ ...r, denomination: 0, voucherTotal: 0 })));
     setMemberVoucherRows(prev => prev.map(r => ({ ...r, denomination: 0, voucherTotal: 0, usagePoints: 0 })));
@@ -387,12 +402,12 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
           return { ...line, amount: 0, userEdited: false };
         }
         if (i === selectedPayModeIdx && !line.userEdited) {
-          return { ...line, amount: grandTotal, userEdited: false };
+          return { ...line, amount: payableWithoutVouchers, userEdited: false };
         }
         return line;
       })
     );
-    setActiveInputString(grandTotal.toFixed(2));
+    setActiveInputString(payableWithoutVouchers.toFixed(2));
     replaceOnNextKeyRef.current = true;
     setShowVoucherPanel(false);
   };
@@ -620,10 +635,28 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
   // Final Checkout Save (F4 = Print, F5 = Without Print)
   const handleSave = async (shouldPrint: boolean) => {
     if (isSubmitting) return;
+    if (!hasItems) {
+      setValidationError('Add an item or load a deposit before saving.');
+      return;
+    }
+    const missingApproval = payLines.find((line) => line.amount > 0 &&
+      requiresExternalPaymentReference(line.payMode) && !line.slipNo?.trim());
+    if (missingApproval) {
+      setValidationError(`Confirm ${missingApproval.payMode} on the payment terminal and enter its approval reference.`);
+      return;
+    }
 
     // JAVITH 02-12-2026,SuMu: Kept standard full-bill validation for normal/deposit-conversion sales;
     // when Save as Deposit mode is active, allow partial advance deposit > $0 via sp_DepositPayModeDetail.
     if (isDepositMode) {
+      if (activeDepositNo) {
+        setValidationError('Complete or clear the loaded deposit before saving a new advance.');
+        return;
+      }
+      if (appliedVoucherDiscounts.length || appliedMemberVouchers.length || payLines.some(p => p.amount > 0 && (p.isVoucher || p.isMember))) {
+        setValidationError('Apply vouchers on the final invoice after recalling the deposit.');
+        return;
+      }
       if (totalPaid <= 0) {
         setValidationError('Deposit amount must be greater than $0.00.');
         return;
@@ -705,7 +738,8 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
                 : 'Voucher Redemption',
           }
         : undefined;
-      await onCompleteSale(activePayments, totalPaid, changeDue, shouldPrint, voucherPayload);
+      // Keep the modal checks and pass the actual payment amounts to the common checkout path.
+      await onCompleteSale(activePayments, shouldPrint, voucherPayload);
     } catch (err: any) {
       console.error('POS Payment completion error:', err);
       setValidationError(err.message || 'Failed to complete sale. Please try again.');
@@ -1421,13 +1455,32 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
                           <TouchableOpacity
                             style={styles.voucherApplyBtn}
                             onPress={async () => {
-                              await onLoadDeposit(dep.DepositNo);
-                              setShowDepositPanel(false);
+                              try {
+                                await onLoadDeposit(dep.DepositNo);
+                                setShowDepositPanel(false);
+                              } catch (error) {
+                                setDepositError(error instanceof Error ? error.message : 'Could not load the deposit.');
+                              }
                             }}
                           >
                             <Text style={styles.voucherApplyBtnText}>Load Deposit</Text>
                           </TouchableOpacity>
                         ) : null}
+                        {onPrintDeposit && (
+                          <TouchableOpacity style={styles.voucherClearBtn} onPress={() => {
+                            void onPrintDeposit(dep.DepositNo).catch((error) => setDepositError(error.message));
+                          }}>
+                            <Text style={styles.voucherClearBtnText}>Reprint</Text>
+                          </TouchableOpacity>
+                        )}
+                        {onCancelDeposit && (
+                          <TouchableOpacity style={styles.voucherClearBtn} onPress={() => {
+                            setShowDepositPanel(false);
+                            onCancelDeposit(dep.DepositNo);
+                          }}>
+                            <Text style={styles.voucherClearBtnText}>Cancel Deposit</Text>
+                          </TouchableOpacity>
+                        )}
                       </View>
                     ))}
                   </ScrollView>

@@ -821,6 +821,9 @@ router.get("/void-receipt/:invoiceNo", async (req, res) => {
 //   - Line items from tblPOSSalesDetailCur or vwSalesDetail
 //   - Payments from tblPOSPayModeDetailCur or vw_POS_PayModeDetail
 // ------------------------------------------------------------------------------
+// JAVITH 19-12-2026,SuMu: Keep the saved bill detail response and hide the checkout retry marker from the cashier's remarks.
+const { stripCheckoutMarker } = require('../services/checkoutAttempt');
+
 router.get("/:invoiceNo", async (req, res) => {
   try {
     const pool = await getPool();
@@ -1159,7 +1162,7 @@ router.get("/:invoiceNo", async (req, res) => {
         locationCode: header.LocationCode,
         totalLines: Number(header.TotalLines || items.length),
         roundOff: Number(header.RoundOff || 0),
-        remarks: header.Remarks || "",
+        remarks: stripCheckoutMarker(header.Remarks),
         delivered: header.Delivered || "",
         accFlag: header.AccFlag || "",
         shiftNo: header.ShiftNo,

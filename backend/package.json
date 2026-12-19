@@ -5,6 +5,8 @@
   "main": "server.js",
   "scripts": {
     "test-db": "node test-db.js",
+    "test:checkout": "node --test tests/checkout.test.js",
+    "test:inventory": "node --test tests/inventory.test.js",
     "start": "node server.js"
   },
   "dependencies": {

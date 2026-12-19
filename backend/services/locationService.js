@@ -27,9 +27,10 @@ const CACHE_TTL_MS = 5 * 60 * 1000;
  * @param {string} [providedLocation] - Optional location passed by client
  * @returns {Promise<string>} Clean resolved LocationCode from DB
  */
-async function getDbLocationCode(pool, terminalCode = '', providedLocation = '') {
+async function getDbLocationCode(pool, terminalCode = '', providedLocation = '', { preferTerminal = false } = {}) {
   const cleanProvided = String(providedLocation || '').trim();
-  if (cleanProvided) {
+  // JAVITH 19-12-2026,SuMu: Keep the supplied-location behavior for existing callers. Stock callers can prefer the configured till location.
+  if (cleanProvided && !preferTerminal) {
     return cleanProvided;
   }
 
@@ -54,9 +55,12 @@ async function getDbLocationCode(pool, terminalCode = '', providedLocation = '')
         return termRes.recordset[0].LocationCode;
       }
     } catch (e) {
+      if (preferTerminal) throw e;
       console.warn('⚠️ [LOCATION SERVICE] Terminal lookup warning:', e.message);
     }
   }
+
+  if (cleanProvided) return cleanProvided;
 
   // 2. Return cached DB default location if still fresh
   const now = Date.now();
@@ -84,6 +88,9 @@ async function getDbLocationCode(pool, terminalCode = '', providedLocation = '')
   } catch (e) {
     console.warn('⚠️ [LOCATION SERVICE] tblMaCompany lookup warning:', e.message);
   }
+
+  // Inventory writes need a till, session or company location rather than an arbitrary active branch.
+  if (preferTerminal) return '';
 
   // 4. Resolve from tblmaLocation
   try {
