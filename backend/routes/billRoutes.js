@@ -569,9 +569,28 @@ router.get("/transactions", async (req, res) => {
 
     const uniqueHeaders = Array.from(headerMap.values());
 
+    // JAVITH 19-12-2026,SuMu: Load tblMaTerminal.ShowCompTotal so ViewBill only shows OVERALL TOTAL when ShowCompTotal = 1
+    let showCompTotal = false;
+    const activeTermCode = String(req.query.terminalCode || "").trim();
+    if (activeTermCode) {
+      try {
+        const termReq = pool.request();
+        termReq.input("term", sql.VarChar(50), activeTermCode);
+        const termRes = await termReq.query(
+          "SELECT TOP 1 ISNULL(ShowCompTotal, 0) AS ShowCompTotal FROM tblMaTerminal WHERE RTRIM(LTRIM(TerminalCode)) = @term"
+        );
+        if (termRes.recordset.length > 0) {
+          showCompTotal = Boolean(Number(termRes.recordset[0].ShowCompTotal));
+        }
+      } catch (termErr) {
+        console.warn("⚠️ [BILL TRANSACTIONS] Failed to load ShowCompTotal:", termErr.message);
+      }
+    }
+
     return res.status(200).json({
       success: true,
       count: uniqueHeaders.length,
+      showCompTotal,
       transactions: uniqueHeaders,
     });
   } catch (err) {

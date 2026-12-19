@@ -120,6 +120,8 @@ export default function ViewBillModal({
   const [isAllSales, setIsAllSales] = useState<boolean>(false);
   // JAVITH 10-12-2026,SuMu: Default Date Filter checkbox to checked (true) when View Bill opens.
   const [useDateFilter, setUseDateFilter] = useState<boolean>(true);
+  // JAVITH 19-12-2026,SuMu: Show OVERALL TOTAL only when tblMaTerminal.ShowCompTotal = 1
+  const [showCompTotal, setShowCompTotal] = useState<boolean>(false);
 
   const todayStr = useMemo(() => new Date().toISOString().split("T")[0], []);
   const [fromDate, setFromDate] = useState<string>(todayStr);
@@ -220,6 +222,7 @@ export default function ViewBillModal({
       const data = await res.json();
 
       if (res.ok && data.success && Array.isArray(data.transactions)) {
+        setShowCompTotal(Boolean(data.showCompTotal));
         setTransactions(data.transactions);
         if (data.transactions.length > 0) {
           // If a specific invoice should be preserved/selected (e.g. after member update), select it
@@ -1440,16 +1443,18 @@ export default function ViewBillModal({
               </TouchableOpacity>
             </View>
 
-            {/* Center: Overall Total Display */}
-            <View style={styles.vbBottomCenterCol}>
-              <Text style={styles.vbTotalAmountLabel}>OVERALL TOTAL</Text>
-              <View style={styles.vbTotalAmountBadge}>
-                <Text style={styles.vbTotalAmountCurrency}>$</Text>
-                <Text style={styles.vbTotalAmountValue}>
-                  {totalGridAmount.toFixed(2)}
-                </Text>
+            {/* Center: Overall Total Display (only when tblMaTerminal.ShowCompTotal = 1) */}
+            {showCompTotal && (
+              <View style={styles.vbBottomCenterCol}>
+                <Text style={styles.vbTotalAmountLabel}>OVERALL TOTAL</Text>
+                <View style={styles.vbTotalAmountBadge}>
+                  <Text style={styles.vbTotalAmountCurrency}>$</Text>
+                  <Text style={styles.vbTotalAmountValue}>
+                    {totalGridAmount.toFixed(2)}
+                  </Text>
+                </View>
               </View>
-            </View>
+            )}
 
             {/* Right Side: Print Receipt & Exit */}
             <View style={styles.vbBottomRightCol}>
