@@ -7,7 +7,10 @@
 
 const express = require('express');
 const router = express.Router();
+const crypto = require('crypto');
 const { getPool, sql } = require('../config/db');
+// JAVITH 18-12-2026,SuMu: Track short-lived admin edit sessions for Settlement cash denomination edits
+const settlementEditSessions = new Map();
 const { resolveDynamicLocation } = require('../services/paramService');
 const { sendRawToPrinter, getActiveReceiptPrinter } = require('../utils/rawPrinter');
 const { buildSettlementReceipt, buildDayEndReceipt } = require('../utils/receiptBuilder');
@@ -430,8 +433,24 @@ router.post('/save', async (req, res) => {
       cashierId,
       denominations,
       payModes,
-      expenseAmount
+      expenseAmount,
+      denominationsEdited,
+      editToken
     } = req.body;
+
+    // JAVITH 18-12-2026,SuMu: Require valid backend admin editToken when cash denominations were edited
+    if (denominationsEdited) {
+      const session = editToken ? settlementEditSessions.get(editToken) : null;
+      if (!session || session.expiresAt < Date.now()) {
+        if (editToken) settlementEditSessions.delete(editToken);
+        return res.status(403).json({
+          success: false,
+          message: 'Unauthorized: Admin authentication required to edit cash denominations.',
+        });
+      }
+      console.log(`🔐 [SETTLEMENT ADMIN EDIT] Admin '${session.adminUser}' authorized denomination save for terminal ${terminalCode}`);
+      settlementEditSessions.delete(editToken);
+    }
 
     if (!terminalCode || !cashierId) {
       return res.status(400).json({ success: false, message: 'TerminalCode and CashierId are required.' });
@@ -1047,6 +1066,49 @@ router.post('/day-end/print', async (req, res) => {
     });
   } catch (err) {
     console.error('❌ [DAY END PRINT ERROR]:', err);
+    return res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+/**
+ * JAVITH 18-12-2026,SuMu: POST /api/settlement/verify-admin
+ * Verifies admin password against tblMausermaster and issues a short-lived editToken
+ */
+router.post('/verify-admin', async (req, res) => {
+  try {
+    const pool = await getPool();
+    if (!pool) return res.status(503).json({ success: false, message: 'Database unreachable' });
+
+    const { adminPassword } = req.body;
+    if (!adminPassword || !String(adminPassword).trim()) {
+      return res.status(400).json({ success: false, message: 'Admin password is required.' });
+    }
+
+    const reqAuth = pool.request();
+    reqAuth.input('pwd', sql.VarChar(50), String(adminPassword).trim());
+
+    const result = await reqAuth.query(`
+      SELECT TOP 1 RTRIM(LTRIM(UserName)) AS UserName, RTRIM(LTRIM(UserGroupCode)) AS UserGroupCode, IsAdmin
+      FROM tblMausermaster
+      WHERE (Password = @pwd OR LTRIM(RTRIM(Password)) = @pwd)
+        AND (IsAdmin = 1 OR UPPER(RTRIM(LTRIM(UserGroupCode))) = 'ADMIN')
+    `);
+
+    if (result.recordset.length === 0) {
+      return res.status(401).json({ success: false, authorized: false, message: 'Invalid Admin password.' });
+    }
+
+    const adminUser = result.recordset[0].UserName;
+    const editToken = crypto.randomUUID();
+    settlementEditSessions.set(editToken, {
+      adminUser,
+      expiresAt: Date.now() + 15 * 60 * 1000,
+    });
+
+    console.log(`🔐 [SETTLEMENT ADMIN AUTH] Admin '${adminUser}' unlocked denomination edit mode.`);
+    return res.status(200).json({ success: true, authorized: true, adminUser, editToken });
+  } catch (err) {
+    console.error('❌ [SETTLEMENT VERIFY-ADMIN ERROR]:', err.message);
     return res.status(500).json({ success: false, message: err.message });
   }
 });

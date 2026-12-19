@@ -8927,6 +8927,45 @@ export default function PosBillingScreen({
             <View style={styles.menuGridContainer}>
               {/* Row 1 */}
               <View style={styles.menuGridRow}>
+                {/* JAVITH 18-12-2026,SuMu: Moved F1 RePrint to first position before F3 Void Bill for F-key order */}
+                {/* F1 RePrint */}
+                <TouchableOpacity
+                  style={[styles.menuGridTile, styles.tileEmerald]}
+                  onPress={() => {
+                    setShowMoreMenuModal(false);
+                    handleF1Reprint();
+                  }}
+                  activeOpacity={0.8}
+                >
+                  <View style={styles.menuGridTileTop}>
+                    <MaterialCommunityIcons
+                      name="printer-outline"
+                      size={20}
+                      color="#059669"
+                    />
+                    <View
+                      style={[
+                        styles.menuGridKeyPill,
+                        { backgroundColor: "#d1fae5" },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.menuGridKeyPillText,
+                          { color: "#047857" },
+                        ]}
+                      >
+                        F1
+                      </Text>
+                    </View>
+                  </View>
+                  <Text
+                    style={[styles.menuGridTileLabel, { color: "#064e3b" }]}
+                  >
+                    RePrint
+                  </Text>
+                </TouchableOpacity>
+
                 {/* F3 Void Bill */}
                 <TouchableOpacity
                   style={[styles.menuGridTile, styles.tileRed]}
@@ -9050,43 +9089,6 @@ export default function PosBillingScreen({
                   </Text>
                 </TouchableOpacity>
 
-                {/* F1 RePrint */}
-                <TouchableOpacity
-                  style={[styles.menuGridTile, styles.tileEmerald]}
-                  onPress={() => {
-                    setShowMoreMenuModal(false);
-                    handleF1Reprint();
-                  }}
-                  activeOpacity={0.8}
-                >
-                  <View style={styles.menuGridTileTop}>
-                    <MaterialCommunityIcons
-                      name="printer-outline"
-                      size={20}
-                      color="#059669"
-                    />
-                    <View
-                      style={[
-                        styles.menuGridKeyPill,
-                        { backgroundColor: "#d1fae5" },
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.menuGridKeyPillText,
-                          { color: "#047857" },
-                        ]}
-                      >
-                        F1
-                      </Text>
-                    </View>
-                  </View>
-                  <Text
-                    style={[styles.menuGridTileLabel, { color: "#064e3b" }]}
-                  >
-                    RePrint
-                  </Text>
-                </TouchableOpacity>
               </View>
 
               {/* Row 2 */}

@@ -85,6 +85,8 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
   const [payModes, setPayModes] = useState<PayModeItem[]>([]);
   const [creditSales, setCreditSales] = useState<CreditSalesItem[]>([]);
   const [expenseTotal, setExpenseTotal] = useState<number>(0);
+  // JAVITH 18-12-2026,SuMu: Track Customer Receipt (Credit Receipt) total from /api/settlement/init
+  const [creditReceiptTotal, setCreditReceiptTotal] = useState<number>(0);
 
   // Active Tab/View
   const [activeTab, setActiveTab] = useState<'settlement' | 'creditSales' | 'summary'>('settlement');
@@ -112,9 +114,62 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
     type: 'success' | 'error' | 'info';
   }>({ visible: false, title: '', message: '', type: 'info' });
 
+  // JAVITH 18-12-2026,SuMu: Admin-authorized Edit Mode state for Cash Denominations
+  const [isDenomEditMode, setIsDenomEditMode] = useState(false);
+  const [denomEditToken, setDenomEditToken] = useState<string | null>(null);
+  const [denomEdited, setDenomEdited] = useState(false);
+  const [denomBackup, setDenomBackup] = useState<DenominationItem[] | null>(null);
+  const [showAdminAuthModal, setShowAdminAuthModal] = useState(false);
+  const [adminPasswordInput, setAdminPasswordInput] = useState('');
+  const [adminAuthError, setAdminAuthError] = useState('');
+  const [adminAuthLoading, setAdminAuthLoading] = useState(false);
+
+  const handleVerifyAdminForEdit = async () => {
+    if (!adminPasswordInput.trim()) {
+      setAdminAuthError('Please enter Admin password.');
+      return;
+    }
+    setAdminAuthLoading(true);
+    setAdminAuthError('');
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/settlement/verify-admin`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ adminPassword: adminPasswordInput.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.authorized) {
+        setAdminAuthError(data.message || 'Invalid Admin password.');
+        return;
+      }
+      setDenomBackup(denominations.map((d) => ({ ...d })));
+      setDenomEditToken(data.editToken);
+      setIsDenomEditMode(true);
+      setDenomEdited(true);
+      setShowAdminAuthModal(false);
+      setAdminPasswordInput('');
+      setAdminAuthError('');
+    } catch (err: any) {
+      setAdminAuthError(err?.message || 'Failed to verify Admin password.');
+    } finally {
+      setAdminAuthLoading(false);
+    }
+  };
+
+  const handleCancelDenomEdit = () => {
+    if (denomBackup) {
+      setDenominations(denomBackup);
+    }
+    setIsDenomEditMode(false);
+    setDenomEditToken(null);
+    setDenomEdited(false);
+    setDenomBackup(null);
+  };
+
   // Handle Touch Numpad press
   const handleKeypadPress = (val: string) => {
     if (activeInputType === 'denom' && activeInputIndex >= 0) {
+      if (!isDenomEditMode) return;
       // JAVITH 05-12-2026,SuMu: Use qtyText so decimal points (e.g. '0.5', '1.25', '2.50') are preserved during keypad entry.
       const denomItem = denominations[activeInputIndex];
       const current = denomItem?.qty || 0;
@@ -276,6 +331,7 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
 
       setIsExistingSettlement(data.isExistingSettlement);
       setExpenseTotal(data.expenseTotal || 0);
+      setCreditReceiptTotal(data.creditReceiptTotal || 0);
 
       // Denominations
       const denoms: DenominationItem[] = (data.denominations || []).map((d: any) => ({
@@ -476,7 +532,9 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
             cashierId: cashierId.trim(),
             denominations,
             payModes,
-            expenseAmount: expenseTotal
+            expenseAmount: expenseTotal,
+            denominationsEdited: denomEdited,
+            editToken: denomEditToken,
           })
         });
 
@@ -775,6 +833,12 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
                     <Text style={[styles.metaValue, { color: '#C62828' }]}>${expenseTotal.toFixed(2)}</Text>
                   </View>
                 )}
+                {creditReceiptTotal > 0 && (
+                  <View style={styles.metaItem}>
+                    <Text style={styles.metaLabel}>CUST RECEIPT:</Text>
+                    <Text style={[styles.metaValue, { color: '#0369a1' }]}>${creditReceiptTotal.toFixed(2)}</Text>
+                  </View>
+                )}
 
                 {/* Tab switcher & Keypad Toggle */}
                 <View style={styles.tabBar}>
@@ -904,6 +968,38 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
                       <View style={styles.sectionHeader}>
                         <MaterialCommunityIcons name="cash-multiple" size={18} color="#7A0C2E" />
                         <Text style={styles.sectionTitle} numberOfLines={1}>1. Cash Denominations</Text>
+                        {!isDenomEditMode ? (
+                          <TouchableOpacity
+                            onPress={() => {
+                              setAdminPasswordInput('');
+                              setAdminAuthError('');
+                              setShowAdminAuthModal(true);
+                            }}
+                            style={{
+                              backgroundColor: '#7A0C2E',
+                              paddingHorizontal: 10,
+                              paddingVertical: 4,
+                              borderRadius: 6,
+                              marginRight: 8,
+                            }}
+                            activeOpacity={0.8}
+                          >
+                            <Text style={{ color: '#fff', fontSize: 12, fontWeight: '700' }}>EDIT</Text>
+                          </TouchableOpacity>
+                        ) : (
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginRight: 8 }}>
+                            <View style={{ backgroundColor: '#FEF3C7', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, borderWidth: 1, borderColor: '#F59E0B' }}>
+                              <Text style={{ color: '#92400E', fontSize: 11, fontWeight: '700' }}>EDIT MODE</Text>
+                            </View>
+                            <TouchableOpacity
+                              onPress={handleCancelDenomEdit}
+                              style={{ backgroundColor: '#E5E7EB', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6 }}
+                              activeOpacity={0.8}
+                            >
+                              <Text style={{ color: '#374151', fontSize: 11, fontWeight: '700' }}>Cancel Edit</Text>
+                            </TouchableOpacity>
+                          </View>
+                        )}
                         <View style={styles.denomTotalBadge}>
                           <Text style={styles.denomTotalBadgeText}>
                             Total Cash: ${totalCashDenominations.toFixed(2)}
@@ -934,8 +1030,10 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
                               <TextInput
                                 style={[
                                   styles.qtyInput,
+                                  !isDenomEditMode && { backgroundColor: '#F3F4F6', color: '#4B5563' },
                                   activeInputType === 'denom' && activeInputIndex === idx && styles.inputHighlight,
                                 ]}
+                                editable={isDenomEditMode}
                                 keyboardType="numeric"
                                 value={denom.qtyText !== undefined ? denom.qtyText : (denom.qty > 0 ? String(denom.qty) : '')}
                                 placeholder="0"
@@ -1280,6 +1378,71 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
                   activeOpacity={0.7}
                 >
                   <Text style={styles.dialogConfirmBtnText}>OK</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        </Modal>
+
+        {/* JAVITH 18-12-2026,SuMu: Admin Authentication Modal for Cash Denomination Edit Mode */}
+        <Modal
+          visible={showAdminAuthModal}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setShowAdminAuthModal(false)}
+        >
+          <View style={styles.dialogBackdrop}>
+            <View style={[styles.dialogCard, { maxWidth: 380, width: '90%' }]}>
+              <Text style={styles.dialogTitle}>Admin Authorization</Text>
+              <Text style={[styles.dialogMessage, { marginBottom: 12 }]}>
+                Enter Admin password to edit Cash Denominations.
+              </Text>
+              <TextInput
+                style={{
+                  borderWidth: 1,
+                  borderColor: adminAuthError ? '#dc2626' : '#d1d5db',
+                  borderRadius: 8,
+                  paddingHorizontal: 12,
+                  paddingVertical: 10,
+                  fontSize: 15,
+                  backgroundColor: '#fff',
+                  marginBottom: 8,
+                }}
+                placeholder="Admin Password"
+                secureTextEntry
+                autoFocus
+                value={adminPasswordInput}
+                onChangeText={(t) => {
+                  setAdminPasswordInput(t);
+                  if (adminAuthError) setAdminAuthError('');
+                }}
+                onSubmitEditing={handleVerifyAdminForEdit}
+              />
+              {!!adminAuthError && (
+                <Text style={{ color: '#dc2626', fontSize: 12, marginBottom: 8 }}>
+                  {adminAuthError}
+                </Text>
+              )}
+              <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10, marginTop: 8 }}>
+                <TouchableOpacity
+                  style={styles.dialogCancelBtn}
+                  onPress={() => {
+                    setShowAdminAuthModal(false);
+                    setAdminPasswordInput('');
+                    setAdminAuthError('');
+                  }}
+                  disabled={adminAuthLoading}
+                >
+                  <Text style={styles.dialogCancelBtnText}>Cancel</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.dialogConfirmBtn}
+                  onPress={handleVerifyAdminForEdit}
+                  disabled={adminAuthLoading}
+                >
+                  <Text style={styles.dialogConfirmBtnText}>
+                    {adminAuthLoading ? 'Verifying...' : 'Confirm'}
+                  </Text>
                 </TouchableOpacity>
               </View>
             </View>
