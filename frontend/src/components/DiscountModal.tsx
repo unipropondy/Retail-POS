@@ -25,6 +25,7 @@ import {
   ActivityIndicator,
   Modal,
   Platform,
+  useWindowDimensions,
 } from "react-native";
 import { Feather, MaterialCommunityIcons } from "@expo/vector-icons";
 
@@ -40,12 +41,17 @@ interface DiscountModalProps {
   initialDiscountAmount?: number;
   cashierSessionToken?: string;
   backendUrl: string;
-  onSaveDiscount: (discountAmount: number, discountPerc: number, reason: string, reasonCode?: string) => void;
+  onSaveDiscount: (
+    discountAmount: number,
+    discountPerc: number,
+    reason: string,
+    reasonCode?: string,
+  ) => void;
   onCancelDiscount: () => void;
   showAlert: (
     title: string,
     message: string,
-    type?: "success" | "warning" | "error" | "info"
+    type?: "success" | "warning" | "error" | "info",
   ) => void;
 }
 
@@ -63,9 +69,15 @@ export const DiscountModal: React.FC<DiscountModalProps> = ({
   // Permission & Auth state
   const [isAuthorized, setIsAuthorized] = useState<boolean>(false);
   const [checkingAuth, setCheckingAuth] = useState<boolean>(true);
-  const [showAdminPasswordPrompt, setShowAdminPasswordPrompt] = useState<boolean>(false);
+  const [showAdminPasswordPrompt, setShowAdminPasswordPrompt] =
+    useState<boolean>(false);
   const [adminPasswordInput, setAdminPasswordInput] = useState<string>("");
   const [authError, setAuthError] = useState<string>("");
+  // JAVITH 19-12-2026,SuMu: Show validation warnings inline inside DiscountModal instead of behind its backdrop.
+  const [inlineNotice, setInlineNotice] = useState<{
+    title: string;
+    message: string;
+  } | null>(null);
 
   // Config & Limits
   const [maxDiscountAllowed, setMaxDiscountAllowed] = useState<number>(0);
@@ -79,7 +91,9 @@ export const DiscountModal: React.FC<DiscountModalProps> = ({
   const [customRemarks, setCustomRemarks] = useState<string>("");
 
   // Touch Keypad State
-  const [activeInput, setActiveInput] = useState<"perc" | "amount" | "remarks">("perc");
+  const [activeInput, setActiveInput] = useState<"perc" | "amount" | "remarks">(
+    "perc",
+  );
   const [keyboardMode, setKeyboardMode] = useState<"num" | "alpha">("num");
   const [showKeypad, setShowKeypad] = useState<boolean>(true);
 
@@ -103,6 +117,7 @@ export const DiscountModal: React.FC<DiscountModalProps> = ({
     setShowAdminPasswordPrompt(false);
     setAdminPasswordInput("");
     setAuthError("");
+    setInlineNotice(null);
     setDiscountPerc("");
     setDiscountAmount("");
     setCustomRemarks("");
@@ -151,7 +166,10 @@ export const DiscountModal: React.FC<DiscountModalProps> = ({
       setAuthError("");
       const res = await fetch(`${backendUrl}/api/discounts/permission-check`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${cashierSessionToken || ""}` },
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${cashierSessionToken || ""}`,
+        },
         body: JSON.stringify({}),
       });
       const data = await res.json();
@@ -192,7 +210,10 @@ export const DiscountModal: React.FC<DiscountModalProps> = ({
       setAuthError("");
       const res = await fetch(`${backendUrl}/api/discounts/permission-check`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${cashierSessionToken || ""}` },
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${cashierSessionToken || ""}`,
+        },
         body: JSON.stringify({ adminPassword: adminPasswordInput.trim() }),
       });
       const data = await res.json();
@@ -222,7 +243,10 @@ export const DiscountModal: React.FC<DiscountModalProps> = ({
     }
 
     if (subTotal <= 0) {
-      showAlert("Notice", "Subtotal is 0.00. Cannot apply discount.", "warning");
+      setInlineNotice({
+        title: "Notice",
+        message: "Subtotal is 0.00. Cannot apply discount.",
+      });
       return;
     }
 
@@ -243,7 +267,10 @@ export const DiscountModal: React.FC<DiscountModalProps> = ({
     }
 
     if (subTotal <= 0) {
-      showAlert("Notice", "Subtotal is 0.00. Cannot apply discount.", "warning");
+      setInlineNotice({
+        title: "Notice",
+        message: "Subtotal is 0.00. Cannot apply discount.",
+      });
       return;
     }
 
@@ -255,16 +282,16 @@ export const DiscountModal: React.FC<DiscountModalProps> = ({
     const maxAllowedAmt = Math.round(subTotal * maxDiscountAllowed) / 100;
 
     if (Math.round(amt * 100) > Math.round(maxAllowedAmt * 100)) {
-      showAlert(
-        "Discount Limit Exceeded",
-        `More Discount cannot allowed !!!\nMax Discount Amount : $${maxAllowedAmt.toFixed(2)}\nMax Discount : ${maxDiscountAllowed.toFixed(2)}%`,
-        "warning"
-      );
+      setInlineNotice({
+        title: "Discount Limit Exceeded",
+        message: `More Discount cannot allowed !!! Max Discount Amount: $${maxAllowedAmt.toFixed(2)} (${maxDiscountAllowed.toFixed(2)}%)`,
+      });
       setDiscountAmount("");
       setDiscountPerc("");
       amountInputRef.current?.focus();
       return false;
     }
+    setInlineNotice(null);
     return true;
   };
 
@@ -280,7 +307,10 @@ export const DiscountModal: React.FC<DiscountModalProps> = ({
     const perc = parseFloat(discountPerc) || 0;
 
     if (amt <= 0) {
-      showAlert("Notice", "Please key in a valid discount amount or percentage.", "warning");
+      setInlineNotice({
+        title: "Notice",
+        message: "Please key in a valid discount amount or percentage.",
+      });
       return;
     }
 
@@ -301,19 +331,28 @@ export const DiscountModal: React.FC<DiscountModalProps> = ({
   };
 
   // Handle Touch Virtual Keypad Key Press
+  // JAVITH 19-12-2026,SuMu: Keep raw typed string during numpad entry (avoid toFixed(2) blocking 2nd digit).
   const handleKeypadPress = (val: string) => {
     if (activeInput === "perc") {
-      let current = discountPerc;
+      const current = discountPerc;
       if (val === "CLR") {
         setDiscountPerc("");
         setDiscountAmount("");
+        setInlineNotice(null);
       } else if (val === "DEL") {
         const next = current.slice(0, -1);
         setDiscountPerc(next);
-        if (!next) setDiscountAmount("");
-        else {
+        setInlineNotice(null);
+        if (!next) {
+          setDiscountAmount("");
+        } else {
           const p = parseFloat(next);
-          if (!isNaN(p)) validateAndSetDiscount((subTotal * p) / 100, p);
+          if (!isNaN(p) && subTotal > 0) {
+            const calculatedAmt = (subTotal * p) / 100;
+            if (isDiscountWithinLimit(calculatedAmt)) {
+              setDiscountAmount(calculatedAmt.toFixed(2));
+            }
+          }
         }
       } else if (val === "ENTER") {
         handlePercBlur();
@@ -322,26 +361,35 @@ export const DiscountModal: React.FC<DiscountModalProps> = ({
         if (val === "." && current.includes(".")) return;
         const next = `${current}${val}`;
         if (/^\d*\.?\d{0,2}$/.test(next)) {
-          setDiscountPerc(next);
           const p = parseFloat(next);
-          if (!isNaN(p)) {
+          if (!isNaN(p) && subTotal > 0) {
             const calculatedAmt = (subTotal * p) / 100;
-            validateAndSetDiscount(calculatedAmt, p);
+            if (!isDiscountWithinLimit(calculatedAmt)) return;
+            setDiscountPerc(next);
+            setDiscountAmount(calculatedAmt.toFixed(2));
+          } else {
+            setDiscountPerc(next);
+            setInlineNotice(null);
           }
         }
       }
     } else if (activeInput === "amount") {
-      let current = discountAmount;
+      const current = discountAmount;
       if (val === "CLR") {
         setDiscountAmount("");
         setDiscountPerc("");
+        setInlineNotice(null);
       } else if (val === "DEL") {
         const next = current.slice(0, -1);
         setDiscountAmount(next);
-        if (!next) setDiscountPerc("");
-        else {
+        setInlineNotice(null);
+        if (!next) {
+          setDiscountPerc("");
+        } else {
           const a = parseFloat(next);
-          if (!isNaN(a)) validateAndSetDiscount(a, (a * 100) / subTotal);
+          if (!isNaN(a) && subTotal > 0 && isDiscountWithinLimit(a)) {
+            setDiscountPerc(((a * 100) / subTotal).toFixed(2));
+          }
         }
       } else if (val === "ENTER") {
         handleAmountBlur();
@@ -351,10 +399,14 @@ export const DiscountModal: React.FC<DiscountModalProps> = ({
         if (val === "." && current.includes(".")) return;
         const next = `${current}${val}`;
         if (/^\d*\.?\d{0,2}$/.test(next)) {
-          setDiscountAmount(next);
           const a = parseFloat(next);
           if (!isNaN(a) && subTotal > 0) {
-            validateAndSetDiscount(a, (a * 100) / subTotal);
+            if (!isDiscountWithinLimit(a)) return;
+            setDiscountAmount(next);
+            setDiscountPerc(((a * 100) / subTotal).toFixed(2));
+          } else {
+            setDiscountAmount(next);
+            setInlineNotice(null);
           }
         }
       }
@@ -391,17 +443,484 @@ export const DiscountModal: React.FC<DiscountModalProps> = ({
       window.addEventListener("keydown", handleKeyDown);
       return () => window.removeEventListener("keydown", handleKeyDown);
     }
-  }, [visible, isAuthorized, discountAmount, discountPerc, selectedReasonDesc, selectedReasonCode]);
+  }, [
+    visible,
+    isAuthorized,
+    discountAmount,
+    discountPerc,
+    selectedReasonDesc,
+    selectedReasonCode,
+  ]);
+
+  // JAVITH 19-12-2026,SuMu: Keep all hooks above early return so opening F5 Discount never violates Rules of Hooks.
+  const { width: winW, height: winH } = useWindowDimensions();
+
+  useEffect(() => {
+    if (!visible || Platform.OS !== "web" || typeof document === "undefined")
+      return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [visible]);
 
   if (!visible) return null;
 
   const currentAmt = parseFloat(discountAmount) || 0;
   const newNetTotal = Math.max(0, subTotal - currentAmt);
 
+  // JAVITH 19-12-2026,SuMu: Responsive two-column one-screen layout sized to actual available viewport.
+  const isNarrow = winW < 920;
+  const modalWidth = isAuthorized
+    ? Math.min(Math.round(winW * 0.94), 1240)
+    : Math.min(Math.round(winW * 0.92), 520);
+  const modalMaxHeight = Math.round(winH * 0.94);
+  const rightPanelWidth = Math.min(
+    540,
+    Math.max(430, Math.round(modalWidth * 0.44)),
+  );
+
+  const renderFormFields = () => (
+    <>
+      {/* Discount Inputs */}
+      <View style={styles.inputsGrid}>
+        {/* Discount Percentage */}
+        <View style={styles.inputCol}>
+          <Text style={styles.fieldLabel}>Discount Percentage (%)</Text>
+          <View
+            style={[
+              styles.inputWrap,
+              activeInput === "perc" && styles.inputWrapActive,
+            ]}
+          >
+            <TextInput
+              ref={percInputRef}
+              style={styles.textInputBox}
+              placeholder="0.00"
+              placeholderTextColor="#94a3b8"
+              keyboardType="numeric"
+              value={discountPerc}
+              onFocus={() => {
+                setActiveInput("perc");
+                setKeyboardMode("num");
+              }}
+              onChangeText={(val) => {
+                if (val === "" || /^\d*\.?\d{0,2}$/.test(val)) {
+                  setDiscountPerc(val);
+                }
+              }}
+              onBlur={handlePercBlur}
+              returnKeyType="next"
+              onSubmitEditing={() => amountInputRef.current?.focus()}
+            />
+            <Text style={styles.suffixText}>%</Text>
+          </View>
+        </View>
+
+        {/* Discount Amount */}
+        <View style={styles.inputCol}>
+          <Text style={styles.fieldLabel}>Discount Amount ($)</Text>
+          <View
+            style={[
+              styles.inputWrap,
+              activeInput === "amount" && styles.inputWrapActive,
+            ]}
+          >
+            <Text style={styles.prefixText}>$</Text>
+            <TextInput
+              ref={amountInputRef}
+              style={styles.textInputBox}
+              placeholder="0.00"
+              placeholderTextColor="#94a3b8"
+              keyboardType="numeric"
+              value={discountAmount}
+              onFocus={() => {
+                setActiveInput("amount");
+                setKeyboardMode("num");
+              }}
+              onChangeText={(val) => {
+                if (val === "" || /^\d*\.?\d{0,2}$/.test(val)) {
+                  setDiscountAmount(val);
+                }
+              }}
+              onBlur={handleAmountBlur}
+              returnKeyType="done"
+              onSubmitEditing={handleSave}
+            />
+          </View>
+        </View>
+      </View>
+
+      {/* Quick Preset Buttons */}
+      <View style={styles.presetsRow}>
+        <Text style={styles.presetsLabel}>Quick %:</Text>
+        {[5, 10, 15, 20, 25, 50].map((preset) => (
+          <TouchableOpacity
+            key={preset}
+            style={styles.presetChip}
+            onPress={() => {
+              setDiscountPerc(String(preset));
+              const amt = (subTotal * preset) / 100;
+              validateAndSetDiscount(amt, preset);
+            }}
+            activeOpacity={0.7}
+          >
+            <Text style={styles.presetChipText}>{preset}%</Text>
+          </TouchableOpacity>
+        ))}
+      </View>
+
+      {/* Discount Reason Selector (cboDiscountRemarks / tblMaDiscountReason) */}
+      <View style={styles.reasonsSection}>
+        <Text style={styles.fieldLabel}>
+          Discount Reason / Preset (tblMaDiscountReason)
+        </Text>
+        <View style={styles.reasonsWrap}>
+          {reasons.map((r) => {
+            const isSelected = selectedReasonCode === r.DiscountCode;
+            return (
+              <TouchableOpacity
+                key={r.DiscountCode}
+                style={[
+                  styles.reasonChip,
+                  isSelected && styles.reasonChipSelected,
+                ]}
+                onPress={() => {
+                  setSelectedReasonCode(r.DiscountCode);
+                  setSelectedReasonDesc(r.Description);
+                }}
+                activeOpacity={0.8}
+              >
+                <MaterialCommunityIcons
+                  name={isSelected ? "check-circle" : "circle-outline"}
+                  size={15}
+                  color={isSelected ? "#ffffff" : "#64748b"}
+                  style={{ marginRight: 6 }}
+                />
+                <Text
+                  style={[
+                    styles.reasonChipText,
+                    isSelected && styles.reasonChipTextSelected,
+                  ]}
+                >
+                  {r.Description}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+      </View>
+
+      {/* Custom Remarks Input Field */}
+      <View style={styles.customRemarksSection}>
+        <Text style={styles.fieldLabel}>Custom Remarks / Note</Text>
+        <View
+          style={[
+            styles.customRemarksInputWrap,
+            activeInput === "remarks" && styles.inputWrapActive,
+          ]}
+        >
+          <MaterialCommunityIcons
+            name="note-edit-outline"
+            size={18}
+            color="#64748b"
+            style={{ marginRight: 8 }}
+          />
+          <TextInput
+            style={styles.customRemarksInput}
+            placeholder="Type additional discount remarks here..."
+            placeholderTextColor="#94a3b8"
+            value={customRemarks}
+            onFocus={() => {
+              setActiveInput("remarks");
+              setKeyboardMode("alpha");
+            }}
+            onChangeText={setCustomRemarks}
+          />
+          {customRemarks ? (
+            <TouchableOpacity onPress={() => setCustomRemarks("")}>
+              <MaterialCommunityIcons
+                name="close-circle"
+                size={16}
+                color="#94a3b8"
+              />
+            </TouchableOpacity>
+          ) : null}
+        </View>
+      </View>
+    </>
+  );
+
+  const renderKeypad = () => (
+    <View style={styles.keypadSection}>
+      {/* Keypad Mode Switcher & Target indicator */}
+      <View style={styles.keypadTopBar}>
+        <View style={styles.targetIndicatorWrap}>
+          <Text style={styles.targetIndicatorLabel}>INPUT TARGET: </Text>
+          <Text style={styles.targetIndicatorName}>
+            {activeInput === "perc"
+              ? "Discount %"
+              : activeInput === "amount"
+                ? "Discount $"
+                : "Remarks / Note"}
+          </Text>
+        </View>
+
+        <View style={styles.modeSwitcherWrap}>
+          <TouchableOpacity
+            style={[
+              styles.modeTab,
+              keyboardMode === "num" && styles.modeTabActive,
+            ]}
+            onPress={() => setKeyboardMode("num")}
+          >
+            <Text
+              style={[
+                styles.modeTabText,
+                keyboardMode === "num" && styles.modeTabTextActive,
+              ]}
+            >
+              123 Numeric
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[
+              styles.modeTab,
+              keyboardMode === "alpha" && styles.modeTabActive,
+            ]}
+            onPress={() => setKeyboardMode("alpha")}
+          >
+            <Text
+              style={[
+                styles.modeTabText,
+                keyboardMode === "alpha" && styles.modeTabTextActive,
+              ]}
+            >
+              ABC Alphabet
+            </Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+
+      {/* Fixed-height body so switching 123/ABC never jumps or resizes modal */}
+      <View style={styles.keypadBody}>
+        {keyboardMode === "num" ? (
+          <View style={styles.numpadContainer}>
+            <View style={styles.numpadGrid}>
+              {[
+                "7",
+                "8",
+                "9",
+                "4",
+                "5",
+                "6",
+                "1",
+                "2",
+                "3",
+                "0",
+                "00",
+                ".",
+              ].map((k) => (
+                <TouchableOpacity
+                  key={k}
+                  style={styles.numKey}
+                  onPress={() => handleKeypadPress(k)}
+                  activeOpacity={0.7}
+                >
+                  <Text style={styles.numKeyText}>{k}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+            <View style={styles.numpadActionsCol}>
+              <TouchableOpacity
+                style={[
+                  styles.numActionKey,
+                  { backgroundColor: "#fee2e2", borderColor: "#fca5a5" },
+                ]}
+                onPress={() => handleKeypadPress("DEL")}
+                activeOpacity={0.7}
+              >
+                <MaterialCommunityIcons
+                  name="backspace-outline"
+                  size={20}
+                  color="#dc2626"
+                />
+                <Text style={[styles.numActionText, { color: "#dc2626" }]}>
+                  DEL
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[
+                  styles.numActionKey,
+                  { backgroundColor: "#fef2f2", borderColor: "#fecdd3" },
+                ]}
+                onPress={() => handleKeypadPress("CLR")}
+                activeOpacity={0.7}
+              >
+                <Text style={[styles.numActionText, { color: "#b91c1c" }]}>
+                  CLR
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[styles.numActionKey, styles.numEnterKey]}
+                onPress={() => handleKeypadPress("ENTER")}
+                activeOpacity={0.7}
+              >
+                <MaterialCommunityIcons
+                  name="keyboard-return"
+                  size={20}
+                  color="#ffffff"
+                />
+                <Text style={styles.numEnterText}>ENTER</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        ) : (
+          <View style={styles.alphaKeyboardContainer}>
+            <View style={styles.alphaKeyRow}>
+              {["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"].map((ch) => (
+                <TouchableOpacity
+                  key={ch}
+                  style={styles.alphaKey}
+                  onPress={() => handleKeypadPress(ch)}
+                  activeOpacity={0.7}
+                >
+                  <Text style={styles.alphaKeyText}>{ch}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            <View style={styles.alphaKeyRow}>
+              {["A", "S", "D", "F", "G", "H", "J", "K", "L"].map((ch) => (
+                <TouchableOpacity
+                  key={ch}
+                  style={styles.alphaKey}
+                  onPress={() => handleKeypadPress(ch)}
+                  activeOpacity={0.7}
+                >
+                  <Text style={styles.alphaKeyText}>{ch}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            <View style={styles.alphaKeyRow}>
+              <TouchableOpacity
+                style={[
+                  styles.alphaKey,
+                  styles.alphaActionKey,
+                  { backgroundColor: "#fee2e2" },
+                ]}
+                onPress={() => handleKeypadPress("CLR")}
+                activeOpacity={0.7}
+              >
+                <Text
+                  style={[
+                    styles.alphaKeyText,
+                    { color: "#dc2626", fontSize: 11 },
+                  ]}
+                >
+                  CLR
+                </Text>
+              </TouchableOpacity>
+
+              {["Z", "X", "C", "V", "B", "N", "M"].map((ch) => (
+                <TouchableOpacity
+                  key={ch}
+                  style={styles.alphaKey}
+                  onPress={() => handleKeypadPress(ch)}
+                  activeOpacity={0.7}
+                >
+                  <Text style={styles.alphaKeyText}>{ch}</Text>
+                </TouchableOpacity>
+              ))}
+
+              <TouchableOpacity
+                style={[
+                  styles.alphaKey,
+                  styles.alphaActionKey,
+                  { backgroundColor: "#fee2e2" },
+                ]}
+                onPress={() => handleKeypadPress("DEL")}
+                activeOpacity={0.7}
+              >
+                <MaterialCommunityIcons
+                  name="backspace-outline"
+                  size={18}
+                  color="#dc2626"
+                />
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.alphaKeyRow}>
+              <TouchableOpacity
+                style={[
+                  styles.alphaKey,
+                  { flex: 2.5, backgroundColor: "#f1f5f9" },
+                ]}
+                onPress={() => handleKeypadPress("SPACE")}
+                activeOpacity={0.7}
+              >
+                <Text
+                  style={[
+                    styles.alphaKeyText,
+                    { fontSize: 13, fontWeight: "600", color: "#475569" },
+                  ]}
+                >
+                  SPACE
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[
+                  styles.alphaKey,
+                  {
+                    flex: 1.5,
+                    backgroundColor: "#7c1a22",
+                    borderColor: "#7c1a22",
+                  },
+                ]}
+                onPress={() => handleKeypadPress("ENTER")}
+                activeOpacity={0.7}
+              >
+                <MaterialCommunityIcons
+                  name="keyboard-return"
+                  size={16}
+                  color="#ffffff"
+                  style={{ marginRight: 4 }}
+                />
+                <Text
+                  style={[
+                    styles.alphaKeyText,
+                    { color: "#ffffff", fontSize: 12, fontWeight: "800" },
+                  ]}
+                >
+                  DONE
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        )}
+      </View>
+    </View>
+  );
+
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={handleCancel}>
+    <Modal
+      visible={visible}
+      transparent
+      animationType="fade"
+      onRequestClose={handleCancel}
+    >
       <View style={styles.modalOverlay}>
-        <View style={styles.modalContainer}>
+        <View
+          style={[
+            styles.modalContainer,
+            { width: modalWidth, maxHeight: modalMaxHeight },
+          ]}
+        >
           {/* Header */}
           <View style={styles.header}>
             <View style={styles.headerLeft}>
@@ -411,12 +930,14 @@ export const DiscountModal: React.FC<DiscountModalProps> = ({
               <Text style={styles.headerTitle}>Bill-Level Discount (F5)</Text>
             </View>
 
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            <View
+              style={{ flexDirection: "row", alignItems: "center", gap: 8 }}
+            >
               {isAuthorized && (
                 <TouchableOpacity
                   style={[
                     styles.keypadToggleBtn,
-                    showKeypad && styles.keypadToggleBtnActive
+                    showKeypad && styles.keypadToggleBtnActive,
                   ]}
                   onPress={() => setShowKeypad(!showKeypad)}
                   activeOpacity={0.8}
@@ -432,7 +953,11 @@ export const DiscountModal: React.FC<DiscountModalProps> = ({
                 </TouchableOpacity>
               )}
 
-              <TouchableOpacity style={styles.closeBtn} onPress={handleCancel} activeOpacity={0.7}>
+              <TouchableOpacity
+                style={styles.closeBtn}
+                onPress={handleCancel}
+                activeOpacity={0.7}
+              >
                 <Feather name="x" size={20} color="#fff" />
               </TouchableOpacity>
             </View>
@@ -440,14 +965,21 @@ export const DiscountModal: React.FC<DiscountModalProps> = ({
 
           {/* Admin Password Prompt (normal flow so modalContainer never clips it) */}
           {showAdminPasswordPrompt && (
-            <View style={{ backgroundColor: "#f8fafc", padding: 24, alignItems: "center" }}>
+            <View
+              style={{
+                backgroundColor: "#f8fafc",
+                padding: 24,
+                alignItems: "center",
+              }}
+            >
               <View style={styles.adminPromptCard}>
                 <View style={styles.adminIconWrapper}>
                   <Feather name="shield" size={32} color="#7c1a22" />
                 </View>
                 <Text style={styles.adminPromptTitle}>Admin Authorization</Text>
                 <Text style={styles.adminPromptSubtitle}>
-                  Cashier does not have Discount permission (F5). Enter Admin Password to proceed.
+                  Cashier does not have Discount permission (F5). Enter Admin
+                  Password to proceed.
                 </Text>
 
                 {authError ? (
@@ -488,7 +1020,12 @@ export const DiscountModal: React.FC<DiscountModalProps> = ({
                       <ActivityIndicator size="small" color="#fff" />
                     ) : (
                       <>
-                        <Feather name="unlock" size={15} color="#fff" style={{ marginRight: 6 }} />
+                        <Feather
+                          name="unlock"
+                          size={15}
+                          color="#fff"
+                          style={{ marginRight: 6 }}
+                        />
                         <Text style={styles.adminSubmitBtnText}>Authorize</Text>
                       </>
                     )}
@@ -498,363 +1035,122 @@ export const DiscountModal: React.FC<DiscountModalProps> = ({
             </View>
           )}
 
-          {/* Content Body */}
+          {/* Fixed Summary Strip + Two-Column Body */}
           {isAuthorized && (
-            <ScrollView
-              style={{ flexShrink: 1 }}
-              contentContainerStyle={styles.contentBody}
-              keyboardShouldPersistTaps="handled"
-              showsVerticalScrollIndicator={false}
-            >
-              {/* Bill Summary Strip */}
+            <>
               <View style={styles.billSummaryStrip}>
                 <View style={styles.billSummaryItem}>
                   <Text style={styles.billSummaryLabel}>Bill SubTotal</Text>
-                  <Text style={styles.billSummaryValue}>${subTotal.toFixed(2)}</Text>
+                  <Text style={styles.billSummaryValue}>
+                    ${subTotal.toFixed(2)}
+                  </Text>
                 </View>
                 <View style={styles.billSummaryItem}>
                   <Text style={styles.billSummaryLabel}>Max Allowed</Text>
                   <Text style={[styles.billSummaryValue, { color: "#2563eb" }]}>
-                    {maxDiscountAllowed.toFixed(0)}% (${((subTotal * maxDiscountAllowed) / 100).toFixed(2)})
+                    {maxDiscountAllowed.toFixed(0)}% ($
+                    {((subTotal * maxDiscountAllowed) / 100).toFixed(2)})
                   </Text>
                 </View>
                 <View style={styles.billSummaryItem}>
-                  <Text style={styles.billSummaryLabel}>Net Total After Disc</Text>
+                  <Text style={styles.billSummaryLabel}>
+                    Net Total After Disc
+                  </Text>
                   <Text style={[styles.billSummaryValue, { color: "#047857" }]}>
                     ${newNetTotal.toFixed(2)}
                   </Text>
                 </View>
               </View>
 
-              {/* Discount Inputs */}
-              <View style={styles.inputsGrid}>
-                {/* Discount Percentage */}
-                <View style={styles.inputCol}>
-                  <Text style={styles.fieldLabel}>Discount Percentage (%)</Text>
-                  <View style={[styles.inputWrap, activeInput === "perc" && styles.inputWrapActive]}>
-                    <TextInput
-                      ref={percInputRef}
-                      style={styles.textInputBox}
-                      placeholder="0.00"
-                      placeholderTextColor="#94a3b8"
-                      keyboardType="numeric"
-                      value={discountPerc}
-                      onFocus={() => {
-                        setActiveInput("perc");
-                        setKeyboardMode("num");
-                      }}
-                      onChangeText={(val) => {
-                        if (val === "" || /^\d*\.?\d{0,2}$/.test(val)) {
-                          setDiscountPerc(val);
-                        }
-                      }}
-                      onBlur={handlePercBlur}
-                      returnKeyType="next"
-                      onSubmitEditing={() => amountInputRef.current?.focus()}
-                    />
-                    <Text style={styles.suffixText}>%</Text>
-                  </View>
-                </View>
-
-                {/* Discount Amount */}
-                <View style={styles.inputCol}>
-                  <Text style={styles.fieldLabel}>Discount Amount ($)</Text>
-                  <View style={[styles.inputWrap, activeInput === "amount" && styles.inputWrapActive]}>
-                    <Text style={styles.prefixText}>$</Text>
-                    <TextInput
-                      ref={amountInputRef}
-                      style={styles.textInputBox}
-                      placeholder="0.00"
-                      placeholderTextColor="#94a3b8"
-                      keyboardType="numeric"
-                      value={discountAmount}
-                      onFocus={() => {
-                        setActiveInput("amount");
-                        setKeyboardMode("num");
-                      }}
-                      onChangeText={(val) => {
-                        if (val === "" || /^\d*\.?\d{0,2}$/.test(val)) {
-                          setDiscountAmount(val);
-                        }
-                      }}
-                      onBlur={handleAmountBlur}
-                      returnKeyType="done"
-                      onSubmitEditing={handleSave}
-                    />
-                  </View>
-                </View>
-              </View>
-
-              {/* Quick Preset Buttons */}
-              <View style={styles.presetsRow}>
-                <Text style={styles.presetsLabel}>Quick %:</Text>
-                {[5, 10, 15, 20, 25, 50].map((preset) => (
+              {inlineNotice && (
+                <View style={styles.inlineNoticeBanner}>
+                  <Feather name="alert-triangle" size={16} color="#b91c1c" />
+                  <Text style={styles.inlineNoticeText}>
+                    <Text style={{ fontWeight: "800" }}>
+                      {inlineNotice.title}:{" "}
+                    </Text>
+                    {inlineNotice.message}
+                  </Text>
                   <TouchableOpacity
-                    key={preset}
-                    style={styles.presetChip}
-                    onPress={() => {
-                      setDiscountPerc(String(preset));
-                      const amt = (subTotal * preset) / 100;
-                      validateAndSetDiscount(amt, preset);
-                    }}
-                    activeOpacity={0.7}
+                    onPress={() => setInlineNotice(null)}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                   >
-                    <Text style={styles.presetChipText}>{preset}%</Text>
+                    <Feather name="x" size={16} color="#b91c1c" />
                   </TouchableOpacity>
-                ))}
-              </View>
-
-              {/* Discount Reason Selector (cboDiscountRemarks / tblMaDiscountReason) */}
-              <View style={styles.reasonsSection}>
-                <Text style={styles.fieldLabel}>
-                  Discount Reason / Preset (tblMaDiscountReason)
-                </Text>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.reasonsScroll}>
-                  {reasons.map((r) => {
-                    const isSelected = selectedReasonCode === r.DiscountCode;
-                    return (
-                      <TouchableOpacity
-                        key={r.DiscountCode}
-                        style={[styles.reasonChip, isSelected && styles.reasonChipSelected]}
-                        onPress={() => {
-                          setSelectedReasonCode(r.DiscountCode);
-                          setSelectedReasonDesc(r.Description);
-                        }}
-                        activeOpacity={0.8}
-                      >
-                        <MaterialCommunityIcons
-                          name={isSelected ? "check-circle" : "circle-outline"}
-                          size={15}
-                          color={isSelected ? "#ffffff" : "#64748b"}
-                          style={{ marginRight: 6 }}
-                        />
-                        <Text style={[styles.reasonChipText, isSelected && styles.reasonChipTextSelected]}>
-                          {r.Description}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </ScrollView>
-              </View>
-
-              {/* Custom Remarks Input Field */}
-              <View style={styles.customRemarksSection}>
-                <Text style={styles.fieldLabel}>Custom Remarks / Note</Text>
-                <View style={[styles.customRemarksInputWrap, activeInput === "remarks" && styles.inputWrapActive]}>
-                  <MaterialCommunityIcons name="note-edit-outline" size={18} color="#64748b" style={{ marginRight: 8 }} />
-                  <TextInput
-                    style={styles.customRemarksInput}
-                    placeholder="Type additional discount remarks here..."
-                    placeholderTextColor="#94a3b8"
-                    value={customRemarks}
-                    onFocus={() => {
-                      setActiveInput("remarks");
-                      setKeyboardMode("alpha");
-                    }}
-                    onChangeText={setCustomRemarks}
-                  />
-                  {customRemarks ? (
-                    <TouchableOpacity onPress={() => setCustomRemarks("")}>
-                      <MaterialCommunityIcons name="close-circle" size={16} color="#94a3b8" />
-                    </TouchableOpacity>
-                  ) : null}
                 </View>
-              </View>
+              )}
 
-              {/* Integrated Touch Keypad (Number & Alphabetical QWERTY for Remarks) */}
-              {showKeypad && (
-                <View style={styles.keypadSection}>
-                  {/* Keypad Mode Switcher & Target indicator */}
-                  <View style={styles.keypadTopBar}>
-                    <View style={styles.targetIndicatorWrap}>
-                      <Text style={styles.targetIndicatorLabel}>INPUT TARGET: </Text>
-                      <Text style={styles.targetIndicatorName}>
-                        {activeInput === "perc"
-                          ? "Discount %"
-                          : activeInput === "amount"
-                          ? "Discount $"
-                          : "Remarks / Note"}
-                      </Text>
-                    </View>
-
-                    <View style={styles.modeSwitcherWrap}>
-                      <TouchableOpacity
-                        style={[styles.modeTab, keyboardMode === "num" && styles.modeTabActive]}
-                        onPress={() => setKeyboardMode("num")}
-                      >
-                        <Text style={[styles.modeTabText, keyboardMode === "num" && styles.modeTabTextActive]}>
-                          123 Numeric
-                        </Text>
-                      </TouchableOpacity>
-                      <TouchableOpacity
-                        style={[styles.modeTab, keyboardMode === "alpha" && styles.modeTabActive]}
-                        onPress={() => setKeyboardMode("alpha")}
-                      >
-                        <Text style={[styles.modeTabText, keyboardMode === "alpha" && styles.modeTabTextActive]}>
-                          ABC Alphabet
-                        </Text>
-                      </TouchableOpacity>
-                    </View>
-                  </View>
-
-                  {/* Keyboard View */}
-                  {keyboardMode === "num" ? (
-                    /* NUMPAD GRID */
-                    <View style={styles.numpadContainer}>
-                      <View style={styles.numpadGrid}>
-                        {["7", "8", "9", "4", "5", "6", "1", "2", "3", "0", "00", "."].map((k) => (
-                          <TouchableOpacity
-                            key={k}
-                            style={styles.numKey}
-                            onPress={() => handleKeypadPress(k)}
-                            activeOpacity={0.7}
-                          >
-                            <Text style={styles.numKeyText}>{k}</Text>
-                          </TouchableOpacity>
-                        ))}
-                      </View>
-                      <View style={styles.numpadActionsCol}>
-                        <TouchableOpacity
-                          style={[styles.numActionKey, { backgroundColor: "#fee2e2", borderColor: "#fca5a5" }]}
-                          onPress={() => handleKeypadPress("DEL")}
-                          activeOpacity={0.7}
-                        >
-                          <MaterialCommunityIcons name="backspace-outline" size={20} color="#dc2626" />
-                          <Text style={[styles.numActionText, { color: "#dc2626" }]}>DEL</Text>
-                        </TouchableOpacity>
-
-                        <TouchableOpacity
-                          style={[styles.numActionKey, { backgroundColor: "#fef2f2", borderColor: "#fecdd3" }]}
-                          onPress={() => handleKeypadPress("CLR")}
-                          activeOpacity={0.7}
-                        >
-                          <Text style={[styles.numActionText, { color: "#b91c1c" }]}>CLR</Text>
-                        </TouchableOpacity>
-
-                        <TouchableOpacity
-                          style={[styles.numActionKey, styles.numEnterKey]}
-                          onPress={() => handleKeypadPress("ENTER")}
-                          activeOpacity={0.7}
-                        >
-                          <MaterialCommunityIcons name="keyboard-return" size={20} color="#ffffff" />
-                          <Text style={styles.numEnterText}>ENTER</Text>
-                        </TouchableOpacity>
-                      </View>
-                    </View>
-                  ) : (
-                    /* ALPHABETICAL QWERTY KEYBOARD */
-                    <View style={styles.alphaKeyboardContainer}>
-                      {/* Row 1 */}
-                      <View style={styles.alphaKeyRow}>
-                        {["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"].map((ch) => (
-                          <TouchableOpacity
-                            key={ch}
-                            style={styles.alphaKey}
-                            onPress={() => handleKeypadPress(ch)}
-                            activeOpacity={0.7}
-                          >
-                            <Text style={styles.alphaKeyText}>{ch}</Text>
-                          </TouchableOpacity>
-                        ))}
-                      </View>
-
-                      {/* Row 2 */}
-                      <View style={styles.alphaKeyRow}>
-                        {["A", "S", "D", "F", "G", "H", "J", "K", "L"].map((ch) => (
-                          <TouchableOpacity
-                            key={ch}
-                            style={styles.alphaKey}
-                            onPress={() => handleKeypadPress(ch)}
-                            activeOpacity={0.7}
-                          >
-                            <Text style={styles.alphaKeyText}>{ch}</Text>
-                          </TouchableOpacity>
-                        ))}
-                      </View>
-
-                      {/* Row 3 */}
-                      <View style={styles.alphaKeyRow}>
-                        <TouchableOpacity
-                          style={[styles.alphaKey, styles.alphaActionKey, { backgroundColor: "#fee2e2" }]}
-                          onPress={() => handleKeypadPress("CLR")}
-                          activeOpacity={0.7}
-                        >
-                          <Text style={[styles.alphaKeyText, { color: "#dc2626", fontSize: 11 }]}>CLR</Text>
-                        </TouchableOpacity>
-
-                        {["Z", "X", "C", "V", "B", "N", "M"].map((ch) => (
-                          <TouchableOpacity
-                            key={ch}
-                            style={styles.alphaKey}
-                            onPress={() => handleKeypadPress(ch)}
-                            activeOpacity={0.7}
-                          >
-                            <Text style={styles.alphaKeyText}>{ch}</Text>
-                          </TouchableOpacity>
-                        ))}
-
-                        <TouchableOpacity
-                          style={[styles.alphaKey, styles.alphaActionKey, { backgroundColor: "#fee2e2" }]}
-                          onPress={() => handleKeypadPress("DEL")}
-                          activeOpacity={0.7}
-                        >
-                          <MaterialCommunityIcons name="backspace-outline" size={18} color="#dc2626" />
-                        </TouchableOpacity>
-                      </View>
-
-                      {/* Row 4: Space & Done */}
-                      <View style={styles.alphaKeyRow}>
-                        <TouchableOpacity
-                          style={[styles.alphaKey, { flex: 2.5, backgroundColor: "#f1f5f9" }]}
-                          onPress={() => handleKeypadPress("SPACE")}
-                          activeOpacity={0.7}
-                        >
-                          <Text style={[styles.alphaKeyText, { fontSize: 13, fontWeight: "600", color: "#475569" }]}>SPACE</Text>
-                        </TouchableOpacity>
-
-                        <TouchableOpacity
-                          style={[styles.alphaKey, { flex: 1.5, backgroundColor: "#7c1a22", borderColor: "#7c1a22" }]}
-                          onPress={() => handleKeypadPress("ENTER")}
-                          activeOpacity={0.7}
-                        >
-                          <MaterialCommunityIcons name="keyboard-return" size={16} color="#ffffff" style={{ marginRight: 4 }} />
-                          <Text style={[styles.alphaKeyText, { color: "#ffffff", fontSize: 12, fontWeight: "800" }]}>DONE</Text>
-                        </TouchableOpacity>
-                      </View>
+              {isNarrow ? (
+                <ScrollView
+                  style={{ flexShrink: 1 }}
+                  contentContainerStyle={[styles.contentBody, { gap: 12 }]}
+                  keyboardShouldPersistTaps="handled"
+                  showsVerticalScrollIndicator={true}
+                >
+                  {renderFormFields()}
+                  {showKeypad && renderKeypad()}
+                </ScrollView>
+              ) : (
+                <View style={styles.twoColBody}>
+                  <ScrollView
+                    style={styles.leftColScroll}
+                    contentContainerStyle={styles.leftColContent}
+                    keyboardShouldPersistTaps="handled"
+                    showsVerticalScrollIndicator={false}
+                  >
+                    {renderFormFields()}
+                  </ScrollView>
+                  {showKeypad && (
+                    <View
+                      style={[styles.rightColPanel, { width: rightPanelWidth }]}
+                    >
+                      {renderKeypad()}
                     </View>
                   )}
                 </View>
               )}
-            </ScrollView>
+            </>
           )}
 
           {/* Footer */}
           {isAuthorized && (
-          <View style={styles.footer}>
-            <View style={styles.footerInfo}>
-              <Text style={styles.shortcutHint}>[F4] Save Discount   |   [Esc] Cancel</Text>
-            </View>
+            <View style={styles.footer}>
+              <View style={styles.footerInfo}>
+                <Text style={styles.shortcutHint}>
+                  [F4] Save Discount | [Esc] Cancel
+                </Text>
+              </View>
 
-            <View style={styles.footerActions}>
-              <TouchableOpacity
-                style={styles.cancelBtn}
-                onPress={handleCancel}
-                activeOpacity={0.8}
-              >
-                <Feather name="x" size={15} color="#475569" style={{ marginRight: 6 }} />
-                <Text style={styles.cancelBtnText}>Cancel (Esc)</Text>
-              </TouchableOpacity>
+              <View style={styles.footerActions}>
+                <TouchableOpacity
+                  style={styles.cancelBtn}
+                  onPress={handleCancel}
+                  activeOpacity={0.8}
+                >
+                  <Feather
+                    name="x"
+                    size={15}
+                    color="#475569"
+                    style={{ marginRight: 6 }}
+                  />
+                  <Text style={styles.cancelBtnText}>Cancel (Esc)</Text>
+                </TouchableOpacity>
 
-              <TouchableOpacity
-                style={styles.saveBtn}
-                onPress={handleSave}
-                activeOpacity={0.8}
-              >
-                <Feather name="check" size={16} color="#ffffff" style={{ marginRight: 6 }} />
-                <Text style={styles.saveBtnText}>Apply Discount (F4)</Text>
-              </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.saveBtn}
+                  onPress={handleSave}
+                  activeOpacity={0.8}
+                >
+                  <Feather
+                    name="check"
+                    size={16}
+                    color="#ffffff"
+                    style={{ marginRight: 6 }}
+                  />
+                  <Text style={styles.saveBtnText}>Apply Discount (F4)</Text>
+                </TouchableOpacity>
+              </View>
             </View>
-          </View>
           )}
         </View>
       </View>
@@ -871,10 +1167,7 @@ const styles = StyleSheet.create({
     padding: 12,
   },
   modalContainer: {
-    width: "92%",
-    maxWidth: 680,
-    maxHeight: "92%",
-    backgroundColor: "#ffffff",
+    backgroundColor: "#f8fafc",
     borderRadius: 14,
     overflow: "hidden",
     shadowColor: "#000",
@@ -886,12 +1179,12 @@ const styles = StyleSheet.create({
     flexDirection: "column",
   },
   header: {
-    height: 52,
+    height: 48,
     backgroundColor: "#7c1a22",
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    paddingHorizontal: 18,
+    paddingHorizontal: 16,
   },
   headerLeft: {
     flexDirection: "row",
@@ -922,17 +1215,52 @@ const styles = StyleSheet.create({
   },
   contentBody: {
     backgroundColor: "#f8fafc",
-    padding: 20,
+    padding: 14,
+  },
+  twoColBody: {
+    flexDirection: "row",
+    flexShrink: 1,
+    minHeight: 0,
+    backgroundColor: "#f8fafc",
+    padding: 14,
+    gap: 14,
+    alignItems: "flex-start",
+  },
+  leftColScroll: {
+    flex: 1,
+    minWidth: 0,
+    maxHeight: "100%",
+  },
+  leftColContent: {
+    gap: 10,
+  },
+  rightColPanel: {
+    flexShrink: 0,
   },
   billSummaryStrip: {
     flexDirection: "row",
     justifyContent: "space-between",
     backgroundColor: "#ffffff",
-    borderRadius: 10,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: "#e2e8f0",
-    marginBottom: 16,
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+    borderBottomWidth: 1,
+    borderBottomColor: "#e2e8f0",
+  },
+  inlineNoticeBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    backgroundColor: "#fef2f2",
+    borderBottomWidth: 1,
+    borderBottomColor: "#fecaca",
+    paddingVertical: 8,
+    paddingHorizontal: 16,
+  },
+  inlineNoticeText: {
+    flex: 1,
+    fontSize: 12.5,
+    fontWeight: "600",
+    color: "#991b1b",
   },
   billSummaryItem: {
     alignItems: "center",
@@ -952,8 +1280,7 @@ const styles = StyleSheet.create({
   },
   inputsGrid: {
     flexDirection: "row",
-    gap: 14,
-    marginBottom: 14,
+    gap: 12,
   },
   inputCol: {
     flex: 1,
@@ -1000,7 +1327,7 @@ const styles = StyleSheet.create({
     fontWeight: "700",
   },
   customRemarksSection: {
-    marginTop: 10,
+    marginTop: 2,
   },
   customRemarksInputWrap: {
     flexDirection: "row",
@@ -1017,16 +1344,20 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: "600",
     color: "#0f172a",
+    ...(Platform.OS === "web" ? ({ outlineStyle: "none" } as any) : {}),
   },
 
   // Keypad Section
   keypadSection: {
-    marginTop: 12,
     backgroundColor: "#ffffff",
     borderRadius: 10,
     borderWidth: 1,
     borderColor: "#e2e8f0",
     padding: 10,
+  },
+  keypadBody: {
+    minHeight: 232,
+    justifyContent: "center",
   },
   keypadTopBar: {
     flexDirection: "row",
@@ -1086,7 +1417,7 @@ const styles = StyleSheet.create({
   },
   numKey: {
     width: "31.5%",
-    height: 40,
+    height: 52,
     backgroundColor: "#f8fafc",
     borderRadius: 6,
     borderWidth: 1,
@@ -1095,7 +1426,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   numKeyText: {
-    fontSize: 16,
+    fontSize: 18,
     fontWeight: "800",
     color: "#1e293b",
   },
@@ -1105,7 +1436,7 @@ const styles = StyleSheet.create({
   },
   numActionKey: {
     flex: 1,
-    height: 40,
+    minHeight: 52,
     borderRadius: 6,
     borderWidth: 1,
     flexDirection: "row",
@@ -1130,7 +1461,7 @@ const styles = StyleSheet.create({
 
   // Alphabetical Keyboard Styles
   alphaKeyboardContainer: {
-    gap: 5,
+    gap: 6,
   },
   alphaKeyRow: {
     flexDirection: "row",
@@ -1139,7 +1470,7 @@ const styles = StyleSheet.create({
   },
   alphaKey: {
     flex: 1,
-    height: 38,
+    height: 50,
     backgroundColor: "#ffffff",
     borderRadius: 6,
     borderWidth: 1,
@@ -1152,7 +1483,7 @@ const styles = StyleSheet.create({
     borderColor: "#fca5a5",
   },
   alphaKeyText: {
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: "700",
     color: "#1e293b",
   },
@@ -1161,6 +1492,7 @@ const styles = StyleSheet.create({
     fontSize: 18,
     fontWeight: "800",
     color: "#0f172a",
+    ...(Platform.OS === "web" ? ({ outlineStyle: "none" } as any) : {}),
   },
   prefixText: {
     fontSize: 18,
@@ -1176,9 +1508,9 @@ const styles = StyleSheet.create({
   },
   presetsRow: {
     flexDirection: "row",
+    flexWrap: "wrap",
     alignItems: "center",
-    gap: 8,
-    marginBottom: 16,
+    gap: 6,
   },
   presetsLabel: {
     fontSize: 11,
@@ -1199,10 +1531,12 @@ const styles = StyleSheet.create({
     color: "#334155",
   },
   reasonsSection: {
-    marginTop: 4,
+    marginTop: 2,
   },
-  reasonsScroll: {
+  reasonsWrap: {
     flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 6,
     marginTop: 4,
   },
   reasonChip: {
@@ -1211,10 +1545,9 @@ const styles = StyleSheet.create({
     backgroundColor: "#ffffff",
     borderWidth: 1,
     borderColor: "#cbd5e1",
-    paddingHorizontal: 12,
-    paddingVertical: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
     borderRadius: 8,
-    marginRight: 8,
   },
   reasonChipSelected: {
     backgroundColor: "#7c1a22",
@@ -1229,14 +1562,14 @@ const styles = StyleSheet.create({
     color: "#ffffff",
   },
   footer: {
-    height: 56,
+    height: 52,
     backgroundColor: "#ffffff",
     borderTopWidth: 1,
     borderTopColor: "#e2e8f0",
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    paddingHorizontal: 18,
+    paddingHorizontal: 16,
   },
   footerInfo: {
     flex: 1,
@@ -1385,4 +1718,3 @@ const styles = StyleSheet.create({
     flex: 1,
   },
 });
-
