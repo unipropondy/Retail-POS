@@ -219,6 +219,7 @@ function printTotalsAndTenders(b, {
   mobile = '',
   terminalInfo = null,
   hasNonTaxItem = false,
+  footerMessages = [],
 }) {
   b.divider('-');
 
@@ -295,8 +296,16 @@ function printTotalsAndTenders(b, {
 
   b.divider('-');
   b.alignCenter();
-  b.textLine('THANK YOU! PLEASE COME AGAIN');
-  b.textLine('GOODS SOLD ARE NON-REFUNDABLE');
+  // JAVITH 19-12-2026,SuMu: Print dynamic tblReceiptPrintMessage rows when present; keep existing fallback lines if empty.
+  const activeFooterLines = Array.isArray(footerMessages)
+    ? footerMessages.map((m) => String(m || '').trim()).filter(Boolean)
+    : [];
+  if (activeFooterLines.length > 0) {
+    activeFooterLines.forEach((line) => b.textLine(line));
+  } else {
+    b.textLine('THANK YOU! PLEASE COME AGAIN');
+    b.textLine('GOODS SOLD ARE NON-REFUNDABLE');
+  }
   b.lineFeed();
 }
 
@@ -473,6 +482,8 @@ function buildSaleReceipt(params) {
       return buildTemplate1Receipt(enrichedParams);
     case 'TEMPLATE3':
       return buildTemplate3Receipt(enrichedParams);
+    case 'STL':
+      return buildSTLReceipt(enrichedParams);
     case 'TEMPLATE2':
     default:
       return buildTemplate2Receipt(enrichedParams);
@@ -851,6 +862,227 @@ function buildExpenseVoucher({
   return b.getBuffer();
 }
 
+// ==============================================================================
+// JAVITH 19-12-2026,SuMu: Hold Bill Slip (clsPrint.vb -> subPrintRecipt_Hold)
+// ==============================================================================
+function buildHoldSlip({
+  company = {},
+  billNo = '',
+  date = new Date(),
+  counter = '',
+  cashier = '',
+  items = [],
+  grandTotal = 0,
+}) {
+  const b = new ReceiptBuilder(42);
+  b.alignCenter();
+  b.setBold(true).setDoubleHeight(true).textLine('HOLD BILL').setDoubleHeight(false).setBold(false);
+  if (company.CompanyName) b.textLine(company.CompanyName);
+  b.doubleDivider();
+
+  b.alignLeft();
+  const { dateFormatted, timeFormatted } = formatReceiptDateTime(date);
+  b.row(`Hold Bill : ${billNo}`, `Date: ${dateFormatted}`);
+  b.row(`Terminal  : ${counter}`, `Time: ${timeFormatted}`);
+  b.textLine(`Cashier   : ${cashier}`);
+  b.divider('-');
+  b.textLine('S.No Description            Qty     Amount');
+  b.divider('-');
+
+  let totalQty = 0;
+  (items || []).forEach((item, idx) => {
+    const sNo = String(idx + 1).padEnd(4, ' ');
+    const desc = String(item.description || item.Description || '').substring(0, 20).padEnd(20, ' ');
+    const qty = Number(item.qty || item.Qty || 1);
+    totalQty += qty;
+    const amt = Number(item.amount ?? item.netAmount ?? item.totalValue ?? qty * Number(item.price || item.Price || 0));
+    b.textLine(`${sNo} ${desc} ${String(qty).padStart(4, ' ')} ${amt.toFixed(2).padStart(11, ' ')}`);
+  });
+
+  b.divider('-');
+  b.row(`Total Qty : ${totalQty}`, `Total : $${Number(grandTotal || 0).toFixed(2)}`);
+  b.lineFeed(2);
+  b.cutPaper();
+  return b.getBuffer();
+}
+
+// ==============================================================================
+// JAVITH 19-12-2026,SuMu: STL Template (clsPrint.vb -> subPrintRecipt_STL)
+// ==============================================================================
+function buildSTLReceipt(params) {
+  return buildTemplate2Receipt(params);
+}
+
+// ==============================================================================
+// JAVITH 19-12-2026,SuMu: Clear & Delete Details (clsPrint.vb -> subPrintClearAndDeleteDetails)
+// ==============================================================================
+function buildClearDeleteSlip({
+  company = {},
+  terminalCode = '',
+  date = new Date(),
+  shiftNo = 1,
+  clearSales = [],
+  deleteQty = 0,
+  deleteAmount = 0,
+}) {
+  const b = new ReceiptBuilder(42);
+  b.alignCenter();
+  if (company.CompanyName) b.setBold(true).textLine(company.CompanyName).setBold(false);
+  b.setBold(true).textLine('CLEAR AND DELETE DETAILS').setBold(false);
+  b.doubleDivider();
+
+  b.alignLeft();
+  const { dateFormatted, timeFormatted } = formatReceiptDateTime(date);
+  b.row(`Terminal : ${terminalCode}`, `Date: ${dateFormatted}`);
+  b.row(`Shift No : ${shiftNo}`, `Time: ${timeFormatted}`);
+
+  b.divider('-');
+  b.setBold(true).textLine('CLEAR SALES').setBold(false);
+  let totalClear = 0;
+  (clearSales || []).forEach((row) => {
+    const inv = String(row.InvoiceNo || row.invoiceNo || '').trim();
+    const amt = Number(row.NetTotal ?? row.netTotal ?? row.Amount ?? 0);
+    totalClear += amt;
+    b.row(inv || 'CLEARED', amt.toFixed(2));
+  });
+  b.row('TOTAL CLEAR AMOUNT', `$${totalClear.toFixed(2)}`);
+
+  b.divider('-');
+  b.setBold(true).textLine('DELETED TRANSACTION').setBold(false);
+  b.row('DELETE QTY', String(Number(deleteQty || 0)));
+  b.row('DELETE AMOUNT', `$${Number(deleteAmount || 0).toFixed(2)}`);
+  b.divider('-');
+  b.lineFeed(2);
+  b.cutPaper();
+  return b.getBuffer();
+}
+
+// ==============================================================================
+// JAVITH 19-12-2026,SuMu: Salesman Sales Summary (clsPrint.vb -> subPrintSalesManWiseSalesSummary)
+// ==============================================================================
+function buildSalesmanSummarySlip({
+  company = {},
+  terminalCode = '',
+  date = new Date(),
+  rows = [],
+}) {
+  const b = new ReceiptBuilder(42);
+  b.alignCenter();
+  if (company.CompanyName) b.setBold(true).textLine(company.CompanyName).setBold(false);
+  b.setBold(true).textLine('SALESMAN SALES SUMMARY').setBold(false);
+  b.doubleDivider();
+
+  b.alignLeft();
+  const { dateFormatted, timeFormatted } = formatReceiptDateTime(date);
+  b.row(`Terminal : ${terminalCode}`, `Date: ${dateFormatted}`);
+  b.textLine(`Time     : ${timeFormatted}`);
+  b.divider('-');
+  b.row('Salesman', 'Amount');
+  b.divider('-');
+
+  let total = 0;
+  (rows || []).forEach((r) => {
+    const name = String(r.SalesManName || r.salesManName || r.SalesManId || r.salesManId || 'UNASSIGNED').trim().slice(0, 26);
+    const amt = Number(r.Amount ?? r.amount ?? r.NetTotal ?? 0);
+    total += amt;
+    b.row(name, amt.toFixed(2));
+  });
+
+  b.divider('-');
+  b.setBold(true).row('TOTAL SALES', `$${total.toFixed(2)}`).setBold(false);
+  b.lineFeed(2);
+  b.cutPaper();
+  return b.getBuffer();
+}
+
+// ==============================================================================
+// JAVITH 19-12-2026,SuMu: X-Sales Dept Summary (clsPrint.vb -> subPrintXSales)
+// ==============================================================================
+function buildDeptSalesSummarySlip({
+  company = {},
+  terminalCode = '',
+  cashier = '',
+  date = new Date(),
+  rows = [],
+}) {
+  const b = new ReceiptBuilder(42);
+  b.alignCenter();
+  if (company.CompanyName) b.setBold(true).textLine(company.CompanyName).setBold(false);
+  b.setBold(true).textLine('DEPT SALES SUMMARY').setBold(false);
+  b.doubleDivider();
+
+  b.alignLeft();
+  const { dateFormatted, timeFormatted } = formatReceiptDateTime(date);
+  b.row(`Terminal   : ${terminalCode}`, `Date: ${dateFormatted}`);
+  b.row(`Cashier    : ${cashier}`, `Time: ${timeFormatted}`);
+  b.divider('-');
+  b.row('Department', 'Qty      Amount');
+  b.divider('-');
+
+  let totalQty = 0;
+  let totalAmt = 0;
+  (rows || []).forEach((r) => {
+    const dept = String(r.Department || r.DeptCode || r.department || 'OTHER').trim().slice(0, 20);
+    const qty = Number(r.Qty ?? r.qty ?? 0);
+    const amt = Number(r.Amount ?? r.amount ?? 0);
+    totalQty += qty;
+    totalAmt += amt;
+    b.row(`${dept.padEnd(20, ' ')} ${String(qty).padStart(4, ' ')}`, amt.toFixed(2));
+  });
+
+  b.divider('-');
+  b.setBold(true).row(`TOTAL (${totalQty})`, `$${totalAmt.toFixed(2)}`).setBold(false);
+  b.lineFeed(2);
+  b.cutPaper();
+  return b.getBuffer();
+}
+
+// ==============================================================================
+// JAVITH 19-12-2026,SuMu: Y-Sales Dept Detail (clsPrint.vb -> subPrintYSales)
+// ==============================================================================
+function buildDeptSalesDetailSlip({
+  company = {},
+  terminalCode = '',
+  cashier = '',
+  date = new Date(),
+  rows = [],
+}) {
+  const b = new ReceiptBuilder(42);
+  b.alignCenter();
+  if (company.CompanyName) b.setBold(true).textLine(company.CompanyName).setBold(false);
+  b.setBold(true).textLine('DEPT SALES DETAIL').setBold(false);
+  b.doubleDivider();
+
+  b.alignLeft();
+  const { dateFormatted, timeFormatted } = formatReceiptDateTime(date);
+  b.row(`Terminal   : ${terminalCode}`, `Date: ${dateFormatted}`);
+  b.row(`Cashier    : ${cashier}`, `Time: ${timeFormatted}`);
+  b.divider('-');
+
+  let currentDept = '';
+  let netQty = 0;
+  let netTotal = 0;
+  (rows || []).forEach((r) => {
+    const dept = String(r.Department || r.DeptCode || r.department || 'OTHER').trim();
+    if (dept !== currentDept) {
+      currentDept = dept;
+      b.setBold(true).textLine(`[${dept}]`).setBold(false);
+    }
+    const desc = String(r.Description || r.description || '').trim().slice(0, 22);
+    const qty = Number(r.Qty ?? r.qty ?? 0);
+    const amt = Number(r.Amount ?? r.amount ?? 0);
+    netQty += qty;
+    netTotal += amt;
+    b.row(`${desc} (${qty})`, amt.toFixed(2));
+  });
+
+  b.divider('-');
+  b.setBold(true).row(`NET TOTAL (${netQty})`, `$${netTotal.toFixed(2)}`).setBold(false);
+  b.lineFeed(2);
+  b.cutPaper();
+  return b.getBuffer();
+}
+
 module.exports = {
   ReceiptBuilder,
   buildSaleReceipt,
@@ -858,6 +1090,12 @@ module.exports = {
   buildDayEndReceipt,
   buildCustomerReceivableReceipt,
   buildExpenseVoucher,
+  buildHoldSlip,
+  buildSTLReceipt,
+  buildClearDeleteSlip,
+  buildSalesmanSummarySlip,
+  buildDeptSalesSummarySlip,
+  buildDeptSalesDetailSlip,
   buildTemplate1Receipt,
   buildTemplate2Receipt,
   buildTemplate3Receipt,

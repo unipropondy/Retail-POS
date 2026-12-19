@@ -17,7 +17,16 @@ const {
   getDefaultPrinter,
   kickCashDrawer,
 } = require('../utils/rawPrinter');
-const { buildSaleReceipt, buildExpenseVoucher, ReceiptBuilder } = require('../utils/receiptBuilder');
+const {
+  buildSaleReceipt,
+  buildExpenseVoucher,
+  buildHoldSlip,
+  buildClearDeleteSlip,
+  buildSalesmanSummarySlip,
+  buildDeptSalesSummarySlip,
+  buildDeptSalesDetailSlip,
+  ReceiptBuilder,
+} = require('../utils/receiptBuilder');
 
 // ------------------------------------------------------------------------------
 // GET /api/print/printers
@@ -239,9 +248,27 @@ router.post('/receipt', async (req, res) => {
       }
     }
 
+    // JAVITH 19-12-2026,SuMu: Load dynamic receipt footer messages from tblReceiptPrintMessage (clsSales.vb -> fncGetReceiptMessage).
+    let footerMessages = [];
+    if (pool) {
+      try {
+        const msgRes = await pool.request().query(`
+          SELECT TOP 5 RTRIM(LTRIM(ISNULL(MessageText, ''))) AS MessageText
+          FROM dbo.tblReceiptPrintMessage
+          ORDER BY MessageCode ASC
+        `);
+        footerMessages = (msgRes.recordset || [])
+          .map((r) => String(r.MessageText || '').trim())
+          .filter(Boolean);
+      } catch (msgErr) {
+        console.warn('⚠️ [RECEIPT MESSAGE NOTICE]:', msgErr.message);
+      }
+    }
+
     // JAVITH 19-12-2026,SuMu: Keep configured print copies and open the drawer only for the first original cash receipt.
     const receipt = {
       company,
+      footerMessages,
       billNo: billNo || 'INV-00000',
       date: date || new Date(),
       cashier: cashier || 'ADMIN',
@@ -273,7 +300,10 @@ router.post('/receipt', async (req, res) => {
 
     // Keep asynchronous Windows spooling and report a failed copy instead of returning an unconditional success.
     for (let copyIdx = 0; copyIdx < copyCount; copyIdx++) {
-      const receiptBuffer = buildSaleReceipt({ ...receipt, kickDrawerOnCash: copyIdx === 0 && kickDrawerOnFirstCopy });
+      // JAVITH 19-12-2026,SuMu: Use dedicated Hold Bill slip (clsPrint.vb -> subPrintRecipt_Hold) when isHold is true.
+      const receiptBuffer = isHold
+        ? buildHoldSlip(receipt)
+        : buildSaleReceipt({ ...receipt, kickDrawerOnCash: copyIdx === 0 && kickDrawerOnFirstCopy });
       if (!await sendRawToPrinterAsync(targetPrinter, receiptBuffer)) {
         throw new Error(`Printer did not accept copy ${copyIdx + 1} of ${copyCount}.`);
       }
@@ -405,6 +435,225 @@ router.post('/expense', async (req, res) => {
       success: false,
       message: `Expense print error: ${err.message}`,
     });
+  }
+});
+
+// ------------------------------------------------------------------------------
+// Helper: Load Company Header from tblMaCompany (CompanyCode = '1')
+// ------------------------------------------------------------------------------
+async function loadPrintCompanyHeader(pool) {
+  let company = {
+    CompanyName: 'RETAIL SUPERMARKET',
+    Address1: 'SINGAPORE',
+    Address2: '',
+    TelNo: '',
+    GSTRegNo: '',
+  };
+  if (pool) {
+    try {
+      const compRes = await pool.request().query(`
+        SELECT TOP 1 CompanyName, Address1, Address2, Country, PostalCode, Phone, Fax, TaxRegNo, BizRegNo
+        FROM dbo.tblMaCompany
+        WHERE CompanyCode = '1'
+      `);
+      if (compRes.recordset.length > 0) {
+        const c = compRes.recordset[0];
+        company = {
+          CompanyName: (c.CompanyName || '').trim() || company.CompanyName,
+          Address1: (c.Address1 || '').trim(),
+          Address2: (c.Address2 || '').trim(),
+          Country: (c.Country || '').trim(),
+          PostalCode: (c.PostalCode || '').trim(),
+          TelNo: (c.Phone || '').trim(),
+          Fax: (c.Fax || '').trim(),
+          GSTRegNo: (c.TaxRegNo || '').trim(),
+          BizRegNo: (c.BizRegNo || '').trim(),
+        };
+      }
+    } catch {}
+  }
+  return company;
+}
+
+// ------------------------------------------------------------------------------
+// POST /api/print/clear-delete
+// JAVITH 19-12-2026,SuMu: Clear & Delete Details slip (clsPrint.vb -> subPrintClearAndDeleteDetails)
+// ------------------------------------------------------------------------------
+router.post('/clear-delete', async (req, res) => {
+  try {
+    const pool = await getPool();
+    const { terminalCode, shiftNo = 1, printerName } = req.body;
+    const lookupTerm = String(terminalCode || '').trim();
+    const targetPrinter = await getActiveReceiptPrinter(lookupTerm, printerName);
+    const company = await loadPrintCompanyHeader(pool);
+
+    let clearSales = [];
+    let deleteQty = 0;
+    let deleteAmount = 0;
+    if (pool) {
+      const clrReq = pool.request();
+      clrReq.input('term', sql.VarChar(50), lookupTerm);
+      clrReq.input('shift', sql.Int, Number(shiftNo) || 1);
+      const clrRes = await clrReq.query(`
+        SELECT InvoiceNo, NetTotal
+        FROM dbo.tblPosSalesHeaderClear
+        WHERE CAST(InvoiceDate AS date) = CAST(GETDATE() AS date)
+          AND (@term = '' OR UPPER(RTRIM(LTRIM(TerminalCode))) = UPPER(@term))
+          AND (ShiftNo IS NULL OR ShiftNo = @shift)
+      `);
+      clearSales = clrRes.recordset || [];
+
+      const delReq = pool.request();
+      delReq.input('term', sql.VarChar(50), lookupTerm);
+      delReq.input('shift', sql.Int, Number(shiftNo) || 1);
+      const delRes = await delReq.query(`
+        SELECT ISNULL(SUM(Qty), 0) AS Qty, ISNULL(SUM(NetAmount), 0) AS Amount
+        FROM dbo.tblPosSalesDetailClear
+        WHERE CAST(CreateDate AS date) = CAST(GETDATE() AS date)
+          AND UPPER(RTRIM(LTRIM(InvoiceNo))) = 'DELETE'
+          AND (@term = '' OR UPPER(RTRIM(LTRIM(TerminalCode))) = UPPER(@term))
+          AND (ShiftNo IS NULL OR ShiftNo = @shift)
+      `);
+      deleteQty = Number(delRes.recordset[0]?.Qty || 0);
+      deleteAmount = Number(delRes.recordset[0]?.Amount || 0);
+    }
+
+    const buf = buildClearDeleteSlip({
+      company,
+      terminalCode: lookupTerm,
+      date: new Date(),
+      shiftNo: Number(shiftNo) || 1,
+      clearSales,
+      deleteQty,
+      deleteAmount,
+    });
+    if (!await sendRawToPrinterAsync(targetPrinter, buf)) {
+      throw new Error(`Printer [${targetPrinter}] did not accept the clear/delete slip.`);
+    }
+    return res.status(200).json({ success: true, printer: targetPrinter });
+  } catch (err) {
+    console.error('❌ [CLEAR/DELETE PRINT ERROR]:', err.message);
+    return res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// ------------------------------------------------------------------------------
+// POST /api/print/salesman-summary
+// JAVITH 19-12-2026,SuMu: Salesman Sales Summary (clsPrint.vb -> subPrintSalesManWiseSalesSummary)
+// ------------------------------------------------------------------------------
+router.post('/salesman-summary', async (req, res) => {
+  try {
+    const pool = await getPool();
+    const { terminalCode, printerName } = req.body;
+    const lookupTerm = String(terminalCode || '').trim();
+    const targetPrinter = await getActiveReceiptPrinter(lookupTerm, printerName);
+    const company = await loadPrintCompanyHeader(pool);
+
+    let rows = [];
+    if (pool) {
+      const sReq = pool.request();
+      sReq.input('term', sql.VarChar(50), lookupTerm);
+      const sRes = await sReq.query(`
+        SELECT RTRIM(LTRIM(ISNULL(D.SalesManId, 'UNASSIGNED'))) AS SalesManId,
+               ISNULL(SUM(D.NetAmount), 0) AS Amount
+        FROM dbo.tblPOSSalesDetailCur D
+        INNER JOIN dbo.tblPOSSalesHeaderCur H ON D.InvoiceNo = H.InvoiceNo
+        WHERE (@term = '' OR UPPER(RTRIM(LTRIM(H.TerminalCode))) = UPPER(@term))
+        GROUP BY RTRIM(LTRIM(ISNULL(D.SalesManId, 'UNASSIGNED')))
+        ORDER BY Amount DESC
+      `);
+      rows = sRes.recordset || [];
+    }
+
+    const buf = buildSalesmanSummarySlip({ company, terminalCode: lookupTerm, date: new Date(), rows });
+    if (!await sendRawToPrinterAsync(targetPrinter, buf)) {
+      throw new Error(`Printer [${targetPrinter}] did not accept the salesman summary.`);
+    }
+    return res.status(200).json({ success: true, printer: targetPrinter, rows });
+  } catch (err) {
+    console.error('❌ [SALESMAN SUMMARY PRINT ERROR]:', err.message);
+    return res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// ------------------------------------------------------------------------------
+// POST /api/print/x-report
+// JAVITH 19-12-2026,SuMu: X-Sales Dept Summary (clsPrint.vb -> subPrintXSales)
+// ------------------------------------------------------------------------------
+router.post('/x-report', async (req, res) => {
+  try {
+    const pool = await getPool();
+    const { terminalCode, cashier = '', printerName } = req.body;
+    const lookupTerm = String(terminalCode || '').trim();
+    const targetPrinter = await getActiveReceiptPrinter(lookupTerm, printerName);
+    const company = await loadPrintCompanyHeader(pool);
+
+    let rows = [];
+    if (pool) {
+      const xReq = pool.request();
+      xReq.input('term', sql.VarChar(50), lookupTerm);
+      const xRes = await xReq.query(`
+        SELECT RTRIM(LTRIM(ISNULL(D.DeptCode, 'OTHER'))) AS DeptCode,
+               ISNULL(SUM(D.Qty), 0) AS Qty,
+               ISNULL(SUM(D.NetAmount), 0) AS Amount
+        FROM dbo.tblPOSSalesDetailCur D
+        INNER JOIN dbo.tblPOSSalesHeaderCur H ON D.InvoiceNo = H.InvoiceNo
+        WHERE (@term = '' OR UPPER(RTRIM(LTRIM(H.TerminalCode))) = UPPER(@term))
+        GROUP BY RTRIM(LTRIM(ISNULL(D.DeptCode, 'OTHER')))
+        ORDER BY DeptCode ASC
+      `);
+      rows = xRes.recordset || [];
+    }
+
+    const buf = buildDeptSalesSummarySlip({ company, terminalCode: lookupTerm, cashier, date: new Date(), rows });
+    if (!await sendRawToPrinterAsync(targetPrinter, buf)) {
+      throw new Error(`Printer [${targetPrinter}] did not accept the X-report.`);
+    }
+    return res.status(200).json({ success: true, printer: targetPrinter, rows });
+  } catch (err) {
+    console.error('❌ [X-REPORT PRINT ERROR]:', err.message);
+    return res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// ------------------------------------------------------------------------------
+// POST /api/print/y-report
+// JAVITH 19-12-2026,SuMu: Y-Sales Dept Detail (clsPrint.vb -> subPrintYSales)
+// ------------------------------------------------------------------------------
+router.post('/y-report', async (req, res) => {
+  try {
+    const pool = await getPool();
+    const { terminalCode, cashier = '', printerName } = req.body;
+    const lookupTerm = String(terminalCode || '').trim();
+    const targetPrinter = await getActiveReceiptPrinter(lookupTerm, printerName);
+    const company = await loadPrintCompanyHeader(pool);
+
+    let rows = [];
+    if (pool) {
+      const yReq = pool.request();
+      yReq.input('term', sql.VarChar(50), lookupTerm);
+      const yRes = await yReq.query(`
+        SELECT RTRIM(LTRIM(ISNULL(D.DeptCode, 'OTHER'))) AS DeptCode,
+               RTRIM(LTRIM(ISNULL(D.Description, ''))) AS Description,
+               ISNULL(SUM(D.Qty), 0) AS Qty,
+               ISNULL(SUM(D.NetAmount), 0) AS Amount
+        FROM dbo.tblPOSSalesDetailCur D
+        INNER JOIN dbo.tblPOSSalesHeaderCur H ON D.InvoiceNo = H.InvoiceNo
+        WHERE (@term = '' OR UPPER(RTRIM(LTRIM(H.TerminalCode))) = UPPER(@term))
+        GROUP BY RTRIM(LTRIM(ISNULL(D.DeptCode, 'OTHER'))), RTRIM(LTRIM(ISNULL(D.Description, '')))
+        ORDER BY DeptCode ASC, Description ASC
+      `);
+      rows = yRes.recordset || [];
+    }
+
+    const buf = buildDeptSalesDetailSlip({ company, terminalCode: lookupTerm, cashier, date: new Date(), rows });
+    if (!await sendRawToPrinterAsync(targetPrinter, buf)) {
+      throw new Error(`Printer [${targetPrinter}] did not accept the Y-report.`);
+    }
+    return res.status(200).json({ success: true, printer: targetPrinter, rows });
+  } catch (err) {
+    console.error('❌ [Y-REPORT PRINT ERROR]:', err.message);
+    return res.status(500).json({ success: false, message: err.message });
   }
 });
 
