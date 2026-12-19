@@ -438,9 +438,9 @@ export const DiscountModal: React.FC<DiscountModalProps> = ({
             </View>
           </View>
 
-          {/* Admin Password Prompt Overlay */}
+          {/* Admin Password Prompt (normal flow so modalContainer never clips it) */}
           {showAdminPasswordPrompt && (
-            <View style={styles.adminPromptOverlay}>
+            <View style={{ backgroundColor: "#f8fafc", padding: 24, alignItems: "center" }}>
               <View style={styles.adminPromptCard}>
                 <View style={styles.adminIconWrapper}>
                   <Feather name="shield" size={32} color="#7c1a22" />
@@ -829,6 +829,7 @@ export const DiscountModal: React.FC<DiscountModalProps> = ({
           )}
 
           {/* Footer */}
+          {isAuthorized && (
           <View style={styles.footer}>
             <View style={styles.footerInfo}>
               <Text style={styles.shortcutHint}>[F4] Save Discount   |   [Esc] Cancel</Text>
@@ -854,6 +855,7 @@ export const DiscountModal: React.FC<DiscountModalProps> = ({
               </TouchableOpacity>
             </View>
           </View>
+          )}
         </View>
       </View>
     </Modal>
