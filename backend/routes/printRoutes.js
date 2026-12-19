@@ -17,7 +17,7 @@ const {
   getDefaultPrinter,
   kickCashDrawer,
 } = require('../utils/rawPrinter');
-const { buildSaleReceipt, ReceiptBuilder } = require('../utils/receiptBuilder');
+const { buildSaleReceipt, buildExpenseVoucher, ReceiptBuilder } = require('../utils/receiptBuilder');
 
 // ------------------------------------------------------------------------------
 // GET /api/print/printers
@@ -289,6 +289,121 @@ router.post('/receipt', async (req, res) => {
     return res.status(500).json({
       success: false,
       message: `Receipt print error: ${err.message}`,
+    });
+  }
+});
+
+// ------------------------------------------------------------------------------
+// POST /api/print/expense
+// JAVITH 19-12-2026,SuMu: Print 80mm Expense Voucher + optional drawer kick (frmExpense.vb subPrintReceipt_PD)
+// ------------------------------------------------------------------------------
+router.post('/expense', async (req, res) => {
+  try {
+    const pool = await getPool();
+    const {
+      expenseNo,
+      date,
+      location,
+      cashier,
+      description,
+      amount,
+      terminalCode,
+      printerName,
+      isReprint = false,
+    } = req.body;
+
+    const lookupTerm = String(terminalCode || '').trim();
+    const targetPrinter = await getActiveReceiptPrinter(lookupTerm, printerName);
+
+    let terminalPrinterRequired = true;
+    let terminalDrawerInterface = 'P';
+    if (pool && lookupTerm) {
+      try {
+        const termRes = await pool.request()
+          .input('termCode', sql.VarChar(50), lookupTerm)
+          .query(`
+            SELECT TOP 1
+              PrinterRequired,
+              RTRIM(LTRIM(ISNULL(CashDrawerInterface, ''))) AS CashDrawerInterface
+            FROM dbo.tblMaTerminal
+            WHERE UPPER(RTRIM(LTRIM(TerminalCode))) = UPPER(@termCode)
+          `);
+        if (termRes.recordset?.length > 0) {
+          const tf = termRes.recordset[0];
+          if (tf.PrinterRequired === false || tf.PrinterRequired === 0) terminalPrinterRequired = false;
+          if (tf.CashDrawerInterface) terminalDrawerInterface = String(tf.CashDrawerInterface).trim().toUpperCase();
+        }
+      } catch {}
+    }
+
+    const shouldKickDrawer = !isReprint && terminalDrawerInterface === 'P';
+    if (!terminalPrinterRequired && !isReprint) {
+      if (shouldKickDrawer) {
+        await kickCashDrawer(lookupTerm, targetPrinter).catch(() => {});
+      }
+      return res.status(200).json({
+        success: true,
+        skipped: true,
+        printer: targetPrinter,
+        message: `Expense printing disabled for terminal [${lookupTerm}] (PrinterRequired = 0).`,
+      });
+    }
+
+    let company = {
+      CompanyName: 'RETAIL SUPERMARKET',
+      Address1: 'SINGAPORE',
+      Address2: '',
+      TelNo: '',
+      GSTRegNo: '',
+    };
+    if (pool) {
+      try {
+        const compRes = await pool.request().query(`
+          SELECT TOP 1 CompanyName, Address1, Address2, Country, PostalCode, Phone, Fax, TaxRegNo
+          FROM dbo.tblMaCompany
+          WHERE CompanyCode = '1'
+        `);
+        if (compRes.recordset.length > 0) {
+          const c = compRes.recordset[0];
+          company = {
+            CompanyName: (c.CompanyName || '').trim() || company.CompanyName,
+            Address1: (c.Address1 || '').trim(),
+            Address2: (c.Address2 || '').trim(),
+            Country: (c.Country || '').trim(),
+            PostalCode: (c.PostalCode || '').trim(),
+            TelNo: (c.Phone || '').trim(),
+            Fax: (c.Fax || '').trim(),
+            GSTRegNo: (c.TaxRegNo || '').trim(),
+          };
+        }
+      } catch {}
+    }
+
+    const voucherBuffer = buildExpenseVoucher({
+      company,
+      expenseNo: expenseNo || '',
+      date: date || new Date(),
+      location: location || lookupTerm,
+      cashier: cashier || '',
+      description: description || '',
+      amount: Number(amount) || 0,
+      kickDrawer: shouldKickDrawer,
+    });
+
+    if (!await sendRawToPrinterAsync(targetPrinter, voucherBuffer)) {
+      throw new Error(`Printer [${targetPrinter}] did not accept the expense voucher.`);
+    }
+
+    return res.status(200).json({
+      success: true,
+      printer: targetPrinter,
+      message: `Expense voucher [${expenseNo}] sent to [${targetPrinter}].`,
+    });
+  } catch (err) {
+    console.error('❌ [EXPENSE PRINT ERROR]:', err.message);
+    return res.status(500).json({
+      success: false,
+      message: `Expense print error: ${err.message}`,
     });
   }
 });

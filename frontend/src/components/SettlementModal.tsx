@@ -940,21 +940,36 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
                     </View>
                     <View style={styles.summaryRow}>
                       <Text style={styles.summaryRowLabel}>Cash Difference / Short-Excess:</Text>
-                      <Text
-                        style={[
-                          styles.summaryRowVal,
-                          {
-                            color:
-                              Number(summaryData.CashDiff || 0) < 0
-                                ? '#C62828'
-                                : Number(summaryData.CashDiff || 0) > 0
-                                ? '#2E7D32'
-                                : '#333'
-                          }
-                        ]}
-                      >
-                        ${Number(summaryData.CashDiff || 0).toFixed(2)}
-                      </Text>
+                      {(() => {
+                        // JAVITH 19-12-2026,SuMu: Sp_TempPOSTransactionByShift returns CashDiff = 0; derive CashDeclare - CashInDrawer when SP leaves it 0.
+                        const rawDiff = Number(summaryData.CashDiff || 0);
+                        const cashDiffVal =
+                          rawDiff !== 0
+                            ? rawDiff
+                            : Number(
+                                (
+                                  Number(summaryData.CashDeclare || 0) -
+                                  Number(summaryData.CashInDrawer || 0)
+                                ).toFixed(2)
+                              );
+                        return (
+                          <Text
+                            style={[
+                              styles.summaryRowVal,
+                              {
+                                color:
+                                  cashDiffVal < 0
+                                    ? '#C62828'
+                                    : cashDiffVal > 0
+                                    ? '#2E7D32'
+                                    : '#333'
+                              }
+                            ]}
+                          >
+                            {cashDiffVal > 0 ? '+' : ''}${cashDiffVal.toFixed(2)}
+                          </Text>
+                        );
+                      })()}
                     </View>
                   </View>
                 </ScrollView>
@@ -1052,73 +1067,115 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
                       </ScrollView>
                     </View>
 
-                    {/* Column 2: Pay Modes */}
-                    <View style={[styles.gridSection, { flex: 1.05 }]}>
-                      <View style={styles.sectionHeader}>
-                        <MaterialCommunityIcons name="credit-card-outline" size={18} color="#7A0C2E" />
-                        <Text style={styles.sectionTitle}>2. Payment Modes Breakdown</Text>
-                      </View>
+                    {/* Column 2: Pay Modes + Credit Collection (frmSettlement.vb Label6 & dgvsales) */}
+                    <View style={{ flex: 1.05, gap: 10 }}>
+                      <View style={[styles.gridSection, { flex: 1.3 }]}>
+                        <View style={styles.sectionHeader}>
+                          <MaterialCommunityIcons name="credit-card-outline" size={18} color="#7A0C2E" />
+                          <Text style={styles.sectionTitle}>2. Payment Modes Breakdown</Text>
+                        </View>
 
-                      {/* Paymode Table Header */}
-                      {/* JAVITH 05-12-2026,SuMu: Removed Difference column from Paymode Breakdown table per user request. */}
-                      <View style={styles.tableHeaderRow}>
-                        <Text style={[styles.colHeader, { flex: 1.6 }]}>Pay Mode</Text>
-                        {showCompTotal && <Text style={[styles.colHeader, { flex: 1.3, textAlign: 'right' }]}>Comp Total</Text>}
-                        <Text style={[styles.colHeader, { flex: 1.3, textAlign: 'right' }]}>Manual Total</Text>
-                      </View>
+                        {/* Paymode Table Header */}
+                        {/* JAVITH 05-12-2026,SuMu: Removed Difference column from Paymode Breakdown table per user request. */}
+                        <View style={styles.tableHeaderRow}>
+                          <Text style={[styles.colHeader, { flex: 1.6 }]}>Pay Mode</Text>
+                          {showCompTotal && <Text style={[styles.colHeader, { flex: 1.3, textAlign: 'right' }]}>Comp Total</Text>}
+                          <Text style={[styles.colHeader, { flex: 1.3, textAlign: 'right' }]}>Manual Total</Text>
+                        </View>
 
-                      <ScrollView style={styles.tableScrollView}>
-                        {payModes.map((pm, idx) => {
-                          const isCash = pm.payMode.trim().toUpperCase() === 'CASH';
-                          const isExpense = pm.payMode.trim().toUpperCase() === 'EXPENSE AMT';
-                          const diff = pm.difference;
+                        <ScrollView style={styles.tableScrollView}>
+                          {payModes.map((pm, idx) => {
+                            const isCash = pm.payMode.trim().toUpperCase() === 'CASH';
+                            const isExpense = pm.payMode.trim().toUpperCase() === 'EXPENSE AMT';
 
-                          return (
-                            <View
-                              key={`pm-${idx}`}
-                              style={[
-                                styles.tableDataRow,
-                                activeInputType === 'paymode' && activeInputIndex === idx && styles.tableDataRowSelected,
-                              ]}
-                            >
-                              <View style={[styles.cell, { flex: 1.6 }]}>
-                                <Text style={[styles.payModeText, isCash && { fontWeight: '700', color: '#1B5E20' }]}>
-                                  {pm.payMode}
-                                </Text>
-                              </View>
-
-                              {showCompTotal && (
-                                <View style={[styles.cell, { flex: 1.3, alignItems: 'flex-end' }]}>
-                                  <Text style={styles.compAmountText}>${pm.computerAmount.toFixed(2)}</Text>
-                                </View>
-                              )}
-
-                              <View style={[styles.cell, { flex: 1.3, alignItems: 'flex-end' }]}>
-                                {isCash || isExpense ? (
-                                  <Text style={[styles.manualAmountReadOnly, isCash && { fontWeight: '700', color: '#1B5E20' }]}>
-                                    ${pm.manualAmount.toFixed(2)}
+                            return (
+                              <View
+                                key={`pm-${idx}`}
+                                style={[
+                                  styles.tableDataRow,
+                                  activeInputType === 'paymode' && activeInputIndex === idx && styles.tableDataRowSelected,
+                                ]}
+                              >
+                                <View style={[styles.cell, { flex: 1.6 }]}>
+                                  <Text style={[styles.payModeText, isCash && { fontWeight: '700', color: '#1B5E20' }]}>
+                                    {pm.payMode}
                                   </Text>
-                                ) : (
-                                  <TextInput
-                                    style={[
-                                      styles.manualInput,
-                                      activeInputType === 'paymode' && activeInputIndex === idx && styles.inputHighlight,
-                                    ]}
-                                    keyboardType="numeric"
-                                    value={pm.manualAmountText !== undefined ? pm.manualAmountText : (pm.manualAmount > 0 ? String(pm.manualAmount) : '')}
-                                    placeholder="0.00"
-                                    onFocus={() => {
-                                      setActiveInputType('paymode');
-                                      setActiveInputIndex(idx);
-                                    }}
-                                    onChangeText={txt => handlePayModeManualChange(idx, txt)}
-                                  />
+                                </View>
+
+                                {showCompTotal && (
+                                  <View style={[styles.cell, { flex: 1.3, alignItems: 'flex-end' }]}>
+                                    <Text style={styles.compAmountText}>${pm.computerAmount.toFixed(2)}</Text>
+                                  </View>
                                 )}
+
+                                <View style={[styles.cell, { flex: 1.3, alignItems: 'flex-end' }]}>
+                                  {isCash || isExpense ? (
+                                    <Text style={[styles.manualAmountReadOnly, isCash && { fontWeight: '700', color: '#1B5E20' }]}>
+                                      ${pm.manualAmount.toFixed(2)}
+                                    </Text>
+                                  ) : (
+                                    <TextInput
+                                      style={[
+                                        styles.manualInput,
+                                        activeInputType === 'paymode' && activeInputIndex === idx && styles.inputHighlight,
+                                      ]}
+                                      keyboardType="numeric"
+                                      value={pm.manualAmountText !== undefined ? pm.manualAmountText : (pm.manualAmount > 0 ? String(pm.manualAmount) : '')}
+                                      placeholder="0.00"
+                                      onFocus={() => {
+                                        setActiveInputType('paymode');
+                                        setActiveInputIndex(idx);
+                                      }}
+                                      onChangeText={txt => handlePayModeManualChange(idx, txt)}
+                                    />
+                                  )}
+                                </View>
                               </View>
+                            );
+                          })}
+                        </ScrollView>
+                      </View>
+
+                      {/* JAVITH 19-12-2026,SuMu: Render CREDIT COLLECTION (frmSettlement.vb Label6 + dgvsales) */}
+                      <View style={[styles.gridSection, { flex: 0.7 }]}>
+                        <View style={styles.sectionHeader}>
+                          <MaterialCommunityIcons name="cash-check" size={18} color="#0369a1" />
+                          <Text style={[styles.sectionTitle, { color: '#0369a1' }]}>CREDIT COLLECTION</Text>
+                          <View style={{ marginLeft: 'auto', backgroundColor: '#E0F2FE', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6 }}>
+                            <Text style={{ fontSize: 12, fontWeight: '800', color: '#0369a1' }}>
+                              ${creditReceiptTotal.toFixed(2)}
+                            </Text>
+                          </View>
+                        </View>
+
+                        <View style={styles.tableHeaderRow}>
+                          <Text style={[styles.colHeader, { flex: 1.5 }]}>Paymode</Text>
+                          <Text style={[styles.colHeader, { flex: 1, textAlign: 'right' }]}>Amount</Text>
+                        </View>
+
+                        <ScrollView style={styles.tableScrollView}>
+                          {creditSales.length === 0 ? (
+                            <View style={{ paddingVertical: 14, alignItems: 'center' }}>
+                              <Text style={{ fontSize: 12, color: '#94A3B8', fontStyle: 'italic' }}>
+                                No credit collection for this shift
+                              </Text>
                             </View>
-                          );
-                        })}
-                      </ScrollView>
+                          ) : (
+                            creditSales.map((cs, csIdx) => (
+                              <View key={`cs-${csIdx}`} style={styles.tableDataRow}>
+                                <View style={[styles.cell, { flex: 1.5 }]}>
+                                  <Text style={styles.payModeText}>{cs.payMode || (cs as any).PayMode || 'CASH'}</Text>
+                                </View>
+                                <View style={[styles.cell, { flex: 1, alignItems: 'flex-end' }]}>
+                                  <Text style={[styles.compAmountText, { fontWeight: '700', color: '#0369a1' }]}>
+                                    ${Number(cs.amount ?? (cs as any).Amount ?? 0).toFixed(2)}
+                                  </Text>
+                                </View>
+                              </View>
+                            ))
+                          )}
+                        </ScrollView>
+                      </View>
                     </View>
                   </View>
 

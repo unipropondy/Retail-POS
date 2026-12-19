@@ -791,12 +791,73 @@ function buildCustomerReceivableReceipt(params) {
   return b.getBuffer();
 }
 
+// ==============================================================================
+// JAVITH 19-12-2026,SuMu: Expense Voucher Thermal Print (clsPrint.vb -> subPrintExpense_ups)
+// ==============================================================================
+function buildExpenseVoucher({
+  company = {},
+  expenseNo = '',
+  date = new Date(),
+  location = '',
+  cashier = '',
+  description = '',
+  amount = 0,
+  kickDrawer = false,
+}) {
+  const b = new ReceiptBuilder(42);
+  if (kickDrawer) b.kickDrawer();
+
+  b.alignCenter();
+  b.setBold(true).textLine('EXPENSES').setBold(false);
+  b.divider('-');
+
+  b.setBold(true).textLine(company.CompanyName || company.Name || 'RETAIL SUPERMARKET').setBold(false);
+  if (company.Address1) b.textLine(company.Address1);
+  if (company.Address2) b.textLine(company.Address2);
+  const cityZip = [company.Country, company.PostalCode].filter(Boolean).join(' - ');
+  if (cityZip) b.textLine(cityZip);
+  const phoneFax = [
+    company.TelNo ? `Ph : ${company.TelNo}` : '',
+    company.Fax ? `Fax : ${company.Fax}` : '',
+  ].filter(Boolean).join(' ');
+  if (phoneFax) b.textLine(phoneFax);
+  if (company.GSTRegNo) b.textLine(`GST Registration No : ${company.GSTRegNo}`);
+
+  b.divider('-');
+  b.alignLeft();
+  const { dateFormatted, timeFormatted } = formatReceiptDateTime(date);
+  b.row('Expense No', String(expenseNo || '').trim());
+  b.row('Date', `${dateFormatted}   ${timeFormatted}`);
+  b.row('Location', String(location || '').trim());
+  b.row('Cashier', String(cashier || '').trim());
+
+  b.divider('-');
+  b.textLine('Description  :');
+  const desc = String(description || '').trim();
+  if (desc) {
+    for (let i = 0; i < Math.min(desc.length, 120); i += 40) {
+      b.textLine(desc.slice(i, i + 40));
+    }
+  }
+
+  b.divider('-');
+  b.setBold(true);
+  b.row('Amount', Number(amount || 0).toFixed(2));
+  b.setBold(false);
+  b.divider('-');
+  b.lineFeed(2);
+  b.cutPaper();
+
+  return b.getBuffer();
+}
+
 module.exports = {
   ReceiptBuilder,
   buildSaleReceipt,
   buildSettlementReceipt,
   buildDayEndReceipt,
   buildCustomerReceivableReceipt,
+  buildExpenseVoucher,
   buildTemplate1Receipt,
   buildTemplate2Receipt,
   buildTemplate3Receipt,

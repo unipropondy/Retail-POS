@@ -267,15 +267,39 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
 
       const data = await res.json();
       if (res.ok && data.success) {
-        showAlert("Expense Recorded", `Expense #${data.expenseId} saved successfully!`, "success");
+        const savedDate = data.date || new Date().toISOString();
         setSavedVoucher({
           expenseId: data.expenseId,
           description: data.description,
           amount: data.amount,
-          date: data.date || new Date().toISOString(),
+          date: savedDate,
         });
         setDescription("");
         setAmount("");
+        // JAVITH 19-12-2026,SuMu: Auto-print 80mm expense voucher + kick drawer on save (frmExpense.vb subPrintReceipt_PD).
+        fetch(`${backendUrl}/api/print/expense`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            expenseNo: data.expenseId,
+            date: savedDate,
+            location: locationCode,
+            cashier: loggedInUserId,
+            description: data.description,
+            amount: data.amount,
+            terminalCode,
+            isReprint: false,
+          }),
+        })
+          .then(async (pRes) => {
+            if (!pRes.ok) {
+              const pData = await pRes.json().catch(() => ({}));
+              showAlert("Expense Print Error", pData.message || "Printer did not accept the expense voucher.", "warning");
+            }
+          })
+          .catch(() => {
+            showAlert("Expense Print Error", "Could not reach receipt printer.", "warning");
+          });
       } else {
         showAlert("Save Error", data.message || "Error in expense save.", "error");
       }
@@ -498,9 +522,32 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
                 <View style={styles.voucherActions}>
                   <TouchableOpacity
                     style={styles.voucherPrintBtn}
-                    onPress={() => {
-                      showAlert("Printer", "Voucher sent to receipt printer.", "info");
-                      setSavedVoucher(null);
+                    onPress={async () => {
+                      const v = savedVoucher;
+                      try {
+                        const pRes = await fetch(`${backendUrl}/api/print/expense`, {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({
+                            expenseNo: v.expenseId,
+                            date: v.date,
+                            location: locationCode,
+                            cashier: loggedInUserId,
+                            description: v.description,
+                            amount: v.amount,
+                            terminalCode,
+                            isReprint: true,
+                          }),
+                        });
+                        const pData = await pRes.json().catch(() => ({}));
+                        if (!pRes.ok || !pData.success) {
+                          throw new Error(pData.message || "Failed to print expense voucher.");
+                        }
+                        showAlert("Printer", "Expense voucher sent to receipt printer.", "info");
+                        setSavedVoucher(null);
+                      } catch (pErr: any) {
+                        showAlert("Print Error", pErr.message || "Could not print expense voucher.", "warning");
+                      }
                     }}
                     activeOpacity={0.8}
                   >

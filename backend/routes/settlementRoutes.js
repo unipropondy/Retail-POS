@@ -185,23 +185,32 @@ router.get('/init', async (req, res) => {
     const expenseTotal = Number(expRes.recordset[0]?.ExpenseAmount) || 0;
 
     // D. Credit Sales / Accounts Receipt (fncGetCreditsales)
-    // Select Paymode, sum(chequeamt) Amount from tblAccountsReceiptHeader A join tblAccountsReceiptDetail B on A.ReceiptNo=b.ReceiptNo WHERE A.ReceiptDate =(Select max(Invoicedate) from tblPOSSalesHeaderCur) And TerminalCode = ... And (ShiftNo Is Null Or ShiftNo = ...) group by PayMode
+    // JAVITH 19-12-2026,SuMu: Keep fncGetCreditsales (tblAccountsReceiptHeader + tblAccountsReceiptDetail);
+    // compare date portion and fall back to today's SQL date if tblPOSSalesHeaderCur has no sales yet on this terminal.
     const credReq = pool.request();
     credReq.input('TerminalCode', sql.VarChar, termCode);
     credReq.input('ShiftNo', sql.Int, shift);
     const credRes = await credReq.query(`
       SELECT 
-        B.PayMode, 
+        RTRIM(LTRIM(B.PayMode)) AS PayMode, 
         ISNULL(SUM(A.ChequeAmt), 0) AS Amount
       FROM tblAccountsReceiptHeader A 
       JOIN tblAccountsReceiptDetail B ON A.ReceiptNo = B.ReceiptNo 
-      WHERE A.ReceiptDate = (SELECT MAX(InvoiceDate) FROM tblPOSSalesHeaderCur WHERE TerminalCode = @TerminalCode)
-        AND A.TerminalCode = @TerminalCode
+      WHERE CONVERT(date, A.ReceiptDate) = COALESCE(
+          (SELECT MAX(CONVERT(date, InvoiceDate)) FROM tblPOSSalesHeaderCur WHERE UPPER(RTRIM(LTRIM(TerminalCode))) = UPPER(@TerminalCode)),
+          CONVERT(date, GETDATE())
+        )
+        AND UPPER(RTRIM(LTRIM(A.TerminalCode))) = UPPER(@TerminalCode)
         AND (A.ShiftNo IS NULL OR A.ShiftNo = @ShiftNo)
-      GROUP BY B.PayMode
+      GROUP BY RTRIM(LTRIM(B.PayMode))
     `);
-    const creditSales = credRes.recordset || [];
-    const creditReceiptTotal = creditSales.reduce((acc, curr) => acc + (Number(curr.Amount) || 0), 0);
+    const creditSales = (credRes.recordset || []).map((r) => ({
+      payMode: String(r.PayMode || '').trim(),
+      amount: Number(r.Amount) || 0,
+      PayMode: String(r.PayMode || '').trim(),
+      Amount: Number(r.Amount) || 0,
+    }));
+    const creditReceiptTotal = creditSales.reduce((acc, curr) => acc + curr.amount, 0);
 
     // JAVITH 05-12-2026,SuMu: Kept existing /init flow; added fncGetDepositForSettlement query for un-invoiced, non-cancelled deposits.
     const depRes = await pool.request().query(`
@@ -272,18 +281,15 @@ router.get('/init', async (req, res) => {
       calcReq.input('TerminalCode', sql.VarChar, termCode);
       calcReq.input('ShiftNo', sql.Int, shift);
 
-      // JAVITH 05-12-2026,bavani: Kept LEFT JOIN on tblInvPayMode; added SH.InvoiceNo IS NOT NULL guard so only sales matching tblPOSSalesHeaderCur.TerminalCode = @TerminalCode are summed.
+      // JAVITH 19-12-2026,SuMu: Match clsSales.vb fncGetTerminalSales exactly — sum PD.Amount directly
+      // without subtracting SH.Balance (PD.Amount is already net paid; subtracting Balance double-counted change).
       const calcRes = await calcReq.query(`
        SELECT 
    PM.PayMode,
-   ISNULL(SUM(CASE 
-     WHEN SH.InvoiceNo IS NULL THEN 0
-     WHEN PM.PayMode = 'CASH' THEN (PD.Amount - ISNULL(SH.Balance, 0))
-     ELSE PD.Amount 
-   END), 0) AS ComputerAmount
+   ISNULL(SUM(PD.Amount), 0) AS ComputerAmount
  FROM tblInvPayMode PM
- inner JOIN tblPOSPayModeDetailCur PD ON PM.PayMode = PD.PayMode
- inner JOIN tblPOSSalesHeaderCur SH 
+ INNER JOIN tblPOSPayModeDetailCur PD ON PM.PayMode = PD.PayMode
+ INNER JOIN tblPOSSalesHeaderCur SH 
    ON PD.InvoiceNo = SH.InvoiceNo 
    AND SH.TerminalCode = @TerminalCode
    AND (SH.ShiftNo IS NULL OR SH.ShiftNo = @ShiftNo)
@@ -294,9 +300,9 @@ router.get('/init', async (req, res) => {
         const modeName = String(r.PayMode).trim();
         let compAmt = Number(r.ComputerAmount) || 0;
 
-        // Deduct expense from Cash
+        // JAVITH 19-12-2026,SuMu: Keep VB.NET frmSettlement.vb L384 signed net cash (Cash - ExpenseAmount) without clamping to 0.
         if (modeName.toUpperCase() === 'CASH') {
-          compAmt = Math.max(0, compAmt - expenseTotal);
+          compAmt = compAmt - expenseTotal;
         }
 
         return {
