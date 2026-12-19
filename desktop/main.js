@@ -11,7 +11,7 @@
 //              - Handles Second Customer Display natively across monitors.
 // ==============================================================================
 
-const { app, BrowserWindow, Menu, screen, globalShortcut, dialog } = require('electron');
+const { app, BrowserWindow, Menu, screen, globalShortcut, dialog, ipcMain } = require('electron');
 const { autoUpdater } = require('electron-updater');
 const { spawn } = require('child_process');
 const path = require('path');
@@ -24,6 +24,8 @@ const BASE_URL = `http://127.0.0.1:${PORT}`;
 let mainWindow = null;
 let customerDisplayWindow = null;
 let backendProcess = null;
+// JAVITH 19-12-2026,SuMu: Guard window X close so POS can prompt Hold/Clear if cart has items.
+let allowAppClose = false;
 
 function resolvePaths() {
   const isPackaged = app.isPackaged;
@@ -211,6 +213,7 @@ function openCustomerDisplayWindow(url, isAutoLaunch = false) {
     icon: path.join(__dirname, 'icon.png'),
     title: 'Retail POS - Customer Display',
     webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
       nodeIntegration: false,
       contextIsolation: true,
     },
@@ -242,6 +245,7 @@ function createMainWindow() {
     title: 'Retail POS',
     backgroundColor: '#f4f6f8',
     webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
       nodeIntegration: false,
       contextIsolation: true,
     },
@@ -270,6 +274,17 @@ function createMainWindow() {
 
   mainWindow.loadURL(`${BASE_URL}/`);
 
+  // JAVITH 19-12-2026,SuMu: Intercept X button close so POS can prompt Hold/Clear when cart has items.
+  mainWindow.on('close', (event) => {
+    if (allowAppClose) return;
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    const wc = mainWindow.webContents;
+    if (!wc || wc.isDestroyed() || wc.isCrashed() || !wc.getURL()) return;
+
+    event.preventDefault();
+    wc.send('app-close-requested');
+  });
+
   mainWindow.on('closed', () => {
     mainWindow = null;
     if (customerDisplayWindow && !customerDisplayWindow.isDestroyed()) {
@@ -279,6 +294,15 @@ function createMainWindow() {
 }
 
 app.whenReady().then(async () => {
+  ipcMain.on('app-close-confirmed', () => {
+    allowAppClose = true;
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.close();
+    } else {
+      app.quit();
+    }
+  });
+
   const { envPath } = resolvePaths();
   startBackendServer();
   await waitForBackendReady(15000);

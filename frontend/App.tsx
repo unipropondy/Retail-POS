@@ -33,6 +33,18 @@ const API_URL = getBackendBaseUrl();
 // Storage key used to store the serialized cashier and terminal session
 // Author: JAVITH, BAVANI 28-10-2026: Unique storage key for persistent cashier authentication
 const SESSION_STORAGE_KEY = "@pos_active_session";
+// JAVITH 19-12-2026,SuMu: sessionStorage tab marker survives F5 refresh but is wiped when .exe/window closes,
+// ensuring reopening the app always starts at LoginScreen.
+const TAB_ALIVE_KEY = "@pos_tab_alive";
+
+declare global {
+  interface Window {
+    electronPOS?: {
+      onAppCloseRequested?: (cb: () => void) => () => void;
+      confirmAppClose?: () => void;
+    };
+  }
+}
 
 export default function App() {
   // Cashier state (null = not authenticated, CashierProfile = logged in)
@@ -59,6 +71,15 @@ export default function App() {
   useEffect(() => {
     const restoreSession = async () => {
       try {
+        // JAVITH 19-12-2026,SuMu: On Web/Electron, if sessionStorage marker is missing (fresh .exe/window launch),
+        // clear stale localStorage session so cashier must log in again (F5 reload still keeps sessionStorage).
+        if (Platform.OS === "web" && typeof window !== "undefined") {
+          const isSameTab = window.sessionStorage?.getItem(TAB_ALIVE_KEY) === "1";
+          if (!isSameTab) {
+            await AsyncStorage.removeItem(SESSION_STORAGE_KEY);
+            return;
+          }
+        }
         // Read persisted session JSON from device/browser storage
         const stored = await AsyncStorage.getItem(SESSION_STORAGE_KEY);
         if (stored) {
@@ -112,6 +133,9 @@ export default function App() {
     setCurrentUser(user);
     setCurrentTerminal(terminal);
     try {
+      if (Platform.OS === "web" && typeof window !== "undefined") {
+        window.sessionStorage?.setItem(TAB_ALIVE_KEY, "1");
+      }
       // Serialize session object and persist across browser reloads
       await AsyncStorage.setItem(
         SESSION_STORAGE_KEY,
@@ -144,6 +168,9 @@ export default function App() {
       setLogoutNotice(null);
     }
     try {
+      if (Platform.OS === "web" && typeof window !== "undefined") {
+        window.sessionStorage?.removeItem(TAB_ALIVE_KEY);
+      }
       // Remove stored session key so next page refresh prompts for login credentials
       await AsyncStorage.removeItem(SESSION_STORAGE_KEY);
     } catch (e) {
@@ -162,6 +189,16 @@ export default function App() {
     } catch {}
     return null;
   }, [currentTerminal?.terminalCode]);
+
+  // JAVITH 19-12-2026,SuMu: When on LoginScreen (not logged in), allow Electron X close immediately.
+  useEffect(() => {
+    if (Platform.OS !== "web" || typeof window === "undefined") return;
+    if (currentUser || !window.electronPOS?.onAppCloseRequested) return;
+    const unsubscribe = window.electronPOS.onAppCloseRequested(() => {
+      window.electronPOS?.confirmAppClose?.();
+    });
+    return unsubscribe;
+  }, [currentUser]);
 
   // Brief initial load while checking storage
   if (isRestoring) {

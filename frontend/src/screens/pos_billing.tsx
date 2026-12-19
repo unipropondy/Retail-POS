@@ -557,6 +557,8 @@ export default function PosBillingScreen({
   // VB.NET Item-Entry Pipeline State
   const [descSearchResults, setDescSearchResults] = useState<any[]>([]);
   const [showDescDropdown, setShowDescDropdown] = useState<boolean>(false);
+  // JAVITH 19-12-2026,SuMu: Only open description autocomplete when user is actively typing, not on programmatic scan/stage.
+  const isTypingDescRef = useRef<boolean>(false);
   const [isSearchingDesc, setIsSearchingDesc] = useState<boolean>(false);
   const [isScaleLockedQty, setIsScaleLockedQty] = useState<boolean>(false);
   const [isProcessingSku, setIsProcessingSku] = useState<boolean>(false);
@@ -634,6 +636,8 @@ export default function PosBillingScreen({
   const [pendingLogoutAfterAction, setPendingLogoutAfterAction] =
     useState<boolean>(false);
   const pendingLogoutRef = useRef<boolean>(false);
+  // JAVITH 19-12-2026,SuMu: Tracks whether Hold/Clear was triggered from Electron X close button.
+  const pendingCloseAppRef = useRef<boolean>(false);
 
   // Professional POS Custom Alert / Confirmation Modal
   const [customAlert, setCustomAlert] = useState<CustomAlertState>({
@@ -2900,12 +2904,17 @@ export default function PosBillingScreen({
         if (pendingLogoutRef.current || pendingLogoutAfterAction) {
           pendingLogoutRef.current = false;
           setPendingLogoutAfterAction(false);
+          const shouldCloseApp = pendingCloseAppRef.current;
+          pendingCloseAppRef.current = false;
           if (onLogout) {
             onLogout({
               message:
                 "Cart items cleared and cashier signed out successfully.",
               type: "success",
             });
+          }
+          if (shouldCloseApp) {
+            window.electronPOS?.confirmAppClose?.();
           }
           return;
         }
@@ -2916,6 +2925,7 @@ export default function PosBillingScreen({
         }
       } else {
         pendingLogoutRef.current = false;
+        pendingCloseAppRef.current = false;
         setPendingLogoutAfterAction(false);
         const detailedMessage =
           data?.message ||
@@ -2927,6 +2937,7 @@ export default function PosBillingScreen({
       }
     } catch (err: any) {
       pendingLogoutRef.current = false;
+      pendingCloseAppRef.current = false;
       setPendingLogoutAfterAction(false);
       showAlert(
         "Clear Error",
@@ -3102,11 +3113,16 @@ export default function PosBillingScreen({
         if (pendingLogoutRef.current || pendingLogoutAfterAction) {
           pendingLogoutRef.current = false;
           setPendingLogoutAfterAction(false);
+          const shouldCloseApp = pendingCloseAppRef.current;
+          pendingCloseAppRef.current = false;
           if (onLogout) {
             onLogout({
               message: `Bill saved under Hold #${data.holdNo} and cashier signed out successfully.`,
               type: "success",
             });
+          }
+          if (shouldCloseApp) {
+            window.electronPOS?.confirmAppClose?.();
           }
           return;
         }
@@ -3114,12 +3130,14 @@ export default function PosBillingScreen({
         showAlert("Success", msg, "success");
       } else {
         pendingLogoutRef.current = false;
+        pendingCloseAppRef.current = false;
         setPendingLogoutAfterAction(false);
         const errMsg = data.message || "Failed to hold bill";
         showAlert("Hold Failed", errMsg, "warning");
       }
     } catch (err: any) {
       pendingLogoutRef.current = false;
+      pendingCloseAppRef.current = false;
       setPendingLogoutAfterAction(false);
       const errMsg = err.message || "Network error while saving hold";
       showAlert("Error", errMsg, "error");
@@ -3401,7 +3419,7 @@ export default function PosBillingScreen({
   // DESCRIPTION SEARCH DEBOUNCE (Live lookup across tblInventory)
   // ---------------------------------------------------------------------------
   useEffect(() => {
-    if (!skuDesc || skuDesc.trim().length < 2) {
+    if (!isTypingDescRef.current || !skuDesc || skuDesc.trim().length < 2) {
       setDescSearchResults([]);
       setShowDescDropdown(false);
       return;
@@ -5319,6 +5337,67 @@ export default function PosBillingScreen({
     }
   };
 
+  // JAVITH 19-12-2026,SuMu: Intercept Electron X close button — if cart has items, prompt Hold/Clear;
+  // if cart is empty, clear active session and close immediately.
+  const windowCloseHandlerRef = useRef<() => void>(() => {});
+  windowCloseHandlerRef.current = () => {
+    if (cart.length > 0) {
+      showActionsAlert(
+        "Active Sale in Progress",
+        "There are items in the current cart. Before closing the app, would you like to put this bill on Hold or clear it first?",
+        [
+          {
+            text: "Hold & Close",
+            icon: "pause-circle-outline",
+            style: "primary",
+            onPress: () => {
+              pendingCloseAppRef.current = true;
+              pendingLogoutRef.current = true;
+              setPendingLogoutAfterAction(true);
+              executeSaveHold();
+            },
+          },
+          {
+            text: "Clear & Close",
+            icon: "trash-can-outline",
+            style: "warning",
+            onPress: () => {
+              pendingCloseAppRef.current = true;
+              pendingLogoutRef.current = true;
+              setPendingLogoutAfterAction(true);
+              executeClearBackend();
+            },
+          },
+          {
+            text: "Cancel",
+            style: "cancel",
+            onPress: () => {
+              pendingCloseAppRef.current = false;
+              pendingLogoutRef.current = false;
+              setPendingLogoutAfterAction(false);
+            },
+          },
+        ],
+        "warning",
+      );
+      return;
+    }
+
+    if (onLogout) {
+      onLogout();
+    }
+    window.electronPOS?.confirmAppClose?.();
+  };
+
+  useEffect(() => {
+    if (Platform.OS !== "web" || typeof window === "undefined") return;
+    if (!window.electronPOS?.onAppCloseRequested) return;
+    const unsubscribe = window.electronPOS.onAppCloseRequested(() => {
+      windowCloseHandlerRef.current();
+    });
+    return unsubscribe;
+  }, []);
+
   // Ref to hold the latest action functions and state to prevent stale closures and missed hotkeys
   const keyboardActionsRef = useRef({
     handleClearCart,
@@ -5696,6 +5775,9 @@ export default function PosBillingScreen({
             backgroundColor: currentTheme.surface,
             borderColor: currentTheme.borderColor,
             height: topBarHeight,
+            // JAVITH 19-12-2026,SuMu: Keep topBar above mainBody so description autocomplete renders over table header.
+            zIndex: 9999,
+            elevation: 20,
           },
         ]}
       >
@@ -5796,10 +5878,15 @@ export default function PosBillingScreen({
             style={styles.skuInput}
             value={skuDesc}
             onChangeText={(t) => {
+              isTypingDescRef.current = true;
               setSkuDesc(t);
               if (!showDescDropdown) setShowDescDropdown(true);
             }}
-            onSubmitEditing={handleSkuSubmit}
+            onSubmitEditing={() => {
+              isTypingDescRef.current = false;
+              setShowDescDropdown(false);
+              handleSkuSubmit();
+            }}
           />
           {isSearchingDesc && (
             <ActivityIndicator
@@ -5845,6 +5932,7 @@ export default function PosBillingScreen({
                       alignItems: "center",
                     }}
                     onPress={() => {
+                      isTypingDescRef.current = false;
                       setShowDescDropdown(false);
                       setSkuDesc("");
                       processItemLookup(prod.InventoryCode);
