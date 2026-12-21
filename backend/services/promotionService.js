@@ -19,6 +19,8 @@ const configService = require('../config/configService');
 // IN-MEMORY PROMOTION RULES CACHE (30-Second TTL + Single-Flight Refresh)
 // ==============================================================================
 const PROMO_CACHE_TTL_MS = 30 * 1000; // 30 seconds
+// JAVITH 21-12-2026,SuMu: Per-pool WeakMap cache (30s TTL) for tblRMPromotionPrice so repeated item taps skip redundant SQL reads.
+const itemPromoRowsCache = new WeakMap();
 
 let promoRulesCache = {
   timestamp: 0,
@@ -158,36 +160,69 @@ async function getItemPromotionPricesBatch(pool, inventoryCodes = [], currentDat
   if (distinctCodes.length === 0) return new Map();
 
   const t0 = Date.now();
-  const req = pool.request();
-  const placeholders = distinctCodes.map((c, idx) => {
-    req.input(`c_${idx}`, sql.VarChar(50), c);
-    return `@c_${idx}`;
-  }).join(',');
+  const canCache = pool && (typeof pool === 'object' || typeof pool === 'function');
+  let poolCache = canCache ? itemPromoRowsCache.get(pool) : null;
+  if (!poolCache && canCache) {
+    poolCache = new Map();
+    itemPromoRowsCache.set(pool, poolCache);
+  }
 
-  const query = `
-    SELECT 
-      RTRIM(LTRIM(PromotionCode)) AS PromotionCode,
-      RTRIM(LTRIM(PromoType)) AS PromoType,
-      UPPER(RTRIM(LTRIM(InventoryCode))) AS InventoryCode,
-      FromDate,
-      ToDate,
-      ISNULL(PromoPrice, 0) AS PromoPrice,
-      ISNULL(BreakQty, 0) AS BreakQty,
-      RTRIM(LTRIM(ISNULL(StartTime, ''))) AS StartTime,
-      RTRIM(LTRIM(ISNULL(EndTime, ''))) AS EndTime,
-      UPPER(RTRIM(LTRIM(ISNULL(Day, '')))) AS DayOfWeek
-    FROM tblRMPromotionPrice
-    WHERE UPPER(RTRIM(LTRIM(InventoryCode))) IN (${placeholders})
-      AND (PromoType = 'P' OR PromoType = 'PR' OR PromoType IS NULL)
-  `;
-
+  const nowTs = Date.now();
+  const codesToFetch = [];
   let recordset = [];
-  try {
-    const res = await req.query(query);
-    recordset = res.recordset || [];
-  } catch (err) {
-    console.error('❌ [PROMO BATCH ITEM ERROR]:', err.message);
-    return new Map();
+  for (const code of distinctCodes) {
+    const entry = poolCache?.get(code);
+    if (entry && nowTs - entry.ts < PROMO_CACHE_TTL_MS) {
+      if (entry.rows.length > 0) recordset.push(...entry.rows);
+    } else {
+      codesToFetch.push(code);
+    }
+  }
+
+  if (codesToFetch.length > 0) {
+    const req = pool.request();
+    const placeholders = codesToFetch.map((c, idx) => {
+      req.input(`c_${idx}`, sql.VarChar(50), c);
+      return `@c_${idx}`;
+    }).join(',');
+
+    const query = `
+      SELECT 
+        RTRIM(LTRIM(PromotionCode)) AS PromotionCode,
+        RTRIM(LTRIM(PromoType)) AS PromoType,
+        UPPER(RTRIM(LTRIM(InventoryCode))) AS InventoryCode,
+        FromDate,
+        ToDate,
+        ISNULL(PromoPrice, 0) AS PromoPrice,
+        ISNULL(BreakQty, 0) AS BreakQty,
+        RTRIM(LTRIM(ISNULL(StartTime, ''))) AS StartTime,
+        RTRIM(LTRIM(ISNULL(EndTime, ''))) AS EndTime,
+        UPPER(RTRIM(LTRIM(ISNULL(Day, '')))) AS DayOfWeek
+      FROM tblRMPromotionPrice
+      WHERE UPPER(RTRIM(LTRIM(InventoryCode))) IN (${placeholders})
+        AND (PromoType = 'P' OR PromoType = 'PR' OR PromoType IS NULL)
+    `;
+
+    try {
+      const res = await req.query(query);
+      const fetched = res.recordset || [];
+      const grouped = new Map();
+      for (const c of codesToFetch) grouped.set(c, []);
+      for (const row of fetched) {
+        const key = String(row.InventoryCode || '').trim().toUpperCase();
+        if (!grouped.has(key)) grouped.set(key, []);
+        grouped.get(key).push(row);
+      }
+      if (poolCache) {
+        for (const [k, rows] of grouped.entries()) {
+          poolCache.set(k, { rows, ts: nowTs });
+        }
+      }
+      recordset.push(...fetched);
+    } catch (err) {
+      console.error('❌ [PROMO BATCH ITEM ERROR]:', err.message);
+      return new Map();
+    }
   }
 
   const nowTime = getCurrentTimeString(currentDate);

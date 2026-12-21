@@ -226,7 +226,10 @@ router.get('/image/:inventoryCode', async (req, res) => {
         }
       }
 
-      return res.status(404).json({ success: false, message: 'Image file not found in folder' });
+      // JAVITH 21-12-2026,SuMu: Avoid ERR_BLOCKED_BY_ORB console noise on cross-origin <img> missing files.
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+      res.setHeader('Cache-Control', 'public, max-age=300');
+      return res.status(204).end();
     }
 
     // ------------------------------------------------------------------
@@ -246,14 +249,18 @@ router.get('/image/:inventoryCode', async (req, res) => {
     `);
 
     if (!result.recordset.length) {
-      return res.status(404).json({ success: false, message: 'Item not found' });
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+      res.setHeader('Cache-Control', 'public, max-age=300');
+      return res.status(204).end();
     }
 
     const imgBuffer = result.recordset[0].Image;
 
     // Guard: SQL Server image type returns null or 2-byte stub when empty
     if (!imgBuffer || imgBuffer.length <= 4) {
-      return res.status(404).json({ success: false, message: 'No image data stored for this item' });
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+      res.setHeader('Cache-Control', 'public, max-age=300');
+      return res.status(204).end();
     }
 
     // Detect image format from magic bytes for correct Content-Type
@@ -262,6 +269,7 @@ router.get('/image/:inventoryCode', async (req, res) => {
     else if (imgBuffer[0] === 0x47 && imgBuffer[1] === 0x49) contentType = 'image/gif';
     else if (imgBuffer[0] === 0x52 && imgBuffer[1] === 0x49) contentType = 'image/webp';
 
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     res.setHeader('Content-Type', contentType);
     res.setHeader('Cache-Control', 'public, max-age=604800');
     res.setHeader('Content-Length', imgBuffer.length);

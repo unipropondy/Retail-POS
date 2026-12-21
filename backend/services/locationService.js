@@ -19,6 +19,8 @@ const { sql, getPool } = require('../config/db');
 let cachedDefaultLocation = null;
 let cacheTimestamp = 0;
 const CACHE_TTL_MS = 5 * 60 * 1000;
+// JAVITH 21-12-2026,SuMu: Cache terminal->LocationCode per pool (5-min TTL) so rapid cart taps skip redundant SQL queries.
+const terminalLocationCache = new WeakMap();
 
 /**
  * Resolves the primary location code dynamically from DB.
@@ -41,8 +43,15 @@ async function getDbLocationCode(pool, terminalCode = '', providedLocation = '',
 
   const cleanTerm = String(terminalCode || '').trim();
 
-  // 1. If terminalCode is provided, resolve from tblmaTerminal
+  // 1. If terminalCode is provided, resolve from tblmaTerminal (cached per pool for 5 min)
   if (cleanTerm) {
+    const termKey = cleanTerm.toUpperCase();
+    const nowTerm = Date.now();
+    let poolCache = terminalLocationCache.get(dbPool);
+    const cachedTerm = poolCache?.get(termKey);
+    if (cachedTerm && nowTerm - cachedTerm.ts < CACHE_TTL_MS) {
+      return cachedTerm.locationCode;
+    }
     try {
       const termReq = dbPool.request();
       termReq.input('tCode', sql.VarChar(50), cleanTerm);
@@ -52,7 +61,13 @@ async function getDbLocationCode(pool, terminalCode = '', providedLocation = '',
         WHERE UPPER(RTRIM(LTRIM(TerminalCode))) = UPPER(@tCode)
       `);
       if (termRes.recordset.length > 0 && termRes.recordset[0].LocationCode) {
-        return termRes.recordset[0].LocationCode;
+        const resolved = termRes.recordset[0].LocationCode;
+        if (!poolCache) {
+          poolCache = new Map();
+          terminalLocationCache.set(dbPool, poolCache);
+        }
+        poolCache.set(termKey, { locationCode: resolved, ts: nowTerm });
+        return resolved;
       }
     } catch (e) {
       if (preferTerminal) throw e;

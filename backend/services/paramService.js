@@ -151,6 +151,18 @@ async function resolveDynamicLocation(poolOrTx, requestedLocationCode = '', term
   }
 }
 
+// JAVITH 21-12-2026,SuMu: Kept existing tblMaCompany + tblMaParamMaster loading and requireCompany validation;
+// added a per-pool WeakMap in-memory cache (60s TTL) so repeated /api/cart/temp-sales/add taps avoid
+// re-querying company and param tables on every scan without sharing state across pool objects.
+const BILLING_CONFIG_CACHE_TTL_MS = 60 * 1000;
+const billingConfigCache = new WeakMap();
+
+function invalidateBillingConfigCache(pool) {
+  if (pool !== null && (typeof pool === 'object' || typeof pool === 'function')) {
+    billingConfigCache.delete(pool);
+  }
+}
+
 async function loadCompanyBillingConfig(pool, { requireCompany = false } = {}) {
   if (!pool) {
     return {
@@ -185,6 +197,14 @@ async function loadCompanyBillingConfig(pool, { requireCompany = false } = {}) {
       batchStock: false,
       serialNoRequired: false,
     };
+  }
+
+  const canCache = pool !== null && (typeof pool === 'object' || typeof pool === 'function');
+  if (canCache) {
+    const cached = billingConfigCache.get(pool);
+    if (cached && cached.expiresAt > Date.now()) {
+      return { ...cached.value };
+    }
   }
 
   try {
@@ -228,7 +248,7 @@ async function loadCompanyBillingConfig(pool, { requireCompany = false } = {}) {
     if (requireCompany && !['I', 'E', 'Z'].includes(gstTypeRaw)) throw new Error('Invalid company tax type.');
     const gstType = ['I', 'E', 'Z'].includes(gstTypeRaw) ? gstTypeRaw : 'Z';
 
-    return {
+    const config = {
       gstType,
       salesTaxType: String(comp.SalesTaxType || 'I').trim().toUpperCase(),
       taxPerc: Number(comp.TaxPerc || 0),
@@ -261,6 +281,17 @@ async function loadCompanyBillingConfig(pool, { requireCompany = false } = {}) {
       batchStock: getFlag(['BATCH STOCK'], false),
       serialNoRequired: getFlag(['SERIAL NO REQUIRED'], false),
     };
+
+    // JAVITH 21-12-2026,SuMu: Only cache verified DB loads (company row present, valid GST type, params loaded)
+    // so fallback defaults are never cached and requireCompany validation stays strict.
+    if (canCache && paramMaster.loaded && compRes.recordset?.length > 0 && ['I', 'E', 'Z'].includes(gstTypeRaw)) {
+      billingConfigCache.set(pool, {
+        value: config,
+        expiresAt: Date.now() + BILLING_CONFIG_CACHE_TTL_MS,
+      });
+    }
+
+    return { ...config };
   } catch (err) {
     console.warn('⚠️ [COMPANY BILLING CONFIG] Failed to load config:', err.message);
     if (requireCompany) throw err;
@@ -349,6 +380,8 @@ async function updateParamMasterValues(pool, updates = []) {
       updatedCount += result.rowsAffected?.[0] || 0;
     }
     await tx.commit();
+    // JAVITH 21-12-2026,SuMu: Invalidate this pool's cached billing config after committing param updates.
+    invalidateBillingConfigCache(pool);
     return { updatedCount };
   } catch (err) {
     await tx.rollback();
@@ -360,6 +393,7 @@ module.exports = {
   loadParamMaster,
   fncGetCashMemberCode,
   loadCompanyBillingConfig,
+  invalidateBillingConfigCache,
   resolveDynamicLocation,
   getAllParamMasterRows,
   updateParamMasterValues,

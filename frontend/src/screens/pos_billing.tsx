@@ -506,10 +506,11 @@ export default function PosBillingScreen({
         }
         if (matchedIdx !== -1) {
           setSelectedCartIndex(matchedIdx);
+          scrollToCartIndex(matchedIdx, serverItems.length);
         } else {
           setSelectedCartIndex(serverItems.length - 1);
+          scrollToCartBottom(true);
         }
-        scrollToCartBottom(true);
       }
     },
     [],
@@ -522,6 +523,21 @@ export default function PosBillingScreen({
     const key = tap ? JSON.stringify([path, body]) : null;
     if (tap) {
       shouldAutoScrollRef.current = true;
+      // JAVITH 21-12-2026,SuMu: Keep server stock validation unchanged, and highlight the tapped/pending row immediately for instant cashier feedback.
+      const nextPreview = previewTouchRows(cart, [...pendingTaps, tap]);
+      let previewIdx = -1;
+      for (let i = nextPreview.length - 1; i >= 0; i--) {
+        if (String(nextPreview[i].code || "").toUpperCase() === itemCode.toUpperCase()) {
+          previewIdx = i;
+          break;
+        }
+      }
+      if (previewIdx !== -1) {
+        setSelectedCartIndex(previewIdx);
+        scrollToCartIndex(previewIdx, nextPreview.length);
+      } else {
+        scrollToCartBottom(true);
+      }
       setPendingTaps((prev) => [...prev, tap]);
     }
     return stockQueue.enqueue(key, async (count) => {
@@ -553,6 +569,25 @@ export default function PosBillingScreen({
         if (tap) setPendingTaps((prev) => prev.slice(count));
       }
     });
+  };
+
+  // JAVITH 21-12-2026,SuMu: Track cart row Y offsets so updating an existing row scrolls it into view (frmPos1.vb dgvSales.CurrentCell parity).
+  const cartRowYRef = useRef<Record<number, number>>({});
+
+  const scrollToCartIndex = (idx: number, totalCount: number, animated = true) => {
+    if (idx < 0 || idx >= totalCount - 2) {
+      scrollToCartBottom(animated);
+      return;
+    }
+    const y = cartRowYRef.current[idx];
+    if (typeof y === "number") {
+      shouldAutoScrollRef.current = false;
+      requestAnimationFrame(() => {
+        cartScrollRef.current?.scrollTo({ y: Math.max(0, y - 36), animated });
+      });
+    } else {
+      scrollToCartBottom(animated);
+    }
   };
 
   // Helper to scroll cart view to the bottom cleanly across native and web
@@ -1439,6 +1474,8 @@ export default function PosBillingScreen({
 
   // JAVITH 19-12-2026,SuMu: Keep the price prompts and load limits for the signed cashier group.
   const fetchPriceChangeLimits = async () => {
+    // JAVITH 21-12-2026,SuMu: Skip unauthenticated limits request on initial load before session token is ready.
+    if (!cashierSessionToken) return;
     try {
       const res = await fetch(`${API_URL}/api/price-change/limits`, {
         headers: { Authorization: `Bearer ${cashierSessionToken || ""}` },
@@ -6631,6 +6668,9 @@ export default function PosBillingScreen({
                       }
                       style={[styles.tableRow, rowCustomStyle]}
                       disabled={item.pending}
+                      onLayout={(e) => {
+                        cartRowYRef.current[idx] = e.nativeEvent.layout.y;
+                      }}
                       onPress={() => setSelectedCartIndex(idx)}
                       activeOpacity={0.85}
                     >
@@ -6769,7 +6809,8 @@ export default function PosBillingScreen({
                               isSelected && styles.tdSelectedText,
                             ]}
                           >
-                            {item.pending ? `${formatQtyDisplay(item.qty, item.uom)}…` : (item.uom || "").trim().toUpperCase() === "KG"
+                            {/* JAVITH 21-12-2026,SuMu: Show clean pending qty without ellipsis while server confirms. */}
+                            {(item.uom || "").trim().toUpperCase() === "KG"
                               ? `${formatQtyDisplay(item.qty, item.uom)} KG`
                               : formatQtyDisplay(item.qty, item.uom)}
                           </Text>
