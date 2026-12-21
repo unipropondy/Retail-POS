@@ -263,13 +263,15 @@ router.post('/receipt', async (req, res) => {
       try {
         // JAVITH 19-12-2026,SuMu: Keep the receipt templates and load the NEW company header fields used by clsPrint.vb.
         const compRes = await pool.request().query(`
-          SELECT TOP 1 CompanyName, Address1, Address2, Country, PostalCode, Phone, Fax, TaxRegNo, BizRegNo, TaxType, TaxPerc, ISNULL(PrintPRMInReceipt, 0) AS PrintPRMInReceipt
+          SELECT TOP 1 CompanyName, CompanyShortCode, Address1, Address2, Country, PostalCode, Phone, Fax, TaxRegNo, BizRegNo, TaxType, TaxPerc, ISNULL(PrintPRMInReceipt, 0) AS PrintPRMInReceipt
           FROM dbo.tblMaCompany
           WHERE CompanyCode = '1'
         `);
         if (compRes.recordset.length > 0) {
           const c = compRes.recordset[0];
           company = {
+            // JAVITH 21-12-2026,SuMu: Keep header values and use the NEW company short code for frmPos.vb receipt item layout.
+            CompanyShortCode: String(c.CompanyShortCode || '').trim(),
             CompanyName: (c.CompanyName || '').trim() || company.CompanyName,
             Address1: (c.Address1 || '').trim(),
             Address2: (c.Address2 || '').trim(),
