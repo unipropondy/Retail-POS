@@ -115,6 +115,17 @@ export default function LoginScreen({
   const [isTerminalBlocked, setIsTerminalBlocked] = useState(false);
   // JAVITH 19-12-2026,SuMu: Keep the terminal-info display name and source it from the NEW company master.
   const [dbCompanyName, setDbCompanyName] = useState<string>("");
+  // JAVITH 21-12-2026,SuMu: Keep Electron/browser titlebar synced with DB CompanyName, LocationCode & TerminalCode on login screen.
+  useEffect(() => {
+    if (Platform.OS !== "web" || typeof document === "undefined") return;
+    const parts = [
+      "Retail-POS",
+      String(dbCompanyName || "").trim(),
+      String(terminal?.locationCode || "").trim(),
+      String(terminal?.terminalCode || "").trim(),
+    ].filter(Boolean);
+    document.title = parts.join(" | ");
+  }, [dbCompanyName, terminal]);
   const [terminalCheckLoading, setTerminalCheckLoading] = useState(true);
 
   // General loading & error states

@@ -1088,6 +1088,17 @@ export default function PosBillingScreen({
   const displayResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   );
+  // JAVITH 21-12-2026,SuMu: Show DB CompanyName, LocationCode & TerminalCode in Electron/browser titlebar (no hardcoding, reuses cached billingConfig/session).
+  useEffect(() => {
+    if (Platform.OS !== "web" || typeof document === "undefined") return;
+    const parts = [
+      "Retail-POS",
+      String((billingConfig as any)?.companyName || "").trim(),
+      String(locationCode || billingConfig?.locationCode || "").trim(),
+      String(terminalCode || "").trim(),
+    ].filter(Boolean);
+    document.title = parts.join(" | ");
+  }, [billingConfig, locationCode, terminalCode]);
   const autoOpenedDisplayRef = useRef<boolean>(false);
 
   // Load saved theme & typography preferences on mount
