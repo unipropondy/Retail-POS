@@ -103,12 +103,14 @@ function createEmptyDisplayState(terminalCode, companyInfo = {}) {
 async function resolveCompanyInfo(pool) {
   if (!pool) return { companyName: '', displayMessage1: '', displayMessage2: '' };
   try {
+    // JAVITH 21-12-2026,SuMu: Keep DisplayMessage1/2 lookup; add WHERE CompanyCode = '1' matching clsCompany.vb:8.
     const res = await pool.request().query(`
       SELECT TOP 1
         RTRIM(LTRIM(ISNULL(CompanyName, ''))) AS CompanyName,
         RTRIM(LTRIM(ISNULL(DisplayMessage1, ''))) AS DisplayMessage1,
         RTRIM(LTRIM(ISNULL(DisplayMessage2, ''))) AS DisplayMessage2
       FROM tblMaCompany
+      WHERE CompanyCode = '1'
     `);
     if (res.recordset && res.recordset.length > 0) {
       const row = res.recordset[0];
