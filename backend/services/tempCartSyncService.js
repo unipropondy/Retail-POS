@@ -1,6 +1,6 @@
 // ==============================================================================
 // Module: Temporary Sales Cart Sync, BCRS Deposit & Summary Service
-// File: backend/services/tempCartSyncService.js
+// File: backend/services/
 // Description: Shared backend orchestration matching VB.NET frmPos.vb:
 //   - LoadTempBill (tblTempSales + tblTempSalesSummary)
 //   - BCRS Deposit auto-add / qty sync / parent cascade delete (WebInfo = 1)
