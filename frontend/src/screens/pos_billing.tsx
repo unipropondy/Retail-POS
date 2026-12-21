@@ -1463,10 +1463,17 @@ export default function PosBillingScreen({
     fetchPriceChangeLimits();
     checkLicenseStatus();
 
-    // Live validation interval (checks license every 30s while cashier is billing)
-    const licenseInterval = setInterval(() => {
-      checkLicenseStatus();
-    }, 30000);
+    // JAVITH 21-12-2026,SuMu: Kept live license validation; prevent overlapping polls and reduce interval from 30s to 5m to reduce remote DB latency load
+    let inFlight = false;
+    const licenseInterval = setInterval(async () => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        await checkLicenseStatus();
+      } finally {
+        inFlight = false;
+      }
+    }, 300000);
 
     return () => clearInterval(licenseInterval);
   }, []);
