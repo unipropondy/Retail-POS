@@ -9,6 +9,7 @@ const router = express.Router();
 const os = require('os');
 const { sql, getPool } = require('../config/db');
 const configService = require('../config/configService');
+const { loadCompanyBillingConfig } = require('../services/paramService');
 const {
   sendRawToPrinter,
   sendRawToPrinterAsync,
@@ -230,6 +231,24 @@ router.post('/receipt', async (req, res) => {
       });
     }
 
+    // JAVITH 21-12-2026,SuMu: Enforce ALLOWRECEIPTPRINT from tblMaParamMaster server-side on automatic sale receipts.
+    if (pool && !isReprint && !isHold && !isDeposit) {
+      try {
+        const billingConfig = await loadCompanyBillingConfig(pool);
+        if (billingConfig.allowReceiptPrint === false) {
+          if (kickDrawerOnFirstCopy) {
+            await kickCashDrawer(lookupTerm, targetPrinter).catch(() => {});
+          }
+          return res.status(200).json({
+            success: true,
+            skipped: true,
+            printer: targetPrinter,
+            message: 'Receipt printing disabled in ParamMaster (ALLOWRECEIPTPRINT = 0).',
+          });
+        }
+      } catch {}
+    }
+
     // Dynamic resolution of Company Master Header from tblMaCompany
     let company = {
       CompanyName: 'RETAIL SUPERMARKET',
@@ -243,7 +262,7 @@ router.post('/receipt', async (req, res) => {
       try {
         // JAVITH 19-12-2026,SuMu: Keep the receipt templates and load the NEW company header fields used by clsPrint.vb.
         const compRes = await pool.request().query(`
-          SELECT TOP 1 CompanyName, Address1, Address2, Country, PostalCode, Phone, Fax, TaxRegNo, BizRegNo, TaxType, TaxPerc
+          SELECT TOP 1 CompanyName, Address1, Address2, Country, PostalCode, Phone, Fax, TaxRegNo, BizRegNo, TaxType, TaxPerc, ISNULL(PrintPRMInReceipt, 0) AS PrintPRMInReceipt
           FROM dbo.tblMaCompany
           WHERE CompanyCode = '1'
         `);
@@ -261,6 +280,7 @@ router.post('/receipt', async (req, res) => {
             BizRegNo: (c.BizRegNo || '').trim(),
             TaxType: String(c.TaxType || 'Z').trim().toUpperCase(),
             TaxPerc: Number(c.TaxPerc || 0),
+            PrintPRMInReceipt: Boolean(c.PrintPRMInReceipt),
           };
         }
       } catch (dbErr) {
@@ -502,7 +522,20 @@ async function loadPrintCompanyHeader(pool) {
 router.post('/clear-delete', async (req, res) => {
   try {
     const pool = await getPool();
-    const { terminalCode, shiftNo = 1, printerName } = req.body;
+    const { terminalCode, shiftNo = 1, printerName, isReprint = false } = req.body;
+    // JAVITH 21-12-2026,SuMu: Enforce ALLOWCLEAR&DELETEPRINT server-side on automatic clear/delete slips.
+    if (pool && !isReprint) {
+      try {
+        const billingConfig = await loadCompanyBillingConfig(pool);
+        if (billingConfig.allowClearDeletePrint === false) {
+          return res.status(200).json({
+            success: true,
+            skipped: true,
+            message: 'Clear/Delete printing disabled in ParamMaster (ALLOWCLEAR&DELETEPRINT = 0).',
+          });
+        }
+      } catch {}
+    }
     const lookupTerm = String(terminalCode || '').trim();
     const targetPrinter = await getActiveReceiptPrinter(lookupTerm, printerName);
     const company = await loadPrintCompanyHeader(pool);

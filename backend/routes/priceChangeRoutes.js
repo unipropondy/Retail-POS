@@ -10,6 +10,7 @@ const { sql, getPool } = require('../config/db');
 const jwt = require('jsonwebtoken');
 const { getCashierSession } = require('../services/cashRefundAccess');
 const { loadCashierLimits } = require('../services/cashierLimits');
+const { loadCompanyBillingConfig } = require('../services/paramService');
 
 // ------------------------------------------------------------------------------
 // GET /api/price-change/check-permission
@@ -145,7 +146,9 @@ router.get('/limits', async (req, res) => {
 
     const limits = await loadCashierLimits(pool, req);
     if (!limits) return res.status(401).json({ success: false, message: 'Sign in to load cashier limits.' });
-    return res.json({ success: true, ...limits });
+    // JAVITH 21-12-2026,SuMu: Expose POSPRICECHANGEMODE from ParamMaster alongside cashier limits.
+    const billingConfig = await loadCompanyBillingConfig(pool);
+    return res.json({ success: true, ...limits, posPriceChangeMode: Number(billingConfig.posPriceChangeMode || 0) });
   } catch (err) {
     console.error('❌ [PRICE CHANGE LIMITS ERROR]:', err.message);
     return res.status(500).json({ success: false, message: err.message });

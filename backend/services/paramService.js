@@ -282,6 +282,9 @@ async function loadCompanyBillingConfig(pool, { requireCompany = false } = {}) {
       roundOffAbsorb: getFlag(['ROUNDOFFABSORB'], false),
       roundDown: getFlag(['ROUNDDOWN'], false),
       // JAVITH 11-12-2026,SuMu: Wired remaining tblMaParamMaster operational flags into shared billing config.
+      // JAVITH 21-12-2026,SuMu: Added allowReceiptPrint & allowWeighInScale (default true) for server-side enforcement.
+      allowReceiptPrint: getFlag(['ALLOWRECEIPTPRINT'], true),
+      allowWeighInScale: getFlag(['ALLOWWEIGHINSCALE'], true),
       allowClearDeletePrint: getFlag(['ALLOWCLEAR&DELETEPRINT'], false),
       cashierExitReport: getFlag(['CASHIEREXITREPORT'], false),
       salesmanReqInPos: getFlag(['SALESMANREQINPOS', 'SALESMAN REQUIRED'], false),

@@ -220,6 +220,7 @@ function printTotalsAndTenders(b, {
   terminalInfo = null,
   hasNonTaxItem = false,
   footerMessages = [],
+  company = {},
 }) {
   b.divider('-');
 

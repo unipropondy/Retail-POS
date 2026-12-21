@@ -2116,6 +2116,49 @@ export default function PosBillingScreen({
       );
     }
   };
+  // JAVITH 21-12-2026,SuMu: Wire existing POST /api/display/pole-test from More Menu using terminal poleDisplayConfig.
+  const handlePoleDisplayTest = async () => {
+    setShowMoreMenuModal(false);
+    const comPort = String(poleDisplayConfig.cusDisplayPortNo || "").trim();
+    if (!comPort) {
+      showAlert(
+        "Pole Display Not Configured",
+        "No customer display COM port is configured on this terminal (CusDisplayPortNo).",
+        "warning",
+      );
+      return;
+    }
+    try {
+      const res = await fetch(`${API_URL}/api/display/pole-test`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          comPort,
+          customerDisplayType: poleDisplayConfig.customerDisplayType || "",
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        showAlert(
+          "Pole Display OK",
+          `Test message sent to ${comPort}.`,
+          "success",
+        );
+      } else {
+        showAlert(
+          "Pole Display Failed",
+          data.message || data.reason || `Could not write to ${comPort}.`,
+          "error",
+        );
+      }
+    } catch (err: any) {
+      showAlert(
+        "Pole Display Error",
+        err?.message || "Network error while testing pole display.",
+        "error",
+      );
+    }
+  };
   const handleFastPriceCommit = async (enteredPriceStr: string) => {
     if (isCommittingPriceRef.current) return;
     const trimmedPrice = (enteredPriceStr || "").trim();
@@ -10118,7 +10161,31 @@ export default function PosBillingScreen({
                   </Text>
                 </TouchableOpacity>
 
-                <View style={styles.menuGridTilePlaceholder} />
+                {/* Pole Display Test */}
+                <TouchableOpacity
+                  style={[
+                    styles.menuGridTile,
+                    { backgroundColor: "#f1f5f9", borderColor: "#cbd5e1" },
+                  ]}
+                  onPress={handlePoleDisplayTest}
+                  activeOpacity={0.8}
+                >
+                  <View style={styles.menuGridTileTop}>
+                    <MaterialCommunityIcons
+                      name="monitor-eye"
+                      size={20}
+                      color="#475569"
+                    />
+                  </View>
+                  <Text
+                    style={[
+                      styles.menuGridTileLabelSmall,
+                      { color: "#1e293b" },
+                    ]}
+                  >
+                    Pole Test
+                  </Text>
+                </TouchableOpacity>
               </View>
             </View>
           </View>

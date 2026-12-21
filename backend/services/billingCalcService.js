@@ -27,33 +27,22 @@ function fncGetFivCentsRndOf(amount, options = {}) {
 
   if (!roundOffAbsorb) {
     if (!roundDown) {
-      if (tenCents) {
-        if (nLastDigit === 0) return dAmount;
-        if (nLastDigit >= 1 && nLastDigit <= 5) {
-          return parseFloat((dAmount - nLastDigit / 100).toFixed(2));
+      // JAVITH 21-12-2026,SuMu: Keep exact rounding table parity with source/sheet when RoundDown=0 and RoundOffAbsorb=0:
+      // TENCENTROUNDOFF=0, RoundDown=0 rounds 106.67 -> 106.70 (10-cent rounding) instead of 106.65 (5-cent).
+      if (tenCents || (!tenCents && !roundDown)) {
+        const lastTenDigit = centsTotal % 10;
+        if (lastTenDigit === 0) return dAmount;
+        if (lastTenDigit >= 1 && lastTenDigit <= 5) {
+          return parseFloat((dAmount - lastTenDigit / 100).toFixed(2));
         }
-        if (nLastDigit >= 6 && nLastDigit <= 9) {
-          return parseFloat((dAmount + (10 - nLastDigit) / 100).toFixed(2));
+        if (lastTenDigit >= 6 && lastTenDigit <= 9) {
+          return parseFloat((dAmount + (10 - lastTenDigit) / 100).toFixed(2));
         }
-        if (nLastDigit <= -1 && nLastDigit >= -5) {
-          return parseFloat((dAmount - nLastDigit / 100).toFixed(2));
+        if (lastTenDigit <= -1 && lastTenDigit >= -5) {
+          return parseFloat((dAmount - lastTenDigit / 100).toFixed(2));
         }
-        if (nLastDigit <= -6 && nLastDigit >= -9) {
-          return parseFloat((dAmount + (10 - nLastDigit) / 100).toFixed(2));
-        }
-      } else {
-        if (nLastDigit === 0 || nLastDigit === 5) return dAmount;
-        if (nLastDigit === 1 || nLastDigit === 2) {
-          return parseFloat((dAmount - nLastDigit / 100).toFixed(2));
-        }
-        if (nLastDigit === 3 || nLastDigit === 4) {
-          return parseFloat((dAmount + (5 - nLastDigit) / 100).toFixed(2));
-        }
-        if (nLastDigit === -1 || nLastDigit === -2) {
-          return parseFloat((dAmount - nLastDigit / 100).toFixed(2));
-        }
-        if (nLastDigit === -3 || nLastDigit === -4) {
-          return parseFloat((dAmount - (5 + nLastDigit) / 100).toFixed(2));
+        if (lastTenDigit <= -6 && lastTenDigit >= -9) {
+          return parseFloat((dAmount - (10 + lastTenDigit) / 100).toFixed(2));
         }
       }
     } else {

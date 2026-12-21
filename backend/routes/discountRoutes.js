@@ -15,6 +15,7 @@ const express = require('express');
 const router = express.Router();
 const { sql, getPool } = require('../config/db');
 const { loadCashierLimits, validateBillDiscount } = require('../services/cashierLimits');
+const { loadCompanyBillingConfig } = require('../services/paramService');
 
 // ------------------------------------------------------------------------------
 // 1. POST /api/discounts/permission-check
@@ -131,9 +132,12 @@ router.get('/config', async (req, res) => {
       ORDER BY Description ASC
     `);
 
+    // JAVITH 21-12-2026,SuMu: Expose ALLOWMULTIPLEDISCOUNT from ParamMaster in discount config.
+    const billingConfig = await loadCompanyBillingConfig(pool);
     return res.json({
       success: true,
       maxDiscountAllowed: limits.maxDiscountAllowed,
+      allowMultipleDiscount: billingConfig.allowMultipleDiscount !== false,
       gstType: String(compConfig.GSTType || 'I').trim(),
       gstPercentage: parseFloat(compConfig.GSTPercentage) || 0,
       reasons: reasonsRes.recordset || []

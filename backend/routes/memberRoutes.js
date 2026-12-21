@@ -20,7 +20,28 @@
 const express = require('express');
 const router = express.Router();
 const { sql, getPool } = require('../config/db');
-const { resolveDynamicLocation } = require('../services/paramService');
+const { resolveDynamicLocation, loadCompanyBillingConfig } = require('../services/paramService');
+
+// JAVITH 21-12-2026,SuMu: Enforce HAVE MEMBER MODULE from tblMaParamMaster server-side on all member endpoints.
+// Keep existing member routes intact when HAVE MEMBER MODULE is enabled (default true).
+router.use(async (req, res, next) => {
+  try {
+    const pool = await getPool();
+    if (pool) {
+      const billingConfig = await loadCompanyBillingConfig(pool);
+      if (billingConfig.haveMemberModule === false) {
+        return res.status(403).json({
+          success: false,
+          code: 'MEMBER_MODULE_DISABLED',
+          message: 'Member module is disabled in ParamMaster (HAVE MEMBER MODULE = 0).',
+        });
+      }
+    }
+    return next();
+  } catch (err) {
+    return next(err);
+  }
+});
 
 // Helper to format Date to YYYY-MM-DD string for MS SQL SmallDateTime
 function parseSqlDate(val) {
