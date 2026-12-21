@@ -1962,16 +1962,17 @@ export default function PosBillingScreen({
     const abovePriceLimit = getNum("AbovePrice", 2000);
     const aboveQtyLimit = getNum("Aboveqty", 10);
 
-    if (isValueAboveCheck || abovePriceLimit > 0) {
-      if (finalPrice > abovePriceLimit) {
+    // JAVITH 21-12-2026,SuMu: Keep AbovePrice/Aboveqty threshold warning logic, but gate both behind ISValueAbove so ISValueAbove = 0 disables them.
+    if (isValueAboveCheck) {
+      if (abovePriceLimit > 0 && finalPrice > abovePriceLimit) {
         const warnMsg = `Item Price ($${finalPrice.toFixed(2)}) exceeds configured threshold ($${abovePriceLimit.toFixed(2)}) [AbovePrice]. Supervisor authorization required.`;
         showAlert("High Value Warning", warnMsg, "warning");
       }
-    }
 
-    if (effectiveQtyToAdd > aboveQtyLimit && !isScaleItem) {
-      const warnMsg = `Quantity (${effectiveQtyToAdd}) exceeds configured limit (${aboveQtyLimit}) [Aboveqty]. Please verify bulk sale.`;
-      showAlert("High Quantity Warning", warnMsg, "warning");
+      if (effectiveQtyToAdd > aboveQtyLimit && !isScaleItem) {
+        const warnMsg = `Quantity (${effectiveQtyToAdd}) exceeds configured limit (${aboveQtyLimit}) [Aboveqty]. Please verify bulk sale.`;
+        showAlert("High Quantity Warning", warnMsg, "warning");
+      }
     }
 
     // JAVITH 19-12-2026,SuMu: Keep server promotions and display a cart line after the till accepts its eligibility and stock.
@@ -2073,6 +2074,46 @@ export default function PosBillingScreen({
       // Keep Refund mode behind the existing permission or manager verification when lookup fails.
       setAdminAuthContext("REFUND");
       setShowAdminAuthModal(true);
+    }
+  };
+
+  // JAVITH 21-12-2026,SuMu: Wire existing backend POS report print endpoints (/api/print/x-report, /y-report, /salesman-summary) from More Menu.
+  const handlePrintPosReport = async (
+    endpoint: "x-report" | "y-report" | "salesman-summary",
+    title: string,
+  ) => {
+    setShowMoreMenuModal(false);
+    try {
+      const activeTerm = String(terminalCode || "").trim();
+      const activeCashier = String(cashierName || "").trim();
+      const res = await fetch(`${API_URL}/api/print/${endpoint}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          terminalCode: activeTerm,
+          cashier: activeCashier,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        showAlert(
+          `${title} Printed`,
+          `${title} sent to printer [${data.printer || "default"}].`,
+          "success",
+        );
+      } else {
+        showAlert(
+          `${title} Failed`,
+          data.message || `Failed to print ${title}.`,
+          "error",
+        );
+      }
+    } catch (err: any) {
+      showAlert(
+        `${title} Error`,
+        err?.message || `Network error while printing ${title}.`,
+        "error",
+      );
     }
   };
   const handleFastPriceCommit = async (enteredPriceStr: string) => {
@@ -5500,6 +5541,22 @@ export default function PosBillingScreen({
     handleAutoModeClick,
     handleCashDrawerClick,
     handleF1Reprint,
+    // JAVITH 21-12-2026,SuMu: Expose Ctrl+R (Print ON/OFF), End (Refund toggle), and Insert (View Bill modal) actions to keyboard handler.
+    togglePrintOn: () => {
+      setIsPrintOn((prev) => {
+        const next = !prev;
+        showAlert(
+          "Print Status",
+          next
+            ? "Receipt Printing has been turned ON."
+            : "Receipt Printing has been turned OFF.",
+          next ? "success" : "info",
+        );
+        return next;
+      });
+    },
+    handleRefundClick,
+    openViewBillModal: () => setShowViewBillModal(true),
     openFindMemberModal: () => {
       if (!paramMasterFlags.memberModuleEnabled) {
         showAlert(
@@ -5550,6 +5607,22 @@ export default function PosBillingScreen({
       handleAutoModeClick,
       handleCashDrawerClick,
       handleF1Reprint,
+      // JAVITH 21-12-2026,SuMu: Keep keyboardActionsRef updated with Ctrl+R, End, and Insert hotkey handlers.
+      togglePrintOn: () => {
+        setIsPrintOn((prev) => {
+          const next = !prev;
+          showAlert(
+            "Print Status",
+            next
+              ? "Receipt Printing has been turned ON."
+              : "Receipt Printing has been turned OFF.",
+            next ? "success" : "info",
+          );
+          return next;
+        });
+      },
+      handleRefundClick,
+      openViewBillModal: () => setShowViewBillModal(true),
       openFindMemberModal: () => {
         if (!paramMasterFlags.memberModuleEnabled) {
           showAlert(
@@ -5687,6 +5760,21 @@ export default function PosBillingScreen({
         e.preventDefault();
         e.stopPropagation();
         keyboardActionsRef.current.handleRepeatLastItem();
+      } else if (e.ctrlKey && (key === "R" || code === "KEYR")) {
+        // JAVITH 21-12-2026,SuMu: Ctrl + R toggles Receipt Print ON/OFF.
+        e.preventDefault();
+        e.stopPropagation();
+        keyboardActionsRef.current.togglePrintOn();
+      } else if (key === "END" || code === "END") {
+        // JAVITH 21-12-2026,SuMu: End key toggles Refund Mode via existing permission-checked handleRefundClick.
+        e.preventDefault();
+        e.stopPropagation();
+        keyboardActionsRef.current.handleRefundClick();
+      } else if (key === "INSERT" || code === "INSERT") {
+        // JAVITH 21-12-2026,SuMu: Insert key opens the View Bill modal.
+        e.preventDefault();
+        e.stopPropagation();
+        keyboardActionsRef.current.openViewBillModal();
       } else if (key === "F11" || code === "F11") {
         e.preventDefault();
         e.stopPropagation();
@@ -9960,6 +10048,76 @@ export default function PosBillingScreen({
                 </TouchableOpacity>
 
                 {/* Empty placeholder to maintain 5-column grid alignment */}
+                <View style={styles.menuGridTilePlaceholder} />
+              </View>
+
+              {/* Row 6: JAVITH 21-12-2026,SuMu: POS Report Print Actions */}
+              <View style={styles.menuGridRow}>
+                {/* X-Report */}
+                <TouchableOpacity
+                  style={[styles.menuGridTile, styles.tileBlue]}
+                  onPress={() => handlePrintPosReport("x-report", "X-Report")}
+                  activeOpacity={0.8}
+                >
+                  <View style={styles.menuGridTileTop}>
+                    <MaterialCommunityIcons
+                      name="file-chart-outline"
+                      size={20}
+                      color="#2563eb"
+                    />
+                  </View>
+                  <Text
+                    style={[styles.menuGridTileLabel, { color: "#1e3a8a" }]}
+                  >
+                    X-Report
+                  </Text>
+                </TouchableOpacity>
+
+                {/* Y-Report */}
+                <TouchableOpacity
+                  style={[styles.menuGridTile, styles.tileBlue]}
+                  onPress={() => handlePrintPosReport("y-report", "Y-Report")}
+                  activeOpacity={0.8}
+                >
+                  <View style={styles.menuGridTileTop}>
+                    <MaterialCommunityIcons
+                      name="file-table-box-outline"
+                      size={20}
+                      color="#2563eb"
+                    />
+                  </View>
+                  <Text
+                    style={[styles.menuGridTileLabel, { color: "#1e3a8a" }]}
+                  >
+                    Y-Report
+                  </Text>
+                </TouchableOpacity>
+
+                {/* Salesman Summary */}
+                <TouchableOpacity
+                  style={[styles.menuGridTile, styles.tileCyan]}
+                  onPress={() =>
+                    handlePrintPosReport("salesman-summary", "Salesman Summary")
+                  }
+                  activeOpacity={0.8}
+                >
+                  <View style={styles.menuGridTileTop}>
+                    <MaterialCommunityIcons
+                      name="account-cash-outline"
+                      size={20}
+                      color="#0891b2"
+                    />
+                  </View>
+                  <Text
+                    style={[
+                      styles.menuGridTileLabelSmall,
+                      { color: "#164e63" },
+                    ]}
+                  >
+                    Salesman Summary
+                  </Text>
+                </TouchableOpacity>
+
                 <View style={styles.menuGridTilePlaceholder} />
               </View>
             </View>

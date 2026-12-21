@@ -495,7 +495,8 @@ router.post('/save', async (req, res) => {
     let printed = false;
     try {
       let company = { CompanyName: 'RETAIL SUPERMARKET', Address1: 'SINGAPORE', GSTRegNo: '' };
-      const compRes = await pool.request().query('SELECT TOP 1 * FROM tblMaCompany');
+      // JAVITH 21-12-2026,SuMu: Keep existing auto-print company lookup and scope tblMaCompany to CompanyCode = '1'.
+      const compRes = await pool.request().query("SELECT TOP 1 * FROM tblMaCompany WHERE CompanyCode = '1'");
       if (compRes.recordset.length > 0) {
         const c = compRes.recordset[0];
         company = {
@@ -587,7 +588,8 @@ router.post('/reprint', async (req, res) => {
     // 3. Fetch Company Master
     let company = { CompanyName: 'RETAIL SUPERMARKET', Address1: 'SINGAPORE', GSTRegNo: '' };
     try {
-      const compRes = await pool.request().query('SELECT TOP 1 * FROM tblMaCompany');
+      // JAVITH 21-12-2026,SuMu: Keep existing reprint company lookup and scope tblMaCompany to CompanyCode = '1'.
+      const compRes = await pool.request().query("SELECT TOP 1 * FROM tblMaCompany WHERE CompanyCode = '1'");
       if (compRes.recordset.length > 0) {
         const c = compRes.recordset[0];
         company = {

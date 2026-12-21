@@ -1137,7 +1137,8 @@ router.get("/:invoiceNo", async (req, res) => {
 
     let company = null;
     try {
-      const compRes = await pool.request().query("SELECT TOP 1 * FROM tblMaCompany");
+      // JAVITH 21-12-2026,SuMu: Keep existing tblMaCompany lookup shape; restrict to CompanyCode = '1' for deterministic company header.
+      const compRes = await pool.request().query("SELECT TOP 1 * FROM tblMaCompany WHERE CompanyCode = '1'");
       if (compRes.recordset.length > 0) {
         const c = compRes.recordset[0];
         company = {

@@ -282,8 +282,10 @@ async function validateSalesman(pool, salesmanCode) {
 }
 
 /**
- * Resolve effective display description obeying ALLOWSHORTDESC (frmPos1 L1555)
+ * Resolve effective display description obeying ALLOWSHORTDESCRIPTION / ALLOWSHORTDESC (frmPos1 L1555)
  */
+// JAVITH 21-12-2026,SuMu: Kept billingConfig.allowShortDesc resolution unchanged; updated comment to reflect
+// paramService.js checking ALLOWSHORTDESCRIPTION first with ALLOWSHORTDESC fallback.
 function resolveEffectiveDisplayDesc(item, billingConfig = {}) {
   const fullDesc = String(item?.Description || '').trim();
   const shortDesc = String(item?.ShortDescription || '').trim();

@@ -229,6 +229,7 @@ async function loadCompanyBillingConfig(pool, { requireCompany = false } = {}) {
     if (requireCompany && !compRes.recordset?.length) throw new Error('Company billing settings are unavailable.');
     const comp = compRes.recordset?.[0] || {};
     const p = paramMaster.params || {};
+    const rawMap = paramMaster.raw || {};
     const getFlag = (keys, fallback = false) => {
       for (const k of keys) {
         const matchKey = Object.keys(p).find((pk) => pk.toUpperCase() === k.toUpperCase());
@@ -243,6 +244,15 @@ async function loadCompanyBillingConfig(pool, { requireCompany = false } = {}) {
       }
       return fallback;
     };
+    // JAVITH 21-12-2026,SuMu: Added case-insensitive raw string lookup so DB=NEW string checks
+    // (such as SALESDECIMALROUNDOFF === '1') are not affected by boolean parsing in paramMaster.params.
+    const getRaw = (keys) => {
+      for (const k of keys) {
+        const matchKey = Object.keys(rawMap).find((rk) => rk.toUpperCase() === k.toUpperCase());
+        if (matchKey !== undefined) return String(rawMap[matchKey] ?? '').trim();
+      }
+      return undefined;
+    };
 
     const gstTypeRaw = String(comp.TaxType || 'Z').trim().toUpperCase();
     if (requireCompany && !['I', 'E', 'Z'].includes(gstTypeRaw)) throw new Error('Invalid company tax type.');
@@ -256,7 +266,8 @@ async function loadCompanyBillingConfig(pool, { requireCompany = false } = {}) {
       maxDiscountAllowed: Number(comp.MaxDiscountAllowed ?? 100),
       maxPriceChangeAllowed: Number(comp.MaxPriceChangeAllowed ?? 100),
       locationCode: String(comp.LocationCode || '').trim(),
-      allowShortDesc: getFlag(['ALLOWSHORTDESC'], false),
+      // JAVITH 21-12-2026,SuMu: Kept ALLOWSHORTDESC fallback while checking DB=NEW ALLOWSHORTDESCRIPTION first.
+      allowShortDesc: getFlag(['ALLOWSHORTDESCRIPTION', 'ALLOWSHORTDESC'], false),
       allowItemWiseTax: getFlag(['ALLOWITEMWISETAX'], true),
       allowNegativeStock: getFlag(['ALLOWNEGATIVESTOCK'], true),
       negativeStockValidationInAdd: getFlag(['NEGATIVESTOCKVALIDATIONINADD'], true),
@@ -264,7 +275,9 @@ async function loadCompanyBillingConfig(pool, { requireCompany = false } = {}) {
       allowMemberDiscount: getFlag(['ALLOWMEMBERDISCOUNT', 'MEMBER DISCOUNT ALLO'], false),
       posPriceChangeMode: getNum(['POSPRICECHANGEMODE'], 0),
       salesDecimalRoundOff: getNum(['SALESDECIMALROUNDOFF'], 2),
-      posNetTotRndOff: getFlag(['POSNETTOTRNDOFF'], false),
+      // JAVITH 21-12-2026,SuMu: Kept POSNETTOTRNDOFF fallback and numeric salesDecimalRoundOff for backward compatibility;
+      // check POSNETTOTROUNDOFF first and also enable posNetTotRndOff when raw SALESDECIMALROUNDOFF === '1' (DB=NEW parity).
+      posNetTotRndOff: getFlag(['POSNETTOTROUNDOFF', 'POSNETTOTRNDOFF'], false) || getRaw(['SALESDECIMALROUNDOFF']) === '1',
       tenCents: getFlag(['TENCENTROUNDOFF'], false),
       roundOffAbsorb: getFlag(['ROUNDOFFABSORB'], false),
       roundDown: getFlag(['ROUNDDOWN'], false),

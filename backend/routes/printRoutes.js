@@ -145,9 +145,14 @@ router.post('/receipt', async (req, res) => {
       });
     }
 
-    const copyCount = isDeposit
-      ? Math.max(1, Number(cfg.PrintDeposit) || 1)
-      : Math.max(1, Number(cfg.PrintReceipt) || 1);
+    // JAVITH 21-12-2026,SuMu: Honor PrintReceipt = 0 and PrintDeposit = 0 by allowing copyCount = 0 on automatic prints; keep existing reprint/default copy count of 1.
+    const rawConfiguredCopies = isDeposit ? cfg.PrintDeposit : cfg.PrintReceipt;
+    const parsedCopies = rawConfiguredCopies === undefined || rawConfiguredCopies === null || String(rawConfiguredCopies).trim() === ''
+      ? 1
+      : Number(rawConfiguredCopies);
+    const copyCount = isReprint
+      ? Math.max(1, Number.isFinite(parsedCopies) && parsedCopies > 0 ? Math.floor(parsedCopies) : 1)
+      : (Number.isFinite(parsedCopies) && parsedCopies >= 0 ? Math.floor(parsedCopies) : 1);
 
     const terminalInfo = cfg.NETSDetailsInReceipt
       ? {
@@ -207,6 +212,21 @@ router.post('/receipt', async (req, res) => {
         skipped: true,
         printer: targetPrinter,
         message: `Receipt printing disabled for terminal [${lookupTerm}] (PrinterRequired = 0).`,
+      });
+    }
+
+    // JAVITH 21-12-2026,SuMu: Skip receipt spooling when PrintReceipt/PrintDeposit is explicitly 0 (non-reprint), while still kicking the cash drawer for cash sales when CashDrawerInterface === 'P'.
+    if (copyCount === 0 && !isReprint) {
+      if (kickDrawerOnFirstCopy) {
+        await kickCashDrawer(lookupTerm, targetPrinter).catch(() => {});
+      }
+      return res.status(200).json({
+        success: true,
+        skipped: true,
+        printer: targetPrinter,
+        message: isDeposit
+          ? 'Deposit receipt printing disabled (PrintDeposit = 0).'
+          : 'Receipt printing disabled (PrintReceipt = 0).',
       });
     }
 

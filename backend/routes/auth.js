@@ -532,7 +532,8 @@ module.exports = function (jwtSecret) {
       if (shouldPrintLogin) {
         setImmediate(async () => {
           try {
-            const compRes = await pool.request().query("SELECT TOP 1 * FROM tblMaCompany");
+            // JAVITH 21-12-2026,SuMu: Keep existing login slip company lookup and scope tblMaCompany to CompanyCode = '1'.
+            const compRes = await pool.request().query("SELECT TOP 1 * FROM tblMaCompany WHERE CompanyCode = '1'");
             const comp = compRes.recordset && compRes.recordset.length > 0 ? compRes.recordset[0] : {};
             const compName = (comp.CompanyName || comp.Company_Name || "RETAIL SUPERMARKET").trim();
             const targetPrinter = await getActiveReceiptPrinter(terminal.TerminalCode, terminal.PrinterName);
@@ -558,7 +559,8 @@ module.exports = function (jwtSecret) {
             b.doubleDivider();
 
             b.alignLeft();
-            b.row(`TERMINAL : ${terminal.TerminalCode}`, `LOC: ${terminal.LocationCode || "HQ"}`);
+            // JAVITH 21-12-2026,SuMu: Remove hardcoded 'HQ' location fallback on login slip; use terminal.LocationCode directly.
+            b.row(`TERMINAL : ${terminal.TerminalCode}`, `LOC: ${terminal.LocationCode || ''}`);
             b.row(`WORKSTN  : ${computerName}`, `DRAWER: OK`);
             b.row(`CASHIER  : ${user.UserName}`, `CODE: ${user.UserCode}`);
             b.row(`ROLE     : ${user.IsAdmin ? "ADMIN" : "CASHIER"}`, `GRP: ${user.UserGroupCode || ""}`);

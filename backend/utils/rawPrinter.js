@@ -117,8 +117,17 @@ function getConfiguredGdiFont() {
   const fontName = String(cfg.normalFontname || cfg.smallfontname || 'Consolas').trim() || 'Consolas';
   const rawSize = Number(cfg.normalFontsize || cfg.smallfontsize || 10);
   const fontSize = isNaN(rawSize) || rawSize <= 0 ? 10 : rawSize;
-  const rawStyle = String(cfg.normalFontStyle || cfg.smallfontstyle || 'Regular').trim().toLowerCase();
-  const fontStyle = rawStyle.includes('bold') ? 'Bold' : rawStyle.includes('italic') ? 'Italic' : 'Regular';
+  // JAVITH 21-12-2026,SuMu: Keep text font style parsing and add numeric VB.NET FontStyle support ('0'=Regular, '1'=Bold, '2'=Italic, '3'='Bold, Italic').
+  const rawStyle = String(cfg.normalFontStyle ?? cfg.smallfontstyle ?? 'Regular').trim().toLowerCase();
+  const fontStyle =
+    rawStyle === '0' ? 'Regular' :
+    rawStyle === '1' ? 'Bold' :
+    rawStyle === '2' ? 'Italic' :
+    rawStyle === '3' ? 'Bold, Italic' :
+    (rawStyle.includes('bold') && rawStyle.includes('italic')) ? 'Bold, Italic' :
+    rawStyle.includes('bold') ? 'Bold' :
+    rawStyle.includes('italic') ? 'Italic' :
+    'Regular';
   // Reference remaining configured font keys for receipt layout completeness
   const _fontHints = {
     small: [cfg.smallfontname, cfg.smallfontsize, cfg.smallfontstyle],
@@ -160,7 +169,7 @@ $doc = New-Object System.Drawing.Printing.PrintDocument
 $doc.DocumentName = "Retail POS Print Job"
 $doc.PrinterSettings.PrinterName = '${printerName.replace(/'/g, "''")}'
 ${pdfSettings}
-$font = New-Object System.Drawing.Font("${fontName.replace(/"/g, '')}", ${fontSize}, [System.Drawing.FontStyle]::${fontStyle})
+$font = New-Object System.Drawing.Font("${fontName.replace(/"/g, '')}", ${fontSize}, [System.Drawing.FontStyle]"${fontStyle}")
 $brush = [System.Drawing.Brushes]::Black
 $doc.add_PrintPage({
   param($sender, $ev)

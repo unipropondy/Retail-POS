@@ -117,6 +117,19 @@ class ConfigService {
     return isNaN(val) ? defaultVal : val;
   }
 
+  // JAVITH 21-12-2026,SuMu: Kept existing get/getBoolean/getNumber helpers unchanged;
+  // added getString(key, defaultValue = '') matching existing getter style so billRoutes.js
+  // stops throwing TypeError when reading DataSyncURL, WebURL, and DBHQConn.
+  /**
+   * Get string evaluation for a key
+   */
+  getString(key, defaultValue = '') {
+    const val = this.config[key];
+    if (val === undefined || val === null) return defaultValue;
+    const str = String(val);
+    return str === '' ? defaultValue : str;
+  }
+
   /**
    * Update configuration values with validation
    * @param {Object} newValues - Object containing key-value pairs to update
