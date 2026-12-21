@@ -554,7 +554,16 @@ export default function PosBillingScreen({
         if (!res.ok || !data.success || !Array.isArray(data.cartItems)) {
           throw new Error(data.message || "The cart could not be updated.");
         }
-        if (data.billingConfig) setBillingConfig(data.billingConfig);
+        if (data.billingConfig) {
+          setBillingConfig(data.billingConfig);
+          if (
+            !autoModeSyncedFromDbRef.current &&
+            typeof data.billingConfig.inventoryAutoManual === "boolean"
+          ) {
+            autoModeSyncedFromDbRef.current = true;
+            setIsAutoMode(data.billingConfig.inventoryAutoManual);
+          }
+        }
         if (data.action === "deleted") {
           setCart((items) => items.filter((row) => row.id !== String(data.deletedTempId)));
         }
@@ -835,6 +844,17 @@ export default function PosBillingScreen({
   const [isPrintOn, setIsPrintOn] = useState<boolean>(true);
   // Exact VB.NET bAutoMaual parity: true = Auto (default high-speed scan), false = Manual (jumps to quantity on scan)
   const [isAutoMode, setIsAutoMode] = useState<boolean>(true);
+  // JAVITH 21-12-2026,SuMu: Sync isAutoMode once from live backend billingConfig.inventoryAutoManual (tblMaParamMaster) on screen open
+  const autoModeSyncedFromDbRef = useRef<boolean>(false);
+  useEffect(() => {
+    if (
+      !autoModeSyncedFromDbRef.current &&
+      typeof billingConfig?.inventoryAutoManual === "boolean"
+    ) {
+      autoModeSyncedFromDbRef.current = true;
+      setIsAutoMode(billingConfig.inventoryAutoManual);
+    }
+  }, [billingConfig?.inventoryAutoManual]);
 
   // License validation states (tblMaCompany ValidateDate)
   const [licenseExpired, setLicenseExpired] = useState(false);

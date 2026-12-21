@@ -296,6 +296,8 @@ async function loadCompanyBillingConfig(pool, { requireCompany = false } = {}) {
       allowPaymodeCom: getFlag(['ALLOW PAYMODE COM'], false),
       batchStock: getFlag(['BATCH STOCK'], false),
       serialNoRequired: getFlag(['SERIAL NO REQUIRED'], false),
+      // JAVITH 21-12-2026,SuMu: Load INVENTORYAUTOMANUAL (with INVENTORYAUTOMANUALINPOS fallback) so POS billing always gets live AUTO/MANUAL mode.
+      inventoryAutoManual: getFlag(['INVENTORYAUTOMANUAL', 'INVENTORYAUTOMANUALINPOS'], true),
     };
 
     // JAVITH 21-12-2026,SuMu: Only cache verified DB loads (company row present, valid GST type, params loaded)

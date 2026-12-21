@@ -23,6 +23,7 @@ export interface BillingConfig {
   tenCents: boolean;
   roundOffAbsorb: boolean;
   roundDown: boolean;
+  inventoryAutoManual?: boolean;
 }
 
 export const DEFAULT_BILLING_CONFIG: BillingConfig = {
