@@ -24,15 +24,8 @@ function buildBcrsParentTag(parentCode, isNegative) {
   return `PARENT:${String(parentCode || '').trim().toUpperCase()}:${isNegative ? 'NEG' : 'POS'}`;
 }
 
-/**
- * Fetches live tblTempSales rows joined with tblInventory metadata for a terminal.
- */
-async function fetchRawTempSalesCart(pool, terminalCode, billingConfig = null, storedRows = null) {
-  const cfg = billingConfig || (await loadCompanyBillingConfig(pool));
-  const req = pool.request();
-  req.input('term', sql.VarChar(20), String(terminalCode || '').trim());
-
-  const res = await req.query(`
+// JAVITH 21-12-2026,SuMu: Reuse the same cart and discount reads for standalone loads and post-write snapshots.
+const cartSql = `
     SELECT
       ts.TempID,
       RTRIM(LTRIM(ts.TerminalCode)) AS TerminalCode,
@@ -59,11 +52,40 @@ async function fetchRawTempSalesCart(pool, terminalCode, billingConfig = null, s
       ISNULL(inv.IsVoucherItem, 0) AS IsVoucherItem
     FROM tblTempSales ts
     LEFT JOIN tblInventory inv ON UPPER(RTRIM(LTRIM(ts.InventoryCode))) = UPPER(RTRIM(LTRIM(inv.InventoryCode)))
-    WHERE UPPER(RTRIM(LTRIM(ts.TerminalCode))) = UPPER(@term)
+    WHERE UPPER(RTRIM(LTRIM(ts.TerminalCode))) = UPPER(@snapshotTerm)
     ORDER BY ts.TempID ASC
-  `);
+  `;
+const summarySql = `
+    SELECT TOP 1
+      TotalItems, TotalQty, SubTotal, Discount, Tax, RoundOff, Deposit, NetTotal
+    FROM tblTempSalesSummary
+    WHERE UPPER(RTRIM(LTRIM(TerminalCode))) = UPPER(@snapshotTerm)
+  `;
 
-  return (res.recordset || []).map((r) => {
+async function writeAndReadCart(request, statement, terminalCode, needsDeposit) {
+  // JAVITH 21-12-2026,SuMu: Keep BCRS reads after the linked deposit write. Otherwise read both results after the line write in one round trip.
+  if (needsDeposit) return { result: await request.query(statement) };
+  request.input('snapshotTerm', sql.VarChar(20), terminalCode);
+  const result = await request.query([statement, cartSql, summarySql].join(';\n'));
+  const sets = result.recordsets;
+  return { result, snapshot: { rows: sets.at(-2), summary: sets.at(-1)[0] } };
+}
+
+/**
+ * Fetches live tblTempSales rows joined with tblInventory metadata for a terminal.
+ */
+async function fetchRawTempSalesCart(pool, terminalCode, billingConfig = null, storedRows = null) {
+  const cfg = billingConfig || (await loadCompanyBillingConfig(pool));
+  const req = pool.request();
+  req.input('snapshotTerm', sql.VarChar(20), String(terminalCode || '').trim());
+
+  const res = await req.query(cartSql);
+
+  return mapCartRows(res.recordset, cfg, storedRows);
+}
+
+function mapCartRows(rows, cfg, storedRows) {
+  return (rows || []).map((r) => {
     // JAVITH 19-12-2026,SuMu: Keep original SQL values for change detection before deriving item tax and pricing.
     storedRows?.set(String(r.TempID), r);
     const itemType = String(r.ItemType || 'NORMAL').trim().toUpperCase();
@@ -256,13 +278,8 @@ async function syncBcrsDepositForParent(pool, {
  */
 async function fetchTempSalesSummary(pool, terminalCode) {
   const req = pool.request();
-  req.input('term', sql.VarChar(50), String(terminalCode || '').trim());
-  const res = await req.query(`
-    SELECT TOP 1
-      TotalItems, TotalQty, SubTotal, Discount, Tax, RoundOff, Deposit, NetTotal
-    FROM tblTempSalesSummary
-    WHERE UPPER(RTRIM(LTRIM(TerminalCode))) = UPPER(@term)
-  `);
+  req.input('snapshotTerm', sql.VarChar(50), String(terminalCode || '').trim());
+  const res = await req.query(summarySql);
   const row = res.recordset?.[0];
   if (!row) return null;
   return {
@@ -314,14 +331,15 @@ async function saveTempSalesSummary(executor, terminalCode, summary) {
 /**
  * Full pipeline: load cart -> recalculate promotions -> update tblTempSales -> sync tblTempSalesSummary.
  */
-async function recalculateAndSyncTempCart(pool, terminalCode, { billDiscount = null, locationCode = '', billingConfig = null } = {}) {
+async function recalculateAndSyncTempCart(pool, terminalCode, { billDiscount = null, locationCode = '', billingConfig = null, snapshot = null } = {}) {
   // JAVITH 19-12-2026,SuMu: Keep current bill discounts and full-basket promotion rules. Reuse settings only within this request.
   const storedRows = new Map();
   const config = billingConfig || await loadCompanyBillingConfig(pool);
   const [loc, rawItems, existingSum] = await Promise.all([
     getDbLocationCode(pool, terminalCode, locationCode),
-    fetchRawTempSalesCart(pool, terminalCode, config, storedRows),
-    billDiscount === null ? fetchTempSalesSummary(pool, terminalCode) : null,
+    snapshot ? mapCartRows(snapshot.rows, config, storedRows) : fetchRawTempSalesCart(pool, terminalCode, config, storedRows),
+    snapshot ? { discount: Number(snapshot.summary?.Discount || 0) } :
+      billDiscount === null ? fetchTempSalesSummary(pool, terminalCode) : null,
   ]);
   const effectiveBillDisc = billDiscount ?? existingSum?.discount ?? 0;
 
@@ -340,6 +358,7 @@ async function recalculateAndSyncTempCart(pool, terminalCode, { billDiscount = n
 }
 
 module.exports = {
+  writeAndReadCart,
   buildBcrsParentTag,
   fetchRawTempSalesCart,
   getBcrsDepositItem,

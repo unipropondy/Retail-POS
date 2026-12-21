@@ -53,6 +53,7 @@ const {
 } = require("../services/billingCalcService");
 const posItemService = require("../services/posItemService");
 const {
+  writeAndReadCart,
   fetchRawTempSalesCart,
   fetchTempSalesSummary,
   syncBcrsDepositForParent,
@@ -68,6 +69,30 @@ const getCleanTerminalCode = (code) => {
 
 // JAVITH 19-12-2026,SuMu: Keep NEW inventory eligibility and invoice detail values for the company GST calculation.
 async function prepareSaleLines(request, items, billingConfig) {
+  // JAVITH 21-12-2026,SuMu: frmPos.vb -> fncSalesDetailSave. Read distinct masters inside the same transaction.
+  // SQL handles collation and padded codes. Map back by input position so duplicate sale lines retain their order.
+  const codes = [...new Set(items.map(it => String(it.code || "").trim()))];
+  const attributes = new Map();
+  const chunkSize = 500;
+  for (let start = 0; start < codes.length; start += chunkSize) {
+    const req = request();
+    const chunk = codes.slice(start, start + chunkSize);
+    const values = chunk.map((code, index) => {
+      req.input(`sku${index}`, sql.VarChar(50), code);
+      return `(${index}, @sku${index})`;
+    });
+    const result = await req.query(`
+      SELECT inputCodes.Ordinal, i.DepartmentCode, i.CategoryCode, i.BrandCode, i.AverageCost,
+        i.UnitCost, i.RetailPrice, i.OutputTax, ISNULL(i.NonTaxItem, 0) AS NonTaxItem,
+        i.Description, i.InActive, i.Discontinued
+      FROM (VALUES ${values.join(",")}) AS inputCodes(Ordinal, Code)
+      INNER JOIN tblInventory i ON UPPER(RTRIM(LTRIM(i.InventoryCode))) = UPPER(inputCodes.Code)
+    `);
+    for (const row of result.recordset) {
+      const code = chunk[row.Ordinal];
+      if (!attributes.has(code)) attributes.set(code, row);
+    }
+  }
   const preparedLines = [];
   for (const it of items) {
     const invCode = String(it.code || "").trim();
@@ -87,13 +112,7 @@ async function prepareSaleLines(request, items, billingConfig) {
         : Math.max(0, parseFloat((totalVal - discNum).toFixed(2)));
     const subTotalLine = parseFloat((totalVal - discNum).toFixed(2));
 
-    // Fetch attributes from tblInventory
-    const itemReq = request();
-    itemReq.input("code", sql.VarChar(50), invCode);
-    const itemRes = await itemReq.query(
-      "SELECT DepartmentCode, CategoryCode, BrandCode, AverageCost, UnitCost, RetailPrice, OutputTax, ISNULL(NonTaxItem, 0) AS NonTaxItem, Description, InActive, Discontinued FROM tblInventory WHERE UPPER(RTRIM(LTRIM(InventoryCode))) = UPPER(@code)",
-    );
-    const attr = itemRes.recordset[0];
+    const attr = attributes.get(invCode);
     const eligibility = posItemService.getItemEligibilityError(attr, {
       allowDeposit: it.isBcrs || it.itemType === "BCRS",
     });
@@ -359,16 +378,51 @@ router.post("/temp-sales/add", async (req, res) => {
     const gstPerc = resolveItemGstPrec(item, billingConfig);
     const itemTypeFlag = carton ? "CARTON" : isScale ? "1" : "NORMAL";
 
+    // Negative stock validation when ALLOWNEGATIVESTOCK = 0 and item AllowNegativeStock = 0
+    const checkStock =
+      !billingConfig.allowNegativeStock &&
+      !Boolean(item.AllowNegativeStock) &&
+      qtyNum > 0;
+
     // Voucher mixing check
     const isVoucher = Boolean(item.IsVoucherItem);
     const vReq = pool.request();
     vReq.input("term", sql.VarChar(20), termCode);
+    // JAVITH 21-12-2026,SuMu: Combine adjacent reads only. For stock-controlled items keep the matching line read after stock validation.
+    // 2. Check if matching row exists (exact code, desc, price, sign, non-scale, non-KG)
+    let matchSql = "";
+    if (
+      itemTypeFlag === "NORMAL" &&
+      String(effectiveUom).trim().toUpperCase() !== "KG"
+    ) {
+      const checkReq = vReq;
+      checkReq.input("code", sql.VarChar(50), invCode);
+      checkReq.input("desc", sql.VarChar(200), displayDesc);
+      checkReq.input(
+        "price",
+        sql.Decimal(18, 2),
+        parseFloat(unitPrice.toFixed(2)),
+      );
+      checkReq.input("isNegative", sql.Bit, qtyNum < 0 ? 1 : 0);
+      matchSql = `
+        SELECT TOP 1 TempID, Qty, Discount, Price, Charge, NetDiscount
+        FROM tblTempSales
+        WHERE UPPER(RTRIM(LTRIM(TerminalCode))) = UPPER(@term)
+          AND UPPER(RTRIM(LTRIM(InventoryCode))) = UPPER(@code)
+          AND UPPER(RTRIM(LTRIM(ISNULL(Description, '')))) = UPPER(@desc)
+          AND ABS(ISNULL(Price, 0) - @price) < 0.01
+          AND RTRIM(LTRIM(ISNULL(ItemType, 'NORMAL'))) NOT IN ('1', 'BCRS', 'CARTON')
+          AND ((@isNegative = 1 AND Qty < 0) OR (@isNegative = 0 AND Qty > 0))
+        ORDER BY TempID DESC
+      `;
+    }
+
     const vRes = await vReq.query(`
       SELECT TOP 1 ISNULL(inv.IsVoucherItem, 0) AS IsVoucherItem
       FROM tblTempSales ts
       LEFT JOIN tblInventory inv ON UPPER(RTRIM(LTRIM(ts.InventoryCode))) = UPPER(RTRIM(LTRIM(inv.InventoryCode)))
       WHERE UPPER(RTRIM(LTRIM(ts.TerminalCode))) = UPPER(@term)
-    `);
+    ; ${checkStock ? "" : matchSql}`);
     if (
       vRes.recordset.length > 0 &&
       Boolean(vRes.recordset[0].IsVoucherItem) !== isVoucher
@@ -382,12 +436,7 @@ router.post("/temp-sales/add", async (req, res) => {
         });
     }
 
-    // Negative stock validation when ALLOWNEGATIVESTOCK = 0 and item AllowNegativeStock = 0
-    if (
-      !billingConfig.allowNegativeStock &&
-      !Boolean(item.AllowNegativeStock) &&
-      qtyNum > 0
-    ) {
+    if (checkStock) {
       const [qoh, existingQty] = await Promise.all([
         posItemService.getItemStock(pool, item.InventoryCode, location),
         posItemService.getCartItemQuantity(pool, termCode, invCode),
@@ -417,39 +466,18 @@ router.post("/temp-sales/add", async (req, res) => {
       }
     }
 
-    // 2. Check if matching row exists (exact code, desc, price, sign, non-scale, non-KG)
     let existing = { recordset: [] };
-    if (
-      itemTypeFlag === "NORMAL" &&
-      String(effectiveUom).trim().toUpperCase() !== "KG"
-    ) {
-      const checkReq = pool.request();
-      checkReq.input("term", sql.VarChar(20), termCode);
-      checkReq.input("code", sql.VarChar(50), invCode);
-      checkReq.input("desc", sql.VarChar(200), displayDesc);
-      checkReq.input(
-        "price",
-        sql.Decimal(18, 2),
-        parseFloat(unitPrice.toFixed(2)),
-      );
-      checkReq.input("isNegative", sql.Bit, qtyNum < 0 ? 1 : 0);
-      existing = await checkReq.query(`
-        SELECT TOP 1 TempID, Qty, Discount, Price, Charge, NetDiscount
-        FROM tblTempSales
-        WHERE UPPER(RTRIM(LTRIM(TerminalCode))) = UPPER(@term)
-          AND UPPER(RTRIM(LTRIM(InventoryCode))) = UPPER(@code)
-          AND UPPER(RTRIM(LTRIM(ISNULL(Description, '')))) = UPPER(@desc)
-          AND ABS(ISNULL(Price, 0) - @price) < 0.01
-          AND RTRIM(LTRIM(ISNULL(ItemType, 'NORMAL'))) NOT IN ('1', 'BCRS', 'CARTON')
-          AND ((@isNegative = 1 AND Qty < 0) OR (@isNegative = 0 AND Qty > 0))
-        ORDER BY TempID DESC
-      `);
+    if (matchSql) {
+      existing = checkStock
+        ? await vReq.query(matchSql)
+        : { recordset: vRes.recordsets[1] };
     }
 
     let actionType = "inserted";
     let targetTempId = null;
     let finalRowQty = qtyNum;
     let finalLineTotal = 0;
+    let snapshot;
 
     if (existing.recordset.length > 0) {
       actionType = "incremented";
@@ -501,7 +529,7 @@ router.post("/temp-sales/add", async (req, res) => {
         const updateSalesman = (salesman && String(salesman).trim()) || "";
         updateReq.input("salesman", sql.VarChar(20), updateSalesman);
 
-        await updateReq.query(`
+        const updated = await writeAndReadCart(updateReq, `
           UPDATE tblTempSales
           SET Qty = @qty,
               Discount = @disc,
@@ -512,7 +540,8 @@ router.post("/temp-sales/add", async (req, res) => {
               PromoName = @promoName,
               Salesman = CASE WHEN @salesman <> '' THEN @salesman ELSE Salesman END
           WHERE TempID = @tempId
-        `);
+        `, termCode, Boolean(item.WebInfo));
+        snapshot = updated.snapshot;
       }
 
       if (Boolean(item.WebInfo)) {
@@ -598,7 +627,7 @@ router.post("/temp-sales/add", async (req, res) => {
       insertReq.input("itemType", sql.VarChar(50), itemTypeFlag);
       insertReq.input("memName", sql.VarChar(100), "");
 
-      const insertResult = await insertReq.query(`
+      const inserted = await writeAndReadCart(insertReq, `
         INSERT INTO tblTempSales (
           TerminalCode, InventoryCode, Description, Qty, Department, Brand, Category,
           AverageCost, Price, Charge, Discount, NetDiscount, GstPrec, GST, Amount,
@@ -610,8 +639,9 @@ router.post("/temp-sales/add", async (req, res) => {
           @avgCost, @price, @charge, @disc, @netDisc, @gstPrec, @gst, @amount,
           @salesman, @promoName, @memDisc, @itemType, @memName
         )
-      `);
-      targetTempId = insertResult.recordset[0]?.TempID;
+      `, termCode, Boolean(item.WebInfo));
+      snapshot = inserted.snapshot;
+      targetTempId = inserted.result.recordset[0]?.TempID;
 
       if (Boolean(item.WebInfo)) {
         await syncBcrsDepositForParent(pool, {
@@ -628,7 +658,7 @@ router.post("/temp-sales/add", async (req, res) => {
     const { cartItems, summary } = await recalculateAndSyncTempCart(
       pool,
       termCode,
-      { locationCode: location, billingConfig },
+      { locationCode: location, billingConfig, snapshot },
     );
 
     return res.status(actionType === "inserted" ? 201 : 200).json({

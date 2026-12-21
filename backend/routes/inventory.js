@@ -128,6 +128,7 @@ router.get('/touch-items', async (req, res) => {
 
     const topClause = (maxItems && maxItems > 0) ? `TOP (${maxItems})` : '';
 
+    // JAVITH 21-12-2026,SuMu: Keep branch stock and eligibility unchanged. Supply tax metadata for the till's provisional total.
     let query = `
       SELECT ${topClause}
         RTRIM(LTRIM(ts.GroupCode)) AS GroupCode,
@@ -140,6 +141,8 @@ router.get('/touch-items', async (req, res) => {
         ISNULL(inv.AllowZeroPrice, 0) AS AllowZeroPrice,
         ISNULL(inv.OpenItem, 0) AS OpenItem,
         ISNULL(inv.IsFixedPrice, 0) AS IsFixedPrice,
+        ISNULL(inv.NonTaxItem, 0) AS NonTaxItem,
+        ISNULL(inv.OutputTax, 0) AS OutputTax,
         ISNULL((
           SELECT SUM(s.QtyOnHand)
           FROM tblInventoryStock s WITH (NOLOCK)
@@ -323,7 +326,8 @@ router.post('/lookup', async (req, res) => {
     }
 
     // 4. Retrieve complete master inventory record
-    const item = await posItemService.getInventoryMaster(pool, resolveRes.resolvedCode);
+    // JAVITH 21-12-2026,SuMu: Reuse this request's master. Cartons keep the existing post-conversion master lookup.
+    const item = resolveRes.master ?? await posItemService.getInventoryMaster(pool, resolveRes.resolvedCode);
     // JAVITH 19-12-2026,SuMu: Keep barcode resolution and share the eligibility gate with touch adds.
     const eligibility = posItemService.getItemEligibilityError(item);
     if (eligibility) return res.status(eligibility.status).json({ success: false, ...eligibility });
@@ -663,7 +667,8 @@ router.post('/direct-sku', async (req, res) => {
       });
     }
 
-    const item = await posItemService.getInventoryMaster(pool, resolveRes.resolvedCode);
+    // JAVITH 21-12-2026,SuMu: Reuse this request's master. Cartons keep the existing post-conversion master lookup.
+    const item = resolveRes.master ?? await posItemService.getInventoryMaster(pool, resolveRes.resolvedCode);
     // Keep the same inactive, discontinued and BCRS restrictions on direct entry.
     const eligibility = posItemService.getItemEligibilityError(item);
     if (eligibility) return res.status(eligibility.status).json({ success: false, ...eligibility });

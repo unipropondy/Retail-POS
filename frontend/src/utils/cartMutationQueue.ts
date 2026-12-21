@@ -36,6 +36,11 @@ export interface PendingTap {
   price: number;
   uom: string;
   targetId?: string;
+  // JAVITH 21-12-2026,SuMu: Preview manual entries as one operation. Keep them separate from repeated unit taps.
+  manualQty?: number;
+  exactQty?: number;
+  gstPrec?: number;
+  nonTaxItem?: boolean;
 }
 
 interface GridLine extends PendingTap {
@@ -52,6 +57,7 @@ export function previewTouchRows(cart: GridLine[], taps: PendingTap[]): GridLine
   if (!taps.length) return cart;
   const rows = cart.slice();
   for (const tap of taps) {
+    const units = tap.manualQty ?? 1;
     let index = rows.length - 1;
     for (; index >= 0; index--) {
       const row = rows[index];
@@ -61,12 +67,13 @@ export function previewTouchRows(cart: GridLine[], taps: PendingTap[]): GridLine
     }
     if (index < 0) {
       if (!tap.targetId) {
-        rows.push({ ...tap, id: `pending-${rows.length}`, itemType: "NORMAL", qty: 1, disc: 0, amount: tap.price, pending: true });
+        rows.push({ ...tap, id: `pending-${rows.length}`, itemType: "NORMAL", qty: units, disc: 0, amount: Number((tap.price * units).toFixed(2)), pending: true });
       }
       continue;
     }
     const row = rows[index];
-    rows[index] = { ...row, qty: row.qty + 1, amount: Number((row.amount + tap.price).toFixed(2)), pending: true };
+    const qty = tap.exactQty ?? row.qty + units;
+    rows[index] = { ...row, qty, amount: Number((row.amount + (qty - row.qty) * tap.price).toFixed(2)), pending: true };
   }
   return rows;
 }

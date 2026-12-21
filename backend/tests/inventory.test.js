@@ -32,12 +32,19 @@ function inventoryFixture(options = {}) {
       else if (/FROM tblInventoryCartonBarcode/i.test(text) && this.values.inputCode === 'CARTON6') {
         rows = [{ InventoryCode: 'SKU1', CartonBarcode: 'CARTON6', CartonUOM: 'CTN', CartonRetailPrice: 10,
           CartonQty: options.missingConversion ? null : 6 }];
-      } else if (/FROM tblInventoryBarcode/i.test(text) && this.values.inputCode === 'BAR1') rows = [{ InventoryCode: 'SKU1' }];
+      } else if (/FROM tblInventoryBarcode/i.test(text) && this.values.inputCode === 'BAR1') rows = [master];
       else if (/FROM tblInventoryStock/i.test(text)) rows = [{ QtyOnHand: this.values.loc === 'BRANCH2' ? (options.stock ?? 30) : 1000 }];
       else if (/AS InCartQty/i.test(text)) rows = [{ InCartQty: options.inCartQty || 0 }];
       else if (/SELECT TOP 1\s+ts.TempID/i.test(text) && options.row) rows = [options.row];
       else if (/FROM tblInventory\s/i.test(text) && (this.values.code || this.values.inputCode)?.toUpperCase() === master.InventoryCode) rows = [master];
       else if (/INSERT INTO tblTempSales/i.test(text)) rows = [{ TempID: 42 }];
+      // JAVITH 21-12-2026,SuMu: Model separate SQL result sets for voucher and line matching.
+      if (/AS IsVoucherItem\s+FROM tblTempSales/i.test(text)) {
+        rows = options.voucher ? [{ IsVoucherItem: true }] : [];
+        return { recordset: rows, recordsets: [rows, options.match ? [options.match] : []] };
+      }
+      // JAVITH 21-12-2026,SuMu: Direct misses yield an empty first result before the barcode or carton rows.
+      if (this.values.inputCode) return { recordsets: this.values.inputCode === master.InventoryCode ? [rows] : [[], rows] };
       return { recordset: rows };
     }
   }
@@ -62,6 +69,7 @@ function inventoryFixture(options = {}) {
       if (name === '../services/paramService') return { loadCompanyBillingConfig: async () => ({ gstType: 'Z', locationCode: 'COMPANY', allowNegativeStock: false }) };
       if (name === '../services/salesmanService') return { resolveSalesmanValue: async () => ({ salesman: 'CASH01' }) };
       if (name === '../services/tempCartSyncService') return {
+        writeAndReadCart: async (req, statement) => ({ result: await req.query(statement) }),
         recalculateAndSyncTempCart: async (_pool, term, extras) => {
           requests.push({ name: 'recalculate', values: { term, ...extras } });
           return { cartItems: [], summary: {} };
@@ -259,4 +267,65 @@ test('printed scale labels, quantity prefixes and explicit KG quantities bypass 
     assert.equal(inserted.values.amount, amount);
   }
   assert.ok(!fx.requests.some((r) => r.name === 'read-scale'));
+});
+
+// JAVITH 21-12-2026,SuMu: Verify the fast path still rejects mixed vouchers and merges the same normal line.
+test('combined reads preserve voucher rejection and the matched line quantity', async () => {
+  const master = { AllowNegativeStock: true };
+  const blocked = inventoryFixture({ master, voucher: true });
+  assert.equal((await blocked.call('/temp-sales/add', { inventoryCode: 'SKU1' })).code, 400);
+  assert.ok(!blocked.requests.some(r => /(?:INSERT INTO|UPDATE) tblTempSales/.test(r.text)));
+  const fx = inventoryFixture({ master, match: { TempID: 7, Qty: 3, Price: 2 } });
+  const result = await fx.call('/temp-sales/add', { inventoryCode: 'SKU1', qty: 5, repeatedTaps: true });
+  assert.equal(result.body.qty, 8);
+  assert.equal(result.body.tempId, 7);
+  assert.ok(fx.requests.some(r => /AS IsVoucherItem[\s\S]*ORDER BY TempID DESC/.test(r.text)));
+});
+
+// JAVITH 21-12-2026,SuMu: Verify post-write reads keep the inserted ID, summary discount and linked deposit ordering.
+test('cart snapshot uses the last two result sets and waits for BCRS on linked items', async () => {
+  const { writeAndReadCart } = require('../services/tempCartSyncService');
+  const writes = [];
+  const req = {
+    input(name, type, value) { assert.equal(value, 'TILL2'); },
+    async query(text) {
+      writes.push(text);
+      return { recordsets: [[{ TempID: 7 }], [{ Qty: 8 }], [{ Discount: 2 }]] };
+    },
+  };
+  const saved = await writeAndReadCart(req, 'lineWrite', 'TILL2', false);
+  assert.deepEqual(saved.snapshot, { rows: [{ Qty: 8 }], summary: { Discount: 2 } });
+  assert.match(writes[0], /^lineWrite;[\s\S]+FROM tblTempSales ts[\s\S]+FROM tblTempSalesSummary/);
+  const linked = await writeAndReadCart(req, 'linkedWrite', 'TILL2', true);
+  assert.equal(linked.snapshot, undefined);
+  assert.equal(writes[1], 'linkedWrite');
+});
+
+// JAVITH 21-12-2026,SuMu: Strict branch stock must reject zero availability before any add or quantity edit.
+test('zero branch stock rejects single taps, rapid batches, manual adds and exact increases', async () => {
+  const fx = inventoryFixture({ stock: 0, row: { TempID: 1, InventoryCode: 'SKU1',
+    Description: 'Canned drink', Price: 2, Qty: 1, UOM: 'PCS', ItemType: 'NORMAL' } });
+  for (const body of [{ qty: 1 }, { qty: 12, repeatedTaps: true }, { qty: 3 }]) {
+    const res = await fx.call('/temp-sales/add', { inventoryCode: 'SKU1', ...body });
+    assert.equal(res.code, 400);
+    assert.match(res.body.message, /Available stock: 0/);
+  }
+  const edit = await fx.call('/temp-sales/update-qty', { tempId: 1, exactQty: 4 });
+  assert.equal(edit.code, 400);
+  assert.match(edit.body.message, /Available stock: 0/);
+  assert.ok(!fx.requests.some(r => /(?:INSERT INTO|UPDATE) tblTempSales/i.test(r.text)));
+});
+
+// JAVITH 21-12-2026,SuMu: Preserve live branch reads while removing the second standalone master lookup.
+test('direct and barcode lookup use one master batch and still check stock', async () => {
+  for (const rawCode of ['SKU1', 'BAR1']) {
+    const fx = inventoryFixture();
+    const result = await fx.call('/lookup', { rawCode });
+    assert.equal(result.code, 200);
+    assert.equal(result.body.item.InventoryCode, 'SKU1');
+    assert.equal(fx.requests.filter(r => /FROM tblInventory\s/i.test(r.text)).length, 1);
+    assert.ok(fx.requests.some(r => /FROM tblInventoryStock/i.test(r.text)));
+  }
+  const missing = await inventoryFixture().call('/lookup', { rawCode: 'UNKNOWN' });
+  assert.equal(missing.code, 404);
 });

@@ -94,50 +94,44 @@ async function resolveInventoryCode(pool, rawCode) {
   const req = pool.request();
   req.input('inputCode', sql.VarChar(50), rawCode.trim());
 
-  // Level A: Direct match in tblInventory
-  const directRes = await req.query(`
-    SELECT TOP 1 RTRIM(LTRIM(InventoryCode)) AS InventoryCode
-    FROM tblInventory
-    WHERE UPPER(RTRIM(LTRIM(InventoryCode))) = UPPER(@inputCode)
+  // JAVITH 21-12-2026,SuMu: frmPos.vb -> GetInventory. Keep direct, barcode, carton priority in one NEW lookup.
+  // A direct hit skips barcode tables. Return the master in the same batch, without caching eligibility or stock.
+  const result = await req.query(`
+    DECLARE @code varchar(50) = @inputCode;
+    ${inventoryMasterSql};
+    IF @@ROWCOUNT = 0
+    BEGIN
+      SET @code = NULL;
+      SELECT TOP 1 @code = RTRIM(LTRIM(InventoryCode))
+      FROM tblInventoryBarcode
+      WHERE UPPER(RTRIM(LTRIM(BarCode))) = UPPER(@inputCode);
+      IF @@ROWCOUNT > 0
+      BEGIN
+        ${inventoryMasterSql};
+      END
+      ELSE
+      BEGIN
+        SELECT TOP 1 RTRIM(LTRIM(C.InventoryCode)) AS InventoryCode,
+          RTRIM(LTRIM(C.CartonBarcode)) AS CartonBarcode,
+          ISNULL(C.CartonRetailPrice, 0) AS CartonRetailPrice,
+          RTRIM(LTRIM(C.UOM)) AS CartonUOM,
+          CASE WHEN C.UOM = I.UOM THEN 1 WHEN U.FactorCount = 1 THEN U.Factor END AS CartonQty
+        FROM tblInventoryCartonBarcode C
+        INNER JOIN tblInventory I ON I.InventoryCode = C.InventoryCode
+        OUTER APPLY (
+          SELECT COUNT(DISTINCT UomConv) AS FactorCount, MAX(UomConv) AS Factor
+          FROM tblInvUOMConvMaster
+          WHERE UomCode = C.UOM AND BaseUomCode = I.UOM AND UomConv > 0
+        ) U
+        WHERE UPPER(RTRIM(LTRIM(C.CartonBarcode))) = UPPER(@inputCode);
+      END
+    END
   `);
-  if (directRes.recordset.length > 0) {
-    return {
-      resolvedCode: directRes.recordset[0].InventoryCode,
-      isCarton: false,
-    };
+  const row = result.recordsets.at(-1)?.[0];
+  if (row && row.CartonBarcode === undefined) {
+    return { resolvedCode: row.InventoryCode, isCarton: false, master: row };
   }
-
-  // Level B: Match in tblInventoryBarcode
-  const bcRes = await req.query(`
-    SELECT TOP 1 RTRIM(LTRIM(InventoryCode)) AS InventoryCode
-    FROM tblInventoryBarcode
-    WHERE UPPER(RTRIM(LTRIM(BarCode))) = UPPER(@inputCode)
-  `);
-  if (bcRes.recordset.length > 0) {
-    return {
-      resolvedCode: bcRes.recordset[0].InventoryCode,
-      isCarton: false,
-    };
-  }
-
-  // JAVITH 19-12-2026,SuMu: Keep SKU/barcode lookup order and resolve DB=NEW carton units from the carton UOM to the item's stock UOM.
-  const cartonRes = await req.query(`
-    SELECT TOP 1 RTRIM(LTRIM(C.InventoryCode)) AS InventoryCode,
-      RTRIM(LTRIM(C.CartonBarcode)) AS CartonBarcode,
-      ISNULL(C.CartonRetailPrice, 0) AS CartonRetailPrice,
-      RTRIM(LTRIM(C.UOM)) AS CartonUOM,
-      CASE WHEN C.UOM = I.UOM THEN 1 WHEN U.FactorCount = 1 THEN U.Factor END AS CartonQty
-    FROM tblInventoryCartonBarcode C
-    INNER JOIN tblInventory I ON I.InventoryCode = C.InventoryCode
-    OUTER APPLY (
-      SELECT COUNT(DISTINCT UomConv) AS FactorCount, MAX(UomConv) AS Factor
-      FROM tblInvUOMConvMaster
-      WHERE UomCode = C.UOM AND BaseUomCode = I.UOM AND UomConv > 0
-    ) U
-    WHERE UPPER(RTRIM(LTRIM(C.CartonBarcode))) = UPPER(@inputCode)
-  `);
-  if (cartonRes.recordset.length > 0) {
-    const row = cartonRes.recordset[0];
+  if (row) {
     const cartonPrice = Number(row.CartonRetailPrice) || 0;
     const cartonQty = Number(row.CartonQty);
     if (!Number.isFinite(cartonQty) || cartonQty <= 0) {
@@ -190,10 +184,7 @@ async function getCartItemQuantity(pool, terminalCode, inventoryCode, sign = 0) 
 /**
  * 4. Retrieve complete master inventory record and validate item eligibility
  */
-async function getInventoryMaster(pool, inventoryCode) {
-  const req = pool.request();
-  req.input('code', sql.VarChar(50), inventoryCode.trim());
-  const res = await req.query(`
+const inventoryMasterSql = `
     SELECT TOP 1
       RTRIM(LTRIM(InventoryCode)) AS InventoryCode,
       RTRIM(LTRIM(Description)) AS Description,
@@ -227,7 +218,12 @@ async function getInventoryMaster(pool, inventoryCode) {
       ISNULL(WebInfo, 0) AS WebInfo
     FROM tblInventory
     WHERE UPPER(RTRIM(LTRIM(InventoryCode))) = UPPER(@code)
-  `);
+  `;
+
+async function getInventoryMaster(pool, inventoryCode) {
+  const req = pool.request();
+  req.input('code', sql.VarChar(50), inventoryCode.trim());
+  const res = await req.query(inventoryMasterSql);
 
   return res.recordset[0] || null;
 }

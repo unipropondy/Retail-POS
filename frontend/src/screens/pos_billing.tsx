@@ -76,10 +76,12 @@ import {
   BillingConfig,
   DEFAULT_BILLING_CONFIG,
   computePosSummary,
+  previewPosSummary,
   normalizeQtyByUom,
   formatQtyDisplay,
 } from "../utils/posCalc";
 import { createCartMutationQueue, previewTouchRows, type PendingTap } from "../utils/cartMutationQueue";
+import { branchOnHand, stockKey } from "../utils/stockDisplay";
 import { useAppConfig } from "../config/ConfigContext";
 import { getBackendBaseUrl } from "../config/appConfig";
 import AppConfigScreen from "./AppConfigScreen";
@@ -122,6 +124,8 @@ export interface TouchItem {
   RetailPrice: number;
   UOM: string;
   Stock?: number;
+  OutputTax?: number;
+  NonTaxItem?: boolean | number;
   AllowZeroPrice?: boolean | number;
   OpenItem?: boolean | number;
   CartonBarcode?: string;
@@ -389,7 +393,7 @@ export default function PosBillingScreen({
    * even when rapid mutations have occurred, while preserving optimistic quantities and pending adds.
    */
   const reconcileCartWithServer = React.useCallback(
-    (serverItems: CartItem[], requestSeq: number, targetItemCode?: string, stockMutation?: "add" | "qty") => {
+    (serverItems: CartItem[], requestSeq: number, targetItemCode?: string, stockMutation?: "add" | "qty", followSelection = true) => {
       if (!Array.isArray(serverItems)) return;
       const isLatest = requestSeq === cartMutationSeqRef.current;
 
@@ -400,13 +404,20 @@ export default function PosBillingScreen({
           const missingOptimistic = stockMutation ? [] : prev.filter(
             (p) => !serverCodes.has(p.code),
           );
-          const merged = serverItems.map((c: CartItem, idx: number) => {
-            const byId = c.id ? prev.find((p) => p.id === c.id) : undefined;
-            const sameCodeServerPos =
-              serverItems.slice(0, idx + 1).filter((si) => si.code === c.code)
-                .length - 1;
-            const sameCodePrev = prev.filter((p) => p.code === c.code);
-            const existing = byId || sameCodePrev[sameCodeServerPos];
+          // JAVITH 21-12-2026,SuMu: Keep ID-first and repeated-code matching in one pass per cart.
+          const byId = new Map<string, CartItem>();
+          const byCode = new Map<string, CartItem[]>();
+          const positions = new Map<string, number>();
+          for (const row of prev) {
+            if (row.id && !byId.has(row.id)) byId.set(row.id, row);
+            const group = byCode.get(row.code);
+            if (group) group.push(row);
+            else byCode.set(row.code, [row]);
+          }
+          const merged = serverItems.map((c: CartItem) => {
+            const pos = positions.get(c.code) ?? 0;
+            positions.set(c.code, pos + 1);
+            const existing = (c.id && byId.get(c.id)) || byCode.get(c.code)?.[pos];
             const serverRoundedToTwo =
               parseFloat(Number(c.qty).toFixed(2)) === Number(c.qty);
             const preserveLocalFractionalQty =
@@ -494,7 +505,8 @@ export default function PosBillingScreen({
         }
       });
 
-      if (isLatest && targetItemCode) {
+      // JAVITH 21-12-2026,SuMu: Keep all server corrections but don't scroll back through earlier taps.
+      if (isLatest && targetItemCode && followSelection) {
         let matchedIdx = -1;
         for (let i = serverItems.length - 1; i >= 0; i--) {
           if (
@@ -520,11 +532,21 @@ export default function PosBillingScreen({
   const enqueueStockMutation = (path: "add" | "update-qty", payload: Record<string, unknown>, itemCode: string, tap?: PendingTap) => {
     const isAdd = path === "add";
     const body = { ...payload, terminalCode: (terminalCode || "").trim(), locationCode: effectiveLocation };
-    const key = tap ? JSON.stringify([path, body]) : null;
+    // JAVITH 21-12-2026,SuMu: Preview manual edits without merging them into partial-acceptance tap batches.
+    if (path === "update-qty" && Number(payload.exactQty) > 0) {
+      const row = cart.find(item => item.id === payload.tempId);
+      if (row && row.itemType === "NORMAL" && row.qty > 0 && row.uom?.toUpperCase() !== "KG" && !row.disc) {
+        tap = { code: row.code, description: row.description, price: row.price, uom: row.uom,
+          targetId: row.id, exactQty: Number(payload.exactQty) };
+      }
+    }
+    const key = tap && tap.manualQty === undefined && tap.exactQty === undefined
+      ? JSON.stringify([path, body]) : null;
     if (tap) {
       shouldAutoScrollRef.current = true;
       // JAVITH 21-12-2026,SuMu: Keep server stock validation unchanged, and highlight the tapped/pending row immediately for instant cashier feedback.
-      const nextPreview = previewTouchRows(cart, [...pendingTaps, tap]);
+      // JAVITH 21-12-2026,SuMu: The grid already contains earlier taps. Preview just this one for selection.
+      const nextPreview = previewTouchRows(gridRows, [tap]);
       let previewIdx = -1;
       for (let i = nextPreview.length - 1; i >= 0; i--) {
         if (String(nextPreview[i].code || "").toUpperCase() === itemCode.toUpperCase()) {
@@ -534,7 +556,7 @@ export default function PosBillingScreen({
       }
       if (previewIdx !== -1) {
         setSelectedCartIndex(previewIdx);
-        scrollToCartIndex(previewIdx, nextPreview.length);
+        scrollToCartIndex(previewIdx, nextPreview.length, false);
       } else {
         scrollToCartBottom(true);
       }
@@ -567,7 +589,7 @@ export default function PosBillingScreen({
         if (data.action === "deleted") {
           setCart((items) => items.filter((row) => row.id !== String(data.deletedTempId)));
         }
-        reconcileCartWithServer(data.cartItems, currentSeq, itemCode, isAdd ? "add" : "qty");
+        reconcileCartWithServer(data.cartItems, currentSeq, itemCode, isAdd ? "add" : "qty", stockQueue.pending() === count);
         if (data.rejectedTaps > 0) {
           showAlert("Stock Limit", `${itemCode}: Added ${count - data.rejectedTaps} of ${count}. No more stock available.`, "warning");
         }
@@ -583,6 +605,19 @@ export default function PosBillingScreen({
   // JAVITH 21-12-2026,SuMu: Track cart row Y offsets so updating an existing row scrolls it into view (frmPos.vb dgvSales.CurrentCell parity).
   const cartRowYRef = useRef<Record<number, number>>({});
 
+  // JAVITH 21-12-2026,SuMu: Only the latest scroll should run. Keep the content-size callback for new rows.
+  const scrollFrame = useRef<number | null>(null);
+  const scheduleCartScroll = (scroll: () => void) => {
+    if (scrollFrame.current !== null) cancelAnimationFrame(scrollFrame.current);
+    scrollFrame.current = requestAnimationFrame(() => {
+      scrollFrame.current = null;
+      scroll();
+    });
+  };
+  useEffect(() => () => {
+    if (scrollFrame.current !== null) cancelAnimationFrame(scrollFrame.current);
+  }, []);
+
   const scrollToCartIndex = (idx: number, totalCount: number, animated = true) => {
     if (idx < 0 || idx >= totalCount - 2) {
       scrollToCartBottom(animated);
@@ -591,7 +626,7 @@ export default function PosBillingScreen({
     const y = cartRowYRef.current[idx];
     if (typeof y === "number") {
       shouldAutoScrollRef.current = false;
-      requestAnimationFrame(() => {
+      scheduleCartScroll(() => {
         cartScrollRef.current?.scrollTo({ y: Math.max(0, y - 36), animated });
       });
     } else {
@@ -602,24 +637,18 @@ export default function PosBillingScreen({
   // Helper to scroll cart view to the bottom cleanly across native and web
   const scrollToCartBottom = (animated = true) => {
     shouldAutoScrollRef.current = true;
-    requestAnimationFrame(() => {
+    scheduleCartScroll(() => {
       cartScrollRef.current?.scrollToEnd({ animated });
-      setTimeout(() => {
-        cartScrollRef.current?.scrollToEnd({ animated });
-      }, 50);
-      setTimeout(() => {
-        cartScrollRef.current?.scrollToEnd({ animated });
-      }, 150);
     });
   };
 
   // Auto-scroll cart grid to newly added items
   useEffect(() => {
-    if (cart.length > prevCartLengthRef.current) {
+    if (cart.length > prevCartLengthRef.current && !pendingTaps.length) {
       scrollToCartBottom(true);
     }
     prevCartLengthRef.current = cart.length;
-  }, [cart.length]);
+  }, [cart.length, pendingTaps.length]);
 
   // Active Item for Top Bar Banner & Math Display
   const [activeItem, setActiveItem] = useState<{
@@ -1746,7 +1775,6 @@ export default function PosBillingScreen({
   const currentTender = numpadValue
     ? parseFloat(numpadValue)
     : parseFloat(tenderAmount) || 0.0;
-  const balance = Math.max(0, currentTender - grandTotal);
 
   useEffect(() => {
     if (cart.length > 0 && lastCompletedTender) {
@@ -1754,18 +1782,56 @@ export default function PosBillingScreen({
     }
   }, [cart.length, lastCompletedTender]);
 
+  // JAVITH 21-12-2026,SuMu: frmPos.vb -> fncGetQtyByItem. Use the staged item or visible selection, including restored lines.
+  // Display the catalog quantity immediately. Keep this lookup outside the cart queue and all stock validation.
+  const stagedStockItem = pendingZeroPriceItem ?? pendingItemAdd?.touchItem;
+  const stockRow = gridRows[selectedCartIndex];
+  const stockCode = stockKey(stagedStockItem?.InventoryCode ?? stockRow?.code);
+  const stockLocation = stockKey(locationCode || billingConfig.locationCode);
+  const stockScope = JSON.stringify([terminalCode, stockLocation, stockCode]);
+  const catalogStock = useMemo(() => new Map(items.map(item =>
+    [stockKey(item.InventoryCode), item.Stock] as const)), [items]);
+  const [stockReading, setStockReading] = useState<{ scope: string; qty: number } | null>(null);
+  const displayStock = stockReading?.scope === stockScope ? stockReading.qty :
+    stagedStockItem?.Stock ?? catalogStock.get(stockCode) ?? (stagedStockItem ? undefined : stockRow?.stock);
+
+  useEffect(() => {
+    if (!stockCode || !stockLocation) {
+      setStockReading(null);
+      return;
+    }
+    // JAVITH 21-12-2026,SuMu: Coalesce rapid selection changes and discard late responses, including after checkout.
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetch(`${API_URL}/api/search/stock?inventoryCode=${encodeURIComponent(stockCode)}`, {
+          signal: controller.signal, cache: "no-store",
+        });
+        if (!res.ok) return;
+        const qty = branchOnHand(await res.json(), stockCode, stockLocation);
+        if (!controller.signal.aborted && qty !== undefined) setStockReading({ scope: stockScope, qty });
+      } catch {
+        // Leave the matching catalog value or unknown marker in place if the lookup is unavailable.
+      }
+    }, 150);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [stockScope, stockCode, stockLocation, stockRow?.qty, stockRow?.id]);
+
   // Sync active item when cart selection changes
   useEffect(() => {
     if (selectedCartIndex >= 0 && selectedCartIndex < cart.length) {
       const item = cart[selectedCartIndex];
       if (!item) return;
 
-      setActiveItem((prev) => ({
+      setActiveItem({
         name: item.description,
         qty: item.qty,
         price: item.price,
-        stock: item.stock !== undefined ? item.stock : prev.stock,
-      }));
+        stock: item.stock ?? 0,
+      });
     }
   }, [selectedCartIndex, cart]);
 
@@ -2022,9 +2088,14 @@ export default function PosBillingScreen({
       overridePrice: finalPrice,
       description: finalDesc,
       salesman: finalSalesman,
-    }, item.InventoryCode, explicitQty === undefined && !wasManualFastQty && !skuMultQty &&
-      effectiveQtyToAdd === 1 && !isScaleItem && !item.CartonBarcode && !item.OpenItem && discToAdd === 0
-      ? { code: item.InventoryCode, description: finalDesc, price: Number(finalPrice), uom: item.UOM || "PCS" }
+    }, item.InventoryCode, effectiveQtyToAdd > 0 && !isScaleItem && !item.CartonBarcode && !item.OpenItem && discToAdd === 0
+      ? {
+          code: item.InventoryCode, description: finalDesc, price: Number(finalPrice), uom: item.UOM || "PCS",
+          manualQty: explicitQty === undefined && !wasManualFastQty && !skuMultQty && effectiveQtyToAdd === 1
+            ? undefined : effectiveQtyToAdd,
+          nonTaxItem: Boolean(item.NonTaxItem),
+          gstPrec: billingConfig.allowItemWiseTax === false ? billingConfig.taxPerc : item.OutputTax,
+        }
       : undefined);
 
     // JAVITH 19-12-2026,SuMu: Keep the item-entry reset and discard any previous staged weight.
@@ -5998,7 +6069,8 @@ export default function PosBillingScreen({
   const activeFontFamily = currentFont.fontFamily;
 
   // Global theme font-aware Text wrapper - dynamically propagates activeFontFamily globally across all elements (including cart items, grid, buttons, and metrics)
-  const Text = ({ style, ...props }: React.ComponentProps<typeof RNText>) => {
+  // JAVITH 21-12-2026,SuMu: Preserve themed fonts without remounting every label and touch target's text on each tap.
+  const Text = React.useCallback(({ style, ...props }: React.ComponentProps<typeof RNText>) => {
     const flattened = StyleSheet.flatten(style);
     const isMono = flattened?.fontFamily === FONT_MONO;
     return (
@@ -6012,7 +6084,15 @@ export default function PosBillingScreen({
         ]}
       />
     );
-  };
+  }, [activeFontFamily, currentFont.monoFontFamily]);
+
+  // JAVITH 21-12-2026,SuMu: Preview the cashier grid only. Payment, receipts and customer display use confirmed amounts.
+  const confirmingItems = pendingTaps.length > 0;
+  const gridSummary = useMemo(
+    () => confirmingItems || billingConfig.gstType === "I"
+      ? previewPosSummary(gridRows, billDiscountAmount || 0, billingConfig) : posSummary,
+    [confirmingItems, gridRows, billDiscountAmount, billingConfig, posSummary],
+  );
 
   return (
     <View style={[styles.screen, { backgroundColor: currentTheme.bg }]}>
@@ -6078,10 +6158,11 @@ export default function PosBillingScreen({
           <Text
             style={[
               styles.stockLabel,
-              { color: currentTheme.textDark, fontFamily: activeFontFamily },
+              // JAVITH 21-12-2026,SuMu: Keep zero distinct from unknown and use frmPos.vb positive/nonpositive colors.
+              { color: displayStock == null ? currentTheme.textDark : displayStock > 0 ? "#047857" : "#b91c1c", fontFamily: activeFontFamily },
             ]}
           >
-            Stock : {activeItem.stock}
+            Stock : {displayStock ?? "—"}
           </Text>
           {!isAutoMode && (
             <View
@@ -7127,35 +7208,35 @@ export default function PosBillingScreen({
               <View style={styles.summaryChip}>
                 <Text style={styles.summaryChipLabel}>Total: </Text>
                 <Text style={styles.summaryChipVal}>
-                  ${subTotal.toFixed(2)}
+                  ${gridSummary.totalValue.toFixed(2)}
                 </Text>
               </View>
               <View style={styles.summaryChip}>
                 <Text style={styles.summaryChipLabel}>Items: </Text>
-                <Text style={styles.summaryChipVal}>{totalQty.toFixed(2)}</Text>
+                <Text style={styles.summaryChipVal}>{gridSummary.totalQty.toFixed(2)}</Text>
               </View>
               <View style={styles.summaryChip}>
                 <Text style={styles.summaryChipLabel}>Disc: </Text>
                 <Text style={styles.summaryChipVal}>
-                  ${totalDiscount.toFixed(2)}
+                  ${gridSummary.totalDiscount.toFixed(2)}
                 </Text>
               </View>
               <View style={styles.summaryChip}>
                 <Text style={styles.summaryChipLabel}>SubTotal: </Text>
                 <Text style={styles.summaryChipVal}>
-                  ${netBeforeTax.toFixed(2)}
+                  ${gridSummary.subTotal.toFixed(2)}
                 </Text>
               </View>
               <View style={styles.summaryChip}>
                 <Text style={styles.summaryChipLabel}>Tax: </Text>
                 <Text style={styles.summaryChipVal}>
-                  ${taxAmount.toFixed(2)}
+                  ${gridSummary.taxAmount.toFixed(2)}
                 </Text>
               </View>
               <View style={styles.summaryChip}>
                 <Text style={styles.summaryChipLabel}>RoundOff: </Text>
                 <Text style={styles.summaryChipVal}>
-                  ${roundOff.toFixed(2)}
+                  ${gridSummary.roundOff.toFixed(2)}
                 </Text>
               </View>
             </View>
@@ -7495,7 +7576,7 @@ export default function PosBillingScreen({
               {/* Header Badges */}
               <View style={styles.netTotalHeaderRow}>
                 <View style={styles.netTotalKeyPill}>
-                  <Text style={styles.netTotalKeyPillText}>F4 CHECKOUT</Text>
+                  <Text style={styles.netTotalKeyPillText}>{confirmingItems ? "ESTIMATE" : "F4 CHECKOUT"}</Text>
                 </View>
                 <View style={styles.netTotalModePill}>
                   <MaterialCommunityIcons
@@ -7535,7 +7616,7 @@ export default function PosBillingScreen({
                   numberOfLines={1}
                   adjustsFontSizeToFit
                 >
-                  {grandTotal.toFixed(2)}
+                  {gridSummary.grandTotal.toFixed(2)}
                 </Text>
               </View>
 
@@ -7545,7 +7626,7 @@ export default function PosBillingScreen({
                   <Text style={styles.tenderColLabel}>TENDERED</Text>
                   <Text style={styles.tenderColVal}>
                     $
-                    {(cart.length === 0 && lastCompletedTender
+                    {(gridRows.length === 0 && lastCompletedTender
                       ? lastCompletedTender.tendered
                       : currentTender
                     ).toFixed(2)}
@@ -7556,25 +7637,25 @@ export default function PosBillingScreen({
 
                 <View style={styles.tenderCol}>
                   <Text style={styles.tenderColLabel}>
-                    {cart.length === 0 && lastCompletedTender
+                    {gridRows.length === 0 && lastCompletedTender
                       ? "CHANGE DUE"
-                      : currentTender >= grandTotal
+                      : currentTender >= gridSummary.grandTotal
                         ? "CHANGE DUE"
                         : "BALANCE"}
                   </Text>
                   <Text
                     style={[
                       styles.tenderColVal,
-                      (cart.length === 0 && lastCompletedTender) ||
-                      currentTender >= grandTotal
+                      (gridRows.length === 0 && lastCompletedTender) ||
+                      currentTender >= gridSummary.grandTotal
                         ? styles.balanceColValGreen
                         : styles.balanceColValRed,
                     ]}
                   >
                     $
-                    {(cart.length === 0 && lastCompletedTender
+                    {(gridRows.length === 0 && lastCompletedTender
                       ? lastCompletedTender.changeDue
-                      : balance
+                      : Math.max(0, currentTender - gridSummary.grandTotal)
                     ).toFixed(2)}
                   </Text>
                 </View>

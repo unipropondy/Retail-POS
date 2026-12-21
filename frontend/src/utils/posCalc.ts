@@ -141,6 +141,23 @@ export function fncGetFivCentsRndOf(
   return dAmount;
 }
 
+// JAVITH 21-12-2026,SuMu: Reuse the existing GST and rounding rules for the cashier preview only.
+// Keep confirmed amounts intact. The server decides stock, new promotions, deposits and final tender.
+export function previewPosSummary(
+  rows: Array<Parameters<typeof computePosSummary>[0][number] & { pending?: boolean }>,
+  billDiscount: number,
+  config: BillingConfig,
+) {
+  return computePosSummary(rows.map(row => {
+    // JAVITH 21-12-2026,SuMu: Use checkout's four-decimal inclusive GST before summing, without changing the amount due.
+    if (!row.pending && (config.gstType !== 'I' || row.gstPrec == null)) return row;
+    const rate = row.nonTaxItem ? 0 : Number(row.gstPrec ?? config.taxPerc) || 0;
+    const divisor = config.gstType === 'I' ? 100 + rate : 100;
+    const gst = config.gstType === 'Z' || rate <= 0 ? 0 : Number((row.amount * rate / divisor).toFixed(4));
+    return { ...row, gstPrec: rate, gst };
+  }), billDiscount, config);
+}
+
 export function computePosSummary(
   items: Array<{
     qty: number;

@@ -53,7 +53,10 @@ function mockCheckout() {
       if (text.includes('FROM tblDepositHeaderCur WITH')) return { recordset: settings.openDeposit ? [{ DepositNo: 'DEP01' }] : [] };
       if (text.includes('FROM tblInvCustomer')) return { recordset: [{ CustomerName: 'Credit Customer', CreditLimit: 60, Outstanding: 20 }] };
       if (text.includes('AS RPPerDollar')) return { recordset: [{ RPPerDollar: 2 }] };
-      if (text.includes('SELECT DepartmentCode')) return { recordset: [{ DepartmentCode: 'FOOD', OutputTax: 9 }] };
+      // JAVITH 21-12-2026,SuMu: Return masters out of order to verify mapping by input ordinal.
+      if (text.includes('SELECT inputCodes.Ordinal')) return { recordset: Object.values(this.inputs)
+        .map((code, Ordinal) => ({ Ordinal, code, DepartmentCode: 'FOOD', OutputTax: 9 }))
+        .filter(row => row.code !== 'MISSING').reverse() };
       if (text.includes('tblInvCashierGroup')) return { recordset: [{
         CashierGroupCode: 'TILL', MaxDiscountAllowed: settings.limit ?? 100, MaxPriceChangeAllowed: 0,
       }] };
@@ -335,4 +338,26 @@ test('the print route kicks the drawer only on the first cash copy and reports s
   assert.deepEqual(pulses(), [false, false]);
   acceptPrint = false;
   assert.equal((await print({})).code, 500);
+});
+
+// JAVITH 21-12-2026,SuMu: Fetch each distinct master once without merging sale lines or dropping missing inventory.
+test('checkout batches distinct SKUs and preserves repeated sale lines in original order', async () => {
+  const db = mockCheckout();
+  const items = [sale(20), { ...sale(50), code: 'STOCK2' }, sale(30)];
+  const result = await db.submit({ items });
+  assert.equal(result.code, 200);
+  const reads = db.calls.filter(c => c.text?.includes('SELECT inputCodes.Ordinal'));
+  assert.equal(reads.length, 1);
+  assert.deepEqual(Object.values(reads[0].inputs), ['STOCK1', 'STOCK2']);
+  assert.deepEqual(db.calls.filter(c => c.name === 'Sp_POS_SalesDetail').map(c => [c.inputs.InventoryCode, c.inputs.NetAmount]),
+    [['STOCK1',20], ['STOCK2',50], ['STOCK1',30]]);
+});
+
+test('a missing item in a checkout batch rolls back before saving a detail', async () => {
+  const db = mockCheckout();
+  const result = await db.submit({ items: [sale(40), { ...sale(60), code: 'MISSING' }] });
+  assert.equal(result.code, 400);
+  assert.equal(result.body.code, 'ITEM_NOT_FOUND');
+  assert.ok(db.calls.some(c => c.name === 'rollback'));
+  assert.ok(!db.calls.some(c => c.name === 'Sp_POS_SalesDetail'));
 });
