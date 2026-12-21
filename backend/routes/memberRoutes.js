@@ -645,6 +645,19 @@ router.get('/discount-by-brand', async (req, res) => {
       return res.status(400).json({ success: false, message: 'memberType and brandCode are required' });
     }
 
+    // JAVITH 21-12-2026,SuMu: Kept tblMemberDiscount lookup unchanged; gate it on
+    // ALLOWMEMBERDISCOUNT matching frmPos.vb fnFindMemberBrandDiscount (L4898).
+    const billingConfig = await loadCompanyBillingConfig(pool);
+    if (billingConfig.allowMemberDiscount === false) {
+      return res.status(200).json({
+        success: true,
+        discount: 0,
+        discounts: [],
+        disabled: true,
+        message: 'Member discount disabled (ALLOWMEMBERDISCOUNT = 0).',
+      });
+    }
+
     const request = pool.request();
     request.input('MemberType', sql.VarChar(20), memberType);
     request.input('BrandCode', sql.VarChar(20), brandCode);

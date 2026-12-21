@@ -1,7 +1,7 @@
 // ==============================================================================
 // Author: JAVITH, BAVANI
 // Project: Supermarket Retail POS
-// Module: POS Item Entry Pipeline Service (Exact VB.NET frmPos1.vb Parity)
+// Module: POS Item Entry Pipeline Service (Exact VB.NET frmPos.vb Parity)
 // File: services/posItemService.js
 // ==============================================================================
 
@@ -282,7 +282,7 @@ async function validateSalesman(pool, salesmanCode) {
 }
 
 /**
- * Resolve effective display description obeying ALLOWSHORTDESCRIPTION / ALLOWSHORTDESC (frmPos1 L1555)
+ * Resolve effective display description obeying ALLOWSHORTDESCRIPTION / ALLOWSHORTDESC (frmPos.vb L2895)
  */
 // JAVITH 21-12-2026,SuMu: Kept billingConfig.allowShortDesc resolution unchanged; updated comment to reflect
 // paramService.js checking ALLOWSHORTDESCRIPTION first with ALLOWSHORTDESC fallback.
@@ -296,7 +296,7 @@ function resolveEffectiveDisplayDesc(item, billingConfig = {}) {
 }
 
 /**
- * Truncate quantity for non-fractional UOM items (frmPos1 L6126-6134)
+ * Truncate quantity for non-fractional UOM items (frmPos.vb L2909)
  */
 function normalizeQuantityByUOM(rawQty, uom = 'PCS') {
   const cleanUom = String(uom || 'PCS').trim().toUpperCase();
@@ -316,7 +316,7 @@ function normalizeQuantityByUOM(rawQty, uom = 'PCS') {
 }
 
 /**
- * Computes unit price & exact line amount for weighing scale barcodes (frmPos1 L1716-1721, L5422)
+ * Computes unit price & exact line amount for weighing scale barcodes (frmPos.vb L8973-8982)
  */
 function computeScalePricing(scaleRes, qtyNum, fallbackPrice) {
   if (!scaleRes || !scaleRes.isScale) {

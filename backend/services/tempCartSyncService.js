@@ -1,7 +1,7 @@
 // ==============================================================================
 // Module: Temporary Sales Cart Sync, BCRS Deposit & Summary Service
 // File: backend/services/tempCartSyncService.js
-// Description: Shared backend orchestration matching VB.NET frmPos1:
+// Description: Shared backend orchestration matching VB.NET frmPos.vb:
 //   - LoadTempBill (tblTempSales + tblTempSalesSummary)
 //   - BCRS Deposit auto-add / qty sync / parent cascade delete (WebInfo = 1)
 //   - Savesummarytemp (tblTempSalesSummary)
@@ -78,7 +78,7 @@ async function fetchRawTempSalesCart(pool, terminalCode, billingConfig = null, s
     const price = Number(r.Price) || 0;
     const charge = Number(r.Charge) || 0;
     const qtyNum = Number(r.Qty) || 0;
-    // JAVITH 11-12-2026,SuMu: Exact frmPos1.vb subCalcAmount/subAddtoGrid parity: when Price Change lowers Charge < Price, keep original Price, Charge = newPrice, and Discount = (Price - Charge) * Qty.
+    // JAVITH 11-12-2026,SuMu: Exact frmPos.vb subCalcAmount/subAddtoGrid (L8953, L4064) parity: when Price Change lowers Charge < Price, keep original Price, Charge = newPrice, and Discount = (Price - Charge) * Qty.
     // JAVITH 19-12-2026,SuMu: Keep accepted carton amounts separate from price overrides inferred from rounded unit prices.
     const isPriceChanged = !isScale && !isBcrs && !isCarton && charge > 0 && price > 0 && charge < price;
     const normalPrice = isPriceChanged ? price : (!isScale && charge > 0 ? charge : price);
@@ -145,7 +145,7 @@ async function getBcrsDepositItem(pool) {
 
 /**
  * Creates/updates/deletes paired BCRS DEPOSIT row for a WebInfo = true parent item.
- * Mirrors frmPos1 bAllowBCRS + sparentItem behavior.
+ * Mirrors frmPos.vb bAllowBCRS + sparentItem (L45-46, L3256-3259, L4341-4366) behavior.
  */
 async function syncBcrsDepositForParent(pool, {
   terminalCode,

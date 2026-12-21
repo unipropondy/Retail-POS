@@ -285,12 +285,24 @@ test('the print route kicks the drawer only on the first cash copy and reports s
   Module._load = function (name, parent, isMain) {
     if (parent?.filename === printRoute) {
       if (name === 'express') return { Router: () => ({ get() {}, post(path, fn) { if (path === '/receipt') handler = fn; } }) };
-      if (name === '../config/db') return { getPool: async () => ({
-        request: () => ({ query: async () => ({ recordset: [{
-          CompanyName: 'Test Shop', Country: 'Singapore', PostalCode: '123456', Fax: '88880000',
-          TaxRegNo: 'GST123', BizRegNo: 'REG456',
-        }] }) }),
-      }) };
+      // JAVITH 21-12-2026,SuMu: Keep drawer-pulse assertion while matching frmPos.vb:7053 (requires explicit tblMaTerminal.CashDrawerInterface = 'P').
+      if (name === '../config/db') return {
+        sql: { VarChar: () => 'VarChar' },
+        getPool: async () => ({
+          request: () => ({
+            input() { return this; },
+            query: async (sqlText) => {
+              if (String(sqlText).toUpperCase().includes('TBLMATERMINAL')) {
+                return { recordset: [{ TerminalCode: 'TILL01', PrinterRequired: 1, CashDrawerInterface: 'P' }] };
+              }
+              return { recordset: [{
+                CompanyName: 'Test Shop', Country: 'Singapore', PostalCode: '123456', Fax: '88880000',
+                TaxRegNo: 'GST123', BizRegNo: 'REG456',
+              }] };
+            },
+          }),
+        }),
+      };
       if (name === '../config/configService') return { getAllConfig: () => ({ PrintReceipt: 2 }) };
       if (name === '../utils/rawPrinter') return {
         getActiveReceiptPrinter: async () => 'Mock printer',
@@ -307,7 +319,7 @@ test('the print route kicks the drawer only on the first cash copy and reports s
   const print = async (extra) => {
     buffers.length = 0;
     const res = { status(code) { this.code = code; return this; }, json(body) { this.body = body; } };
-    await handler({ body: { billNo: 'INV001', template: 'Template1', items: [], grandTotal: 100, ...extra } }, res);
+    await handler({ body: { terminalCode: 'TILL01', billNo: 'INV001', template: 'Template1', items: [], grandTotal: 100, ...extra } }, res);
     return res;
   };
   const pulses = () => buffers.map((buffer) => buffer.includes(Buffer.from([0x1b, 0x70, 0, 0x19, 0x32])));

@@ -93,8 +93,9 @@ router.post('/kick', async (req, res) => {
     }
     const activeTerm = (terminalCode || '').trim();
 
-    // JAVITH 19-12-2026,SuMu: Keep existing printer drawer kick and honor tblMaTerminal.CashDrawerInterface = 'P' (frmPos1.vb L2171).
-    let drawerInterface = 'P';
+    // JAVITH 21-12-2026,SuMu: Keep existing printer drawer kick and honor tblMaTerminal.CashDrawerInterface = 'P' (frmPos.vb:2231, 7053, 7150).
+    // Default drawerInterface to '' (not 'P') so blank/unconfigured terminals never kick the drawer.
+    let drawerInterface = '';
     if (pool && activeTerm) {
       try {
         const termRes = await pool.request()

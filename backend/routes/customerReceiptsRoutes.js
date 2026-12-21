@@ -128,7 +128,8 @@ router.get('/next-number', async (req, res) => {
     }
 
     if (!nextReceiptNo) {
-      const compRes = await pool.request().query('SELECT TOP 1 LocationCode, ISNULL(NextReceiptNo, 1) AS NextReceiptNo FROM tblMaCompany');
+      // JAVITH 21-12-2026,SuMu: Keep existing NextReceiptNo fallback lookup and scope tblMaCompany to CompanyCode = '1'.
+      const compRes = await pool.request().query("SELECT TOP 1 LocationCode, ISNULL(NextReceiptNo, 1) AS NextReceiptNo FROM tblMaCompany WHERE CompanyCode = '1'");
       const loc = String(compRes.recordset[0]?.LocationCode || '').trim().slice(0, 2);
       const nextNum = parseInt(compRes.recordset[0]?.NextReceiptNo || 1, 10);
       nextReceiptNo = `${loc}${18000000 + nextNum}`;
@@ -375,7 +376,8 @@ router.post('/save', async (req, res) => {
 
     if (!generatedReceiptNo) {
       const compReq = new sql.Request(transaction);
-      const compRes = await compReq.query('SELECT TOP 1 LocationCode, ISNULL(NextReceiptNo, 1) AS NextReceiptNo FROM tblMaCompany');
+      // JAVITH 21-12-2026,SuMu: Keep existing NextReceiptNo fallback lookup and scope tblMaCompany to CompanyCode = '1'.
+      const compRes = await compReq.query("SELECT TOP 1 LocationCode, ISNULL(NextReceiptNo, 1) AS NextReceiptNo FROM tblMaCompany WHERE CompanyCode = '1'");
       const loc = String(compRes.recordset[0]?.LocationCode || '').trim().slice(0, 2);
       const nextNum = parseInt(compRes.recordset[0]?.NextReceiptNo || 1, 10);
       generatedReceiptNo = `${loc}${18000000 + nextNum}`;

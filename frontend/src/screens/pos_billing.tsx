@@ -311,7 +311,7 @@ export default function PosBillingScreen({
   );
 
   // ==============================================================================
-  // Promotion Recalculation Engine Integration (Matches VB.NET frmPos1.vb)
+  // Promotion Recalculation Engine Integration (Matches VB.NET frmPos.vb)
   // Automatically runs whenever items are added, updated, removed, or restored
   // ==============================================================================
   const isRecalculatingRef = React.useRef(false);
@@ -580,7 +580,7 @@ export default function PosBillingScreen({
     });
   };
 
-  // JAVITH 21-12-2026,SuMu: Track cart row Y offsets so updating an existing row scrolls it into view (frmPos1.vb dgvSales.CurrentCell parity).
+  // JAVITH 21-12-2026,SuMu: Track cart row Y offsets so updating an existing row scrolls it into view (frmPos.vb dgvSales.CurrentCell parity).
   const cartRowYRef = useRef<Record<number, number>>({});
 
   const scrollToCartIndex = (idx: number, totalCount: number, animated = true) => {
@@ -674,7 +674,7 @@ export default function PosBillingScreen({
   // Numpad & Tender state
   const [numpadValue, setNumpadValue] = useState("");
   const [tenderAmount, setTenderAmount] = useState("0.00");
-  // JAVITH 11-12-2026,SuMu: Keep last completed bill's Tendered & Change Due visible on the F4 card until the next item is scanned (frmPos1.vb lblTender/lblReturn parity).
+  // JAVITH 11-12-2026,SuMu: Keep last completed bill's Tendered & Change Due visible on the F4 card until the next item is scanned (frmPos.vb lblTender/lblReturn parity).
   const [lastCompletedTender, setLastCompletedTender] = useState<{
     tendered: number;
     changeDue: number;
@@ -974,7 +974,7 @@ export default function PosBillingScreen({
   const [showFindMemberModal, setShowFindMemberModal] =
     useState<boolean>(false);
 
-  // Active Member Details Panel State (VB.NET pnlMember in frmPos1.vb)
+  // Active Member Details Panel State (VB.NET member panel in frmPos.vb)
   const [activeMember, setActiveMember] = useState<{
     memberCode: string;
     nricNo: string;
@@ -1397,7 +1397,7 @@ export default function PosBillingScreen({
               session.terminal.customerDisplayType || "",
             ),
           });
-          // JAVITH 04-12-2026,SuMu: Match frmPos1.vb L276-283 validation when CustDisplayRequired=1 without port
+          // JAVITH 04-12-2026,SuMu: Match frmPos.vb CustDisplayRequired validation when CustDisplayRequired=1 without port
           if (custDispReq && !cusPort) {
             showAlert(
               "Customer Display",
@@ -1683,7 +1683,7 @@ export default function PosBillingScreen({
 
   // ---------------------------------------------------------------------------
   // FINANCIAL CALCULATIONS (Total, Tot Qty, Disc, SubTotal, Tax, RoundOff)
-  // Exact VB.NET Parity (frmPos1 subCalcTotal + subRoundOffNetTotal + fncGetFivCentsRndOf)
+  // Exact VB.NET Parity (frmPos.vb subCalcTotal L5650 + subRoundOffNetTotal L6565 + fncGetFivCentsRndOf L6962)
   // ---------------------------------------------------------------------------
   const posSummary = useMemo(
     () => computePosSummary(cart, billDiscountAmount || 0, billingConfig),
@@ -1839,7 +1839,7 @@ export default function PosBillingScreen({
     let isScaleItem = (item.UOM || "").trim().toUpperCase() === "KG";
 
     // -------------------------------------------------------------------------
-    // LIVE WEIGHING SCALE PROTOCOL FOR TOUCH DISH ITEMS (frmPos1.vb Parity)
+    // LIVE WEIGHING SCALE PROTOCOL FOR TOUCH DISH ITEMS (frmPos.vb Parity)
     // If the dish item requires weight (UOM = 'KG') and no manual override was typed:
     // 1. Poll the counter scale via /api/scale/read.
     // 2. If weight is placed (> 0 KG), automatically take the live scale weight.
@@ -2302,7 +2302,7 @@ export default function PosBillingScreen({
         selectedCartIndex >= 0 ? selectedCartIndex : cart.length - 1;
       const targetItem = cart[targetIdx];
       if (targetItem) {
-        // JAVITH 11-12-2026,SuMu: Enforce MaxPriceChangeAllowed validation on inline fastPrice edit too (frmPos1.vb txtPrice_Leave parity).
+        // JAVITH 11-12-2026,SuMu: Enforce MaxPriceChangeAllowed validation on inline fastPrice edit too (frmPos.vb parity).
         const origItemPrice = targetItem.price;
         if (
           origItemPrice > 0 &&
@@ -2323,7 +2323,7 @@ export default function PosBillingScreen({
         }
         const activeTerm = (terminalCode || "").trim();
         const currentSeq = ++cartMutationSeqRef.current;
-        // Immediate optimistic UI update (frmPos1.vb subCalcAmount/subAddtoGrid parity)
+        // Immediate optimistic UI update (frmPos.vb subAddtoGrid/subCalcTotal parity)
         // Persist to backend tblTempSales
         try {
           const res = await fetch(`${API_URL}/api/cart/temp-sales/update-price`, {
@@ -2621,7 +2621,7 @@ export default function PosBillingScreen({
       return;
     }
 
-    // frmPos1 L9895/L9955: BCRS DEPOSIT rows cannot be modified directly via +/-
+    // frmPos.vb L4166/L4537/L4662: BCRS DEPOSIT rows cannot be modified directly via +/-
     if (
       targetItem.itemType === "BCRS" ||
       (targetItem.description || "").trim().toUpperCase() === "BCRS DEPOSIT"
@@ -3028,7 +3028,7 @@ export default function PosBillingScreen({
 
   // Hold current bill (F6 Hold) - Enforces HOLDBILL and AllowHoldOnlyTwobills settings
   // ---------------------------------------------------------------------------
-  // F6 HOLD & F7 RELEASE WORKFLOW (Direct mirror of VB.NET frmPos1.vb)
+  // F6 HOLD & F7 RELEASE WORKFLOW (Direct mirror of VB.NET frmPos.vb)
   // ---------------------------------------------------------------------------
 
   // Fetch active hold bills list from database (Respects showAll / current terminal)
@@ -3551,7 +3551,7 @@ export default function PosBillingScreen({
   ]);
 
   // ---------------------------------------------------------------------------
-  // MEMBER DETAILS & SELECTION WORKFLOW (VB.NET subGetMemberDetail in frmPos1.vb)
+  // MEMBER DETAILS & SELECTION WORKFLOW (VB.NET subGetMemberDetail L2264 in frmPos.vb)
   // Calls Sp_POS_GetMember via GET /api/members/details/:code
   // ---------------------------------------------------------------------------
   const subGetMemberDetail = async (code: string) => {
@@ -4213,7 +4213,7 @@ export default function PosBillingScreen({
       return;
     }
     // JAVITH 19-12-2026,SuMu: Keep exact tender as the one-touch default, using the remaining balance on recalled deposits.
-    // Pass the actual cash received so sp_POS_PayModeDetail gets the amount after change once, as in frmPos1.fncPaymodeDetailSave.
+    // Pass the actual cash received so sp_POS_PayModeDetail gets the amount after change once, as in frmPos.vb fncPaymodeDetailSave (L7828-7850).
     const amountDue = Math.max(
       0,
       grandTotal - (activeDeposit?.depositPaidAmount ?? 0),
@@ -4300,7 +4300,7 @@ export default function PosBillingScreen({
       return;
     }
 
-    // JAVITH 11-12-2026,SuMu: Match VB.NET frmPos1.vb — main-screen numpad types into SKU input (supports Qty*SKU like 10*136474) instead of piling into TENDERED; ENTER submits SKU or opens F4 Checkout when SKU is empty.
+    // JAVITH 11-12-2026,SuMu: Match VB.NET frmPos.vb — main-screen numpad types into SKU input (supports Qty*SKU like 10*136474) instead of piling into TENDERED; ENTER submits SKU or opens F4 Checkout when SKU is empty.
     if (key === "ENTER") {
       if (skuCode.trim().length > 0) {
         handleSkuSubmit();
@@ -5159,7 +5159,7 @@ export default function PosBillingScreen({
 
   // ---------------------------------------------------------------------------
   // CASH DRAWER WORKFLOW (Exact VB.NET btn_CashDrawer_Click & PgUp Key)
-  // Rules from frmPos1.vb:
+  // Rules from frmPos.vb:
   // 1. If cart has active items: alert "Please clear the added items before opening the cash drawer."
   // 2. Permission check in tblPOSPermission for FunctionCode 'PgUp'
   // 3. Fallback to Admin Password authorization if not permitted
@@ -5376,7 +5376,7 @@ export default function PosBillingScreen({
       }
     }
 
-    // JAVITH 11-12-2026,SuMu: Exact frmPos1.vb subCalcAmount/subAddtoGrid parity:
+    // JAVITH 11-12-2026,SuMu: Exact frmPos.vb subAddtoGrid/subCalcTotal parity:
     // If newPrice < origPrice, keep origPrice in Price, put (origPrice - newPrice) * Qty in Discount, and Amount = newPrice * Qty.
     // If newPrice >= origPrice, update Price = newPrice, Discount = 0, Amount = newPrice * Qty.
     const currentSeq = ++cartMutationSeqRef.current;
@@ -5410,7 +5410,7 @@ export default function PosBillingScreen({
 
   // ---------------------------------------------------------------------------
   // F10 EXIT / LOGOUT & SWITCH USER (Exact VB.NET btn_Exit_Click Parity)
-  // Source check (frmPos1.vb line 223):
+  // Source check (frmPos.vb):
   //   If dgvSales.RowCount > 0 Then
   //       MsgBox("Cannot exit. Please clear the existing transaction.", MsgBoxStyle.Critical)
   //       Exit Sub
@@ -5572,6 +5572,7 @@ export default function PosBillingScreen({
   const keyboardActionsRef = useRef({
     handleClearCart,
     handleCheckout,
+    cartLength: cart.length,
     handleHoldBill,
     handleReleaseBill,
     handlePriceChangeClick,
@@ -5587,6 +5588,15 @@ export default function PosBillingScreen({
     openPaymodeModificationModal: () => setShowPaymodeModificationModal(true),
     openExpenseModal: () => setShowExpenseModal(true),
     openDiscountModal: () => {
+      // JAVITH 21-12-2026,SuMu: Keep ALLOWMULTIPLEDISCOUNT guard; also block opening F5 DiscountModal when subtotal is negative (frmPos.vb:394-406).
+      if (subTotal < 0) {
+        showAlert(
+          "Discount Not Allowed",
+          "Discount Cannot be Applied for the Fixed Price Item",
+          "warning",
+        );
+        return;
+      }
       if (
         !paramMasterFlags.allowMultipleDiscount &&
         cart.some((c) => Number(c.disc || 0) > 0)
@@ -5638,6 +5648,7 @@ export default function PosBillingScreen({
     keyboardActionsRef.current = {
       handleClearCart,
       handleCheckout,
+      cartLength: cart.length,
       handleHoldBill,
       handleReleaseBill,
       handlePriceChangeClick,
@@ -5653,6 +5664,15 @@ export default function PosBillingScreen({
       openPaymodeModificationModal: () => setShowPaymodeModificationModal(true),
       openExpenseModal: () => setShowExpenseModal(true),
       openDiscountModal: () => {
+        // JAVITH 21-12-2026,SuMu: Keep keyboardActionsRef synced with negative subtotal guard on F5 DiscountModal (frmPos.vb:394-406).
+        if (subTotal < 0) {
+          showAlert(
+            "Discount Not Allowed",
+            "Discount Cannot be Applied for the Fixed Price Item",
+            "warning",
+          );
+          return;
+        }
         if (
           !paramMasterFlags.allowMultipleDiscount &&
           cart.some((c) => Number(c.disc || 0) > 0)
@@ -5785,6 +5805,16 @@ export default function PosBillingScreen({
         e.preventDefault();
         e.stopPropagation();
         keyboardActionsRef.current.handleCheckout();
+      } else if (
+        code === "NUMPADADD" ||
+        (!isInputFocused && key === "+")
+      ) {
+        // JAVITH 21-12-2026,SuMu: Numpad + commits/checks out cart (same as F4, matching frmPos.vb:253-258,389-392) when cart has items.
+        if (keyboardActionsRef.current.cartLength > 0) {
+          e.preventDefault();
+          e.stopPropagation();
+          keyboardActionsRef.current.handleCheckout();
+        }
       } else if (key === "F5" || code === "F5") {
         // VB.NET F5: Bill-Level Discount (frmDiscount.vb)
         e.preventDefault();
@@ -6518,7 +6548,7 @@ export default function PosBillingScreen({
       <View style={styles.workspace}>
         {/* ---------------- LEFT PANEL: Cart Ledger + Bottom Controls ---------------- */}
         <View style={[styles.leftPanel, { flex: leftPanelFlex, minWidth: 0 }]}>
-          {/* Member Details Panel (VB.NET pnlMember in frmPos1.vb) */}
+          {/* Member Details Panel (VB.NET member panel in frmPos.vb) */}
           {showMemberDetailsPanel && (
             <View
               style={[
@@ -10825,7 +10855,7 @@ const styles = StyleSheet.create({
     gap: 3,
   },
 
-  // Member Details Panel (VB.NET pnlMember in frmPos1.vb)
+  // Member Details Panel (VB.NET member panel in frmPos.vb)
   memberDetailsCard: {
     borderRadius: 8,
     borderWidth: 1,

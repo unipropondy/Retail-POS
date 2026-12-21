@@ -3,7 +3,8 @@
 // Module: Sales Hold and Release (F6 Hold / F7 Release)
 // File: routes/holdRoutes.js
 // Description: Manages persistent Hold & Release workflow directly mirroring VB.NET
-//              frmPos1.vb, reusing sp_POS_SalesHoldHeaderSave, sp_POS_SalesHoldDetailSave,
+//              frmPos.vb (lblHold_Click L10515, subSalesHold L9376, fncHoldHeaderSave L9493),
+//              reusing sp_POS_SalesHoldHeaderSave, sp_POS_SalesHoldDetailSave,
 //              sp_POS_SalesHoldBatchDetailSave, sp_POS_SalesHoldSerialDetailSave,
 //              and sp_POS_DeleteHoldSales.
 // ==============================================================================

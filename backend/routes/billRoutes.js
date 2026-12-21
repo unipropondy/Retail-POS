@@ -1299,9 +1299,10 @@ router.post("/cancel", async (req, res) => {
     }
 
     // 3. Retrieve NextBillCancelNo from tblmaCompany
+    // JAVITH 21-12-2026,SuMu: Keep existing NextBillCancelNo lookup and scope tblmaCompany to CompanyCode = '1'.
     const cancelNoReq = pool.request();
     const cancelNoRes = await cancelNoReq.query(
-      "SELECT ISNULL(NextBillCancelNo, 1) AS NextBillCancelNo FROM tblmaCompany",
+      "SELECT ISNULL(NextBillCancelNo, 1) AS NextBillCancelNo FROM tblmaCompany WHERE CompanyCode = '1'",
     );
     const billCancelNo = String(
       cancelNoRes.recordset[0]?.NextBillCancelNo || 1,

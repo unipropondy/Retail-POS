@@ -2,7 +2,7 @@
 // Project: Supermarket Retail POS
 // Module: Promotion Calculation Engine & Database Services
 // File: services/promotionService.js
-// Description: Implements the exact VB.NET Promotion Architecture from frmPos1.vb,
+// Description: Implements the exact VB.NET Promotion Architecture from frmPos.vb,
 //              clsInventory.vb, and clsSales.vb for NEW Database:
 //              - Item Promotion Price (tblRMPromotionPrice: From/ToDate, Start/EndTime, Day)
 //              - Multi-Buy Quantity Discounts (tblRMDiscountPriceHeader / Detail)
@@ -338,7 +338,7 @@ async function getBreakPrices(pool, inventoryCodes = [], locationCode = '') {
 
 /**
  * 5. Full POS Cart Promotion Recalculation Engine
- * Executes the exact sequential logic from VB.NET frmPos1.vb:
+ * Executes the exact sequential logic from VB.NET frmPos.vb:
  *   Step 1: Reset promotional discounts & restore normal selling price
  *   Step 2: Check & apply tblRMBreakPrice volume tier pricing
  *   Step 3: Check & apply tblRMPromotionPrice (Item-level promo price)
@@ -416,7 +416,7 @@ async function recalculateCartPromotions(pool, cartItems = [], locationCode = ''
 
   // ----------------------------------------------------------------------------
   // STEP 2: Check Break Price / Volume Tier Pricing (tblRMBreakPrice)
-  // frmPos1.vb L4269: If fncBreakPrice(code, qty) Then txtPrice.Text = dBreakPrice
+  // frmPos.vb L12168-12182: If fncBreakPrice(code, qty) Then txtPrice.Text = dBreakPrice
   // ----------------------------------------------------------------------------
   for (const item of calculatedItems) {
     // JAVITH 19-12-2026,SuMu: Keep carton pricing separate from individual-unit promotions.
@@ -439,7 +439,7 @@ async function recalculateCartPromotions(pool, cartItems = [], locationCode = ''
 
   // ----------------------------------------------------------------------------
   // STEP 3: Check Item Promotion Price (tblRMPromotionPrice)
-  // frmPos1.vb L1741: nPromoPrice = objInventory.GetPromotionPriceByItem(...)
+  // frmPos.vb L3211: nPromoPrice = objInventory.GetPromotionPriceByItem(...)
   // Price sanity check: PromoPrice is only applied if it is lower than SellingPrice
   // ----------------------------------------------------------------------------
   for (const item of calculatedItems) {
@@ -460,7 +460,7 @@ async function recalculateCartPromotions(pool, cartItems = [], locationCode = ''
 
   // ----------------------------------------------------------------------------
   // STEP 4: Pair Promotions (tblRMDiscountPairPrice)
-  // Mirrors frmPos1.vb L5552-L5731 (subGetDiscountPairPrice)
+  // Mirrors frmPos.vb L12411 (subGetDiscountPairPrice)
   // ----------------------------------------------------------------------------
   for (const pair of pairRows) {
     const item1Code = pair.ItemCode1.toUpperCase();
@@ -505,7 +505,7 @@ async function recalculateCartPromotions(pool, cartItems = [], locationCode = ''
 
   // ----------------------------------------------------------------------------
   // STEP 5: Multi-Buy / Quantity Discounts (tblRMDiscountPriceHeader / Detail)
-  // Mirrors frmPos1.vb L5826-L5975 (subGetDiscountPrice)
+  // Mirrors frmPos.vb L5460 (subGetDiscountPrice)
   // ----------------------------------------------------------------------------
   for (const [discCode, rule] of multiBuyMap.entries()) {
     // Collect all cart items eligible for this multibuy group
@@ -603,7 +603,7 @@ async function recalculateCartPromotions(pool, cartItems = [], locationCode = ''
     const totalLineDiscount = it.qty < 0 
       ? 0 
       : parseFloat((it.manualDisc + it.promoDisc + it.pairDisc).toFixed(2));
-    // Weighing scale rows (ItemType = '1') with fixed total encoded in Charge preserve Amount = Charge (frmPos1 L5424)
+    // Weighing scale rows (ItemType = '1') with fixed total encoded in Charge preserve Amount = Charge (frmPos.vb L8973-8982)
     const grossLine = (it.itemType === '1' && it.charge !== 0)
       ? Number(it.charge)
       : (it.qty * it.price);

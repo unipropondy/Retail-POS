@@ -3,7 +3,7 @@
 // Project: Supermarket Retail POS
 // Module: POS Expenses / Petty Cash
 // File: backend/routes/expenseRoutes.js
-// Description: Implements exact VB.NET logic from frmPos1.btn_Expenses_Click
+// Description: Implements exact VB.NET logic from frmPos.vb cmdExpense_Click (L11235-11260)
 //              and frmExpense.vb:
 //              - Cashier Permission check (tblPosPermission with "Ctrl + E")
 //              - Admin Password authorization fallback

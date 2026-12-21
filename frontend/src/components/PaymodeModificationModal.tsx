@@ -3,7 +3,7 @@
 // Project: Supermarket Retail POS
 // Module: Paymode Change / Paymode Modification Modal
 // File: frontend/src/components/PaymodeModificationModal.tsx
-// Description: Implements exact VB.NET logic from frmPos1.btn_PaymodeChange_Click
+// Description: Implements exact VB.NET logic from frmPos.vb (btn_PaymodeChange_Click)
 //              and frmPaymodeModification:
 //              - Checks gbAutoNETS: If "1", triggers NETS ECR3 Reset Sequence and alerts.
 //              - Otherwise checks cashier permission for "Shft + PgDn" (tblPosPermission).

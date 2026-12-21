@@ -1,6 +1,6 @@
 // ==============================================================================
 // Project: Supermarket Retail POS
-// Module: Live Serial Weighing Scale Service (frmPos1.vb fncGetWeightfromWeighingScale Parity)
+// Module: Live Serial Weighing Scale Service (frmPos.vb fncGetWeightfromWeighingScale L8702 Parity)
 // File: backend/services/scaleService.js
 // Description: Communicates with counter scales (Mettler Toledo, CAS, Dibal, Avery Berkel)
 //              via RS232 / USB Virtual Serial COM port:

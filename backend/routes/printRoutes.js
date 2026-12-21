@@ -170,9 +170,10 @@ router.post('/receipt', async (req, res) => {
 
     const targetPrinter = await getActiveReceiptPrinter(terminalCode || counter, printerName);
 
-    // JAVITH 19-12-2026,SuMu: Keep existing receipt printing and honor tblMaTerminal.PrinterRequired & CashDrawerInterface (frmPos1.vb L2086 & L2171).
+    // JAVITH 21-12-2026,SuMu: Keep existing receipt printing and honor tblMaTerminal.PrinterRequired & CashDrawerInterface (frmPos.vb L2231-2232, L6124, L7053-7057).
+    // Default terminalDrawerInterface to '' (not 'P') so blank/unconfigured terminals never kick the drawer.
     let terminalPrinterRequired = true;
-    let terminalDrawerInterface = 'P';
+    let terminalDrawerInterface = '';
     const lookupTerm = String(terminalCode || counter || '').trim();
     if (pool && lookupTerm) {
       try {
@@ -385,8 +386,9 @@ router.post('/expense', async (req, res) => {
     const lookupTerm = String(terminalCode || '').trim();
     const targetPrinter = await getActiveReceiptPrinter(lookupTerm, printerName);
 
+    // JAVITH 21-12-2026,SuMu: Default terminalDrawerInterface to '' (not 'P') so blank/unconfigured terminals never kick the drawer (frmPos.vb L7053).
     let terminalPrinterRequired = true;
-    let terminalDrawerInterface = 'P';
+    let terminalDrawerInterface = '';
     if (pool && lookupTerm) {
       try {
         const termRes = await pool.request()

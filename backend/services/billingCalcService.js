@@ -1,12 +1,12 @@
 // ==============================================================================
-// Module: Shared POS Billing Calculation Service (Exact VB.NET frmPos1 Parity)
+// Module: Shared POS Billing Calculation Service (Exact VB.NET frmPos.vb Parity)
 // File: backend/services/billingCalcService.js
 // ==============================================================================
 
 /**
- * Exact port of VB.NET frmPos1.fncGetFivCentsRndOf (L3438-L3526).
- * Rounds a net total amount according to POSNETTOTRNDOFF, TENCENTROUNDOFF,
- * ROUNDOFFABSORB, and ROUNDDOWN parameters.
+ * Exact port of VB.NET frmPos.vb fncGetFivCentsRndOf (L6962-L7037).
+ * Rounds a net total amount according to POSNETTOTROUNDOFF/POSNETTOTRNDOFF,
+ * TENCENTROUNDOFF, ROUNDOFFABSORB, and ROUNDDOWN parameters.
  */
 function fncGetFivCentsRndOf(amount, options = {}) {
   const {
@@ -17,8 +17,10 @@ function fncGetFivCentsRndOf(amount, options = {}) {
   } = options;
 
   const dAmount = parseFloat((Number(amount) || 0).toFixed(2));
-  // JAVITH 19-12-2026,SuMu: Also enter rounding when ROUNDDOWN or ROUNDOFFABSORB is enabled (not only POSNETTOTRNDOFF / TENCENTROUNDOFF).
-  if (!posNetTotRndOff && !tenCents && !roundDown && !roundOffAbsorb) {
+  // JAVITH 21-12-2026,SuMu: Kept rounding math unchanged; gated strictly on posNetTotRndOff
+  // matching frmPos.vb subRoundOffNetTotal (L6571) so rounding never runs when POSNETTOTROUNDOFF is false
+  // even if tenCents/roundDown/roundOffAbsorb is set.
+  if (!posNetTotRndOff) {
     return dAmount;
   }
 
@@ -26,30 +28,29 @@ function fncGetFivCentsRndOf(amount, options = {}) {
   const nLastDigit = tenCents ? centsTotal % 10 : centsTotal % 5;
 
   if (!roundOffAbsorb) {
-    if (!roundDown) {
-      // JAVITH 21-12-2026,SuMu: Keep exact rounding table parity with source/sheet when RoundDown=0 and RoundOffAbsorb=0:
-      // TENCENTROUNDOFF=0, RoundDown=0 rounds 106.67 -> 106.70 (10-cent rounding) instead of 106.65 (5-cent).
-      if (tenCents || (!tenCents && !roundDown)) {
-        const lastTenDigit = centsTotal % 10;
-        if (lastTenDigit === 0) return dAmount;
-        if (lastTenDigit >= 1 && lastTenDigit <= 5) {
-          return parseFloat((dAmount - lastTenDigit / 100).toFixed(2));
-        }
-        if (lastTenDigit >= 6 && lastTenDigit <= 9) {
-          return parseFloat((dAmount + (10 - lastTenDigit) / 100).toFixed(2));
-        }
-        if (lastTenDigit <= -1 && lastTenDigit >= -5) {
-          return parseFloat((dAmount - lastTenDigit / 100).toFixed(2));
-        }
-        if (lastTenDigit <= -6 && lastTenDigit >= -9) {
-          return parseFloat((dAmount - (10 + lastTenDigit) / 100).toFixed(2));
-        }
+    // JAVITH 21-12-2026,SuMu: Exact port of frmPos.vb fncGetFivCentsRndOf (L6980-L7017), not frmPos1.vb.
+    // When roundOffAbsorb=false: tenCents (or companyShortCode='PTP') rounds down to 10c; else 5c nearest.
+    if (tenCents || String(options.companyShortCode || '').trim().toUpperCase() === 'PTP') {
+      if (nLastDigit >= 1 && nLastDigit <= 9) {
+        return parseFloat((dAmount - nLastDigit / 100).toFixed(2));
+      }
+      if (nLastDigit <= -1 && nLastDigit >= -9) {
+        return parseFloat((dAmount - nLastDigit / 100).toFixed(2));
       }
     } else {
-      if (tenCents) {
-        return parseFloat((Math.floor(dAmount * 10) / 10).toFixed(2));
+      if (nLastDigit === 0 || nLastDigit === 5) return dAmount;
+      if (nLastDigit === 1 || nLastDigit === 2) {
+        return parseFloat((dAmount - nLastDigit / 100).toFixed(2));
       }
-      return parseFloat((Math.floor(dAmount * 20) / 20).toFixed(2));
+      if (nLastDigit === 3 || nLastDigit === 4) {
+        return parseFloat((dAmount + (5 - nLastDigit) / 100).toFixed(2));
+      }
+      if (nLastDigit === -1 || nLastDigit === -2) {
+        return parseFloat((dAmount - nLastDigit / 100).toFixed(2));
+      }
+      if (nLastDigit === -3 || nLastDigit === -4) {
+        return parseFloat((dAmount - (5 + nLastDigit) / 100).toFixed(2));
+      }
     }
   } else {
     if (!tenCents) {
@@ -67,7 +68,7 @@ function fncGetFivCentsRndOf(amount, options = {}) {
 }
 
 /**
- * Computes line GST amount matching frmPos1.subGetGSTAmount / subReCalcDetailGST.
+ * Computes line GST amount matching frmPos.vb subGetGSTAmount / subReCalcDetailGST (L3019).
  */
 function calculateLineGst({ netAmount, gstPrec = 0, gstType = 'Z', nonTaxItem = false }) {
   if (nonTaxItem) return 0;
@@ -101,7 +102,7 @@ function resolveItemGstPrec(item, companyBillingConfig = {}) {
 }
 
 /**
- * Exact port of frmPos1.subCalcTotal + subRoundOffNetTotal + Savesummarytemp.
+ * Exact port of frmPos.vb subCalcTotal + subRoundOffNetTotal + Savesummarytemp (L6565).
  */
 function computePosSummary(items = [], billDiscount = 0, billingConfig = {}) {
   const gstType = String(billingConfig.gstType || 'Z').trim().toUpperCase();
@@ -171,6 +172,7 @@ function computePosSummary(items = [], billDiscount = 0, billingConfig = {}) {
     tenCents: Boolean(billingConfig.tenCents),
     roundOffAbsorb: Boolean(billingConfig.roundOffAbsorb),
     roundDown: Boolean(billingConfig.roundDown),
+    companyShortCode: billingConfig.companyShortCode || '',
   });
 
   const dRoundOff = parseFloat((rndNetTotal - rawNetTotal).toFixed(2));

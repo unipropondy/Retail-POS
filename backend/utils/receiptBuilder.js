@@ -158,7 +158,7 @@ function formatReceiptDateTime(inputDate, createDate) {
 // ------------------------------------------------------------------------------
 // Helper: Print Company Master Header matching clsPrint.vb
 // ------------------------------------------------------------------------------
-function printHeader(b, company, { isReprint, isVoid, isDeposit, billNo, dateFormatted, timeFormatted, counter, cashier, salesman }) {
+function printHeader(b, company, { isReprint, isVoid, isDeposit, isRefund, billNo, dateFormatted, timeFormatted, counter, cashier, salesman }) {
   b.alignCenter();
   b.setBold(true).setDoubleHeight(true);
   b.textLine(company.CompanyName || company.Name || 'RETAIL SUPERMARKET');
@@ -182,6 +182,11 @@ function printHeader(b, company, { isReprint, isVoid, isDeposit, billNo, dateFor
   }
   // JAVITH 19-12-2026,SuMu: Keep the existing sales headers and identify an advance deposit slip separately.
   if (isDeposit) b.textLine('DEPOSIT RECEIPT');
+  // JAVITH 21-12-2026,SuMu: Add REFUND header banner matching frmPos.vb:11868-11869 when isRefund is true.
+  if (isRefund) {
+    b.lineFeed();
+    b.setBold(true).textLine('*** REFUND ***').setBold(false);
+  }
   if (isVoid) {
     b.lineFeed();
     b.setBold(true).textLine('*** VOID BILL ***').setBold(false);
@@ -729,8 +734,10 @@ function buildDayEndReceipt(params) {
 // ==============================================================================
 function buildCustomerReceivableReceipt(params) {
   const b = new ReceiptBuilder(42);
+  // JAVITH 21-12-2026,SuMu: Do not kick drawer on reprint; require CashDrawerInterface === 'P' for cash drawer kick (frmPos.vb:7053-7057).
   const payModeUpper = String(params.payMode || 'CASH').toUpperCase();
-  if (params.kickDrawerOnCash || payModeUpper.includes('CASH')) {
+  const drawerIsPrinter = String(params.cashDrawerInterface || '').trim().toUpperCase() === 'P';
+  if (!params.isReprint && (params.kickDrawerOnCash === true || (drawerIsPrinter && payModeUpper.includes('CASH')))) {
     b.kickDrawer();
   }
 

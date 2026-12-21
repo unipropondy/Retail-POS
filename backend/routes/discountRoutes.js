@@ -3,7 +3,7 @@
 // Project: Supermarket Retail POS
 // Module: Bill-Level Discount & Discount Reasons
 // File: backend/routes/discountRoutes.js
-// Description: Implements exact VB.NET logic from frmPos1.subDiscount() and frmDiscount.vb:
+// Description: Implements exact VB.NET logic from frmPos.vb subDiscount() (L9237) and frmDiscount.vb:
 //              - Check Cashier permission for function code 'F5' in tblPosPermission
 //              - Admin Password authorization fallback
 //              - Load active discount reasons (tblMaDiscountReason WHERE isActive = 1)
@@ -170,12 +170,28 @@ router.post('/sync-temp-summary', async (req, res) => {
       discount = 0,
       tax = 0,
       roundOff = 0,
-      netTotal = 0
+      netTotal = 0,
+      hasItemDiscount = false,
+      itemDiscountTotal = 0
     } = req.body;
 
     // JAVITH 19-12-2026,SuMu: Keep the temporary summary write and validate the cashier discount before saving it.
     const cleanTerminalCode = String(terminalCode || '').trim();
     if (!cleanTerminalCode) return res.status(400).json({ success: false, message: 'TerminalCode is required.' });
+
+    // JAVITH 21-12-2026,SuMu: Kept validateBillDiscount and summary write unchanged; enforce
+    // ALLOWMULTIPLEDISCOUNT (frmPos.vb L4869) when caller indicates item-level discounts exist.
+    if (Number(discount) > 0 && (hasItemDiscount === true || Number(itemDiscountTotal || 0) > 0)) {
+      const billingConfig = await loadCompanyBillingConfig(pool);
+      if (billingConfig.allowMultipleDiscount === false) {
+        return res.status(400).json({
+          success: false,
+          errorCode: 'MULTIPLE_DISCOUNT_NOT_ALLOWED',
+          message: 'Multiple discounts are disabled (ALLOWMULTIPLEDISCOUNT = 0).',
+        });
+      }
+    }
+
     await validateBillDiscount(pool, req, cleanTerminalCode, Number(subTotal) + Number(discount), Number(discount));
 
     const request = pool.request();

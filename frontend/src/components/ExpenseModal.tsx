@@ -3,7 +3,7 @@
 // Project: Supermarket Retail POS
 // Module: Expense / Petty Cash Entry Modal
 // File: frontend/src/components/ExpenseModal.tsx
-// Description: Implements exact VB.NET logic from frmPos1.btn_Expenses_Click
+// Description: Implements exact VB.NET logic from frmPos.vb (btn_Expenses_Click)
 //              and frmExpense.vb:
 //              - Standalone-mode validation
 //              - Checks cashier permission for "Ctrl + E" (tblPosPermission)

@@ -47,3 +47,4 @@ All code changes in this repository (both `backend/` and `frontend/`) MUST stric
 - Never add `ERP_` prefixed stored procedures or tables.
 - Do not add hardcoded multi-shop fallbacks (`cashierId = 'UPS'`, `locationCode = 'HQ'`).
 - Add `//` comments explaining what existing logic was kept, plus `// JAVITH <DD-MM-YYYY>,SuMu` or `// Bavani <DD-MM-YYYY>,SuMu` tags (always use `Bavani` when Bavani changes code) on important additions/changes.
+- **VB.NET Reference Rule:** Always compare and port from **`frmPos.vb` only** — leave **`frmPos1.vb`** aside (do not follow or cite `frmPos1.vb` rules).

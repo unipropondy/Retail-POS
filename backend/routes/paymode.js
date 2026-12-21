@@ -18,7 +18,7 @@ const configService = require("../config/configService");
 // GET /api/paymode
 // [JAVITH - 28-10-2026]: Fetches payment modes configured in [dbo].[tblInvPaymode]
 // [AUDIT 2026-11-18]: Includes dynamic paymode3 and paymode4 positions and labels
-// matching legacy frmPos1.vb AddButtonsToPanel9()
+// [JAVITH 21-12-2026,SuMu]: Updated reference — tblInvPaymode lookup (AddButtonsToPanel9 is not present in frmPos.vb).
 // Query Parameters:
 //   - activeOnly (optional, default: true): Filter only active payment methods
 // ------------------------------------------------------------------------------

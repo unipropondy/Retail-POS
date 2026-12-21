@@ -150,7 +150,7 @@ app.use("/api/customer-receipts", customerReceiptsRoutes);
 const customerRoutes = require("./routes/customerRoutes");
 app.use("/api/customers", customerRoutes);
 
-// Mount Live Serial Counter Scale routes (frmPos1.vb fncGetWeightfromWeighingScale)
+// Mount Live Serial Counter Scale routes (frmPos.vb fncGetWeightfromWeighingScale L8702)
 const scaleRoutes = require("./routes/scaleRoutes");
 app.use("/api/scale", scaleRoutes);
 
