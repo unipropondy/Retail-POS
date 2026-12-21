@@ -123,6 +123,18 @@ test('touch cart checks the configured branch and includes quantities already sp
   assert.ok(!fx.requests.some((r) => /INSERT INTO tblTempSales/i.test(r.text)));
 });
 
+// JAVITH 19-12-2026,SuMu: Retain separate tap acceptance at the stock boundary while keeping manual quantities atomic.
+test('only rapid unit taps accept the remaining whole branch stock', async () => {
+  const fx = inventoryFixture({ stock: 5, inCartQty: 3 });
+  const body = { inventoryCode: 'SKU1', qty: 6 };
+  assert.equal((await fx.call('/temp-sales/add', body)).code, 400);
+  const added = await fx.call('/temp-sales/add', { ...body, repeatedTaps: true });
+  assert.equal(added.code, 201);
+  assert.equal(added.body.rejectedTaps, 4);
+  assert.equal(added.body.qty, 2);
+  assert.equal(fx.requests.find((r) => /INSERT INTO tblTempSales/.test(r.text)).values.qty, 2);
+});
+
 test('quantity increase counts other lines for the same item at the till', async () => {
   const fx = inventoryFixture({ stock: 5, inCartQty: 5, row: { TempID: 1, InventoryCode: 'SKU1',
     Description: 'Canned drink', Price: 2, Qty: 2, UOM: 'PCS' } });
@@ -173,6 +185,22 @@ test('cart promotion recalculation preserves a precise carton extension after re
     amount: 10, disc: 0, itemType: 'CARTON' }], 'BRANCH2', { gstType: 'Z' });
   assert.equal(line.qty, 6);
   assert.equal(line.amount, 10);
+});
+
+// JAVITH 19-12-2026,SuMu: Keep cross-item promotion updates while avoiding SQL writes to unchanged cart rows.
+test('promotion sync skips unchanged lines and still updates another affected SKU', async () => {
+  const fx = inventoryFixture();
+  const { batchUpdateTempSalesPromotions } = require('../services/promotionService');
+  const first = { id: '1', code: 'A', price: 2, disc: 0, amount: 2, gst: 0, gstPrec: 0 };
+  const second = { ...first, id: '2', code: 'B' };
+  const stored = { Price: 2, Discount: 0, NetDiscount: 0, Amount: 2, GstPrec: 0, GST: 0, DiscountPriceCode: '' };
+  const rows = new Map([['1', { ...stored, PromoName: 'A' }], ['2', { ...stored, PromoName: 'B' }]]);
+  await batchUpdateTempSalesPromotions(fx.pool, [first, second], rows);
+  assert.equal(fx.requests.length, 0);
+  await batchUpdateTempSalesPromotions(fx.pool, [first, { ...second, disc: 1, amount: 1 }], rows);
+  assert.equal(fx.requests.length, 1);
+  assert.equal(fx.requests[0].values.tId_0, 2);
+  assert.equal(fx.requests[0].values.tId_1, undefined);
 });
 
 // JAVITH 19-12-2026,SuMu: Exercise counter weighing while keeping stock checks and cart writes in the existing routes.

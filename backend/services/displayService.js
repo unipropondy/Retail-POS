@@ -13,6 +13,7 @@
 // ==============================================================================
 
 const { sql } = require('../config/db');
+const { terminalFlag } = require('./terminalFlags');
 
 let SerialPortClass = null;
 try {
@@ -23,6 +24,48 @@ try {
 
 const displayStates = new Map();
 const openPorts = new Map();
+const cameraWrites = new Map();
+const cameraSettings = new Map();
+
+// JAVITH 19-12-2026,SuMu: Keep pole display and billing independent of camera I/O.
+// modMain.subCameraDisplayMsg uses plain CRLF text over 9600 8N1.
+async function updateCamera(pool, state, previous) {
+  let lines;
+  const item = state.items.findLast((entry) => !previous?.items.some(old =>
+    old.id === entry.id && old.qty === entry.qty && old.price === entry.price && old.amount === entry.amount));
+  if (state.status === 'COMPLETED' && previous?.status !== state.status) {
+    lines = [`Tender => ${state.payment.tenderAmount.toFixed(2)}`, `Change => ${state.payment.balanceAmount.toFixed(2)}`];
+  } else if (state.status === 'PAYMENT' && previous?.status !== state.status) {
+    lines = [`TOTAL : ${state.summary.netTotal.toFixed(2)}`];
+  } else if (item && state.status === 'CART') {
+    lines = [item.description.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 20),
+      `${item.qty}x$${item.price.toFixed(2)} T $${state.summary.netTotal.toFixed(2)}`];
+  } else {
+    return;
+  }
+  const term = state.terminalCode;
+  const write = (cameraWrites.get(term) || Promise.resolve()).catch(() => {}).then(async () => {
+    let settings = cameraSettings.get(term);
+    if (!settings || settings.expires < Date.now()) {
+      const { recordset } = await pool.request().input('term', sql.VarChar(50), term).query(
+        'SELECT TOP 1 CameraAttached, CameraPortNo FROM dbo.tblMaTerminal WHERE TerminalCode = @term'
+      );
+      const row = recordset[0];
+      settings = { port: terminalFlag(row?.CameraAttached) ? normalizeComPort(row.CameraPortNo) : '',
+        expires: Date.now() + 30_000 };
+      cameraSettings.set(term, settings);
+    }
+    if (!settings.port) return;
+    const result = await writeToPolePort(settings.port, Buffer.from(lines.join('\r\n') + '\r\n', 'ascii'));
+    if (!result.sent) console.warn('[CAMERA SERIAL]', term, result.reason);
+  });
+  cameraWrites.set(term, write);
+  try {
+    await write;
+  } finally {
+    if (cameraWrites.get(term) === write) cameraWrites.delete(term);
+  }
+}
 
 function normalizeTerminal(terminalCode) {
   return String(terminalCode || '').trim().toUpperCase();
@@ -285,6 +328,9 @@ async function syncDisplayState(pool, payload = {}) {
   };
 
   displayStates.set(term, nextState);
+  if (pool && SerialPortClass) {
+    void updateCamera(pool, nextState, existing).catch(err => console.warn('[CAMERA SERIAL]', term, err.message));
+  }
 
   if (payload.poleConfig) {
     // Non-blocking serial pole update

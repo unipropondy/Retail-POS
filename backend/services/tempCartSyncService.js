@@ -27,7 +27,7 @@ function buildBcrsParentTag(parentCode, isNegative) {
 /**
  * Fetches live tblTempSales rows joined with tblInventory metadata for a terminal.
  */
-async function fetchRawTempSalesCart(pool, terminalCode, billingConfig = null) {
+async function fetchRawTempSalesCart(pool, terminalCode, billingConfig = null, storedRows = null) {
   const cfg = billingConfig || (await loadCompanyBillingConfig(pool));
   const req = pool.request();
   req.input('term', sql.VarChar(20), String(terminalCode || '').trim());
@@ -64,6 +64,8 @@ async function fetchRawTempSalesCart(pool, terminalCode, billingConfig = null) {
   `);
 
   return (res.recordset || []).map((r) => {
+    // JAVITH 19-12-2026,SuMu: Keep original SQL values for change detection before deriving item tax and pricing.
+    storedRows?.set(String(r.TempID), r);
     const itemType = String(r.ItemType || 'NORMAL').trim().toUpperCase();
     const isScale = itemType === '1';
     const isCarton = itemType === 'CARTON';
@@ -312,29 +314,29 @@ async function saveTempSalesSummary(executor, terminalCode, summary) {
 /**
  * Full pipeline: load cart -> recalculate promotions -> update tblTempSales -> sync tblTempSalesSummary.
  */
-async function recalculateAndSyncTempCart(pool, terminalCode, { billDiscount = null, locationCode = '' } = {}) {
-  const billingConfig = await loadCompanyBillingConfig(pool);
-  const loc = await getDbLocationCode(pool, terminalCode, locationCode);
-  const rawItems = await fetchRawTempSalesCart(pool, terminalCode, billingConfig);
-
-  let effectiveBillDisc = billDiscount;
-  if (effectiveBillDisc === null) {
-    const existingSum = await fetchTempSalesSummary(pool, terminalCode);
-    effectiveBillDisc = existingSum ? Number(existingSum.discount || 0) : 0;
-  }
+async function recalculateAndSyncTempCart(pool, terminalCode, { billDiscount = null, locationCode = '', billingConfig = null } = {}) {
+  // JAVITH 19-12-2026,SuMu: Keep current bill discounts and full-basket promotion rules. Reuse settings only within this request.
+  const storedRows = new Map();
+  const config = billingConfig || await loadCompanyBillingConfig(pool);
+  const [loc, rawItems, existingSum] = await Promise.all([
+    getDbLocationCode(pool, terminalCode, locationCode),
+    fetchRawTempSalesCart(pool, terminalCode, config, storedRows),
+    billDiscount === null ? fetchTempSalesSummary(pool, terminalCode) : null,
+  ]);
+  const effectiveBillDisc = billDiscount ?? existingSum?.discount ?? 0;
 
   const cartItems = rawItems.length > 0
-    ? await recalculateCartPromotions(pool, rawItems, loc, billingConfig)
+    ? await recalculateCartPromotions(pool, rawItems, loc, config)
     : [];
 
   if (cartItems.length > 0) {
-    await batchUpdateTempSalesPromotions(pool, cartItems);
+    await batchUpdateTempSalesPromotions(pool, cartItems, storedRows);
   }
 
-  const summary = computePosSummary(cartItems, effectiveBillDisc, billingConfig);
+  const summary = computePosSummary(cartItems, effectiveBillDisc, config);
   await saveTempSalesSummary(pool, terminalCode, summary);
 
-  return { cartItems, summary, billingConfig };
+  return { cartItems, summary, billingConfig: config };
 }
 
 module.exports = {

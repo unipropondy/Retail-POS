@@ -13,7 +13,8 @@ const { getPool, sql } = require('../config/db');
 const settlementEditSessions = new Map();
 const { resolveDynamicLocation } = require('../services/paramService');
 const { sendRawToPrinter, getActiveReceiptPrinter } = require('../utils/rawPrinter');
-const { buildSettlementReceipt, buildDayEndReceipt } = require('../utils/receiptBuilder');
+const { buildSettlementReceipt, buildDayEndReceipt, ReceiptBuilder } = require('../utils/receiptBuilder');
+const { terminalFlag } = require('../services/terminalFlags');
 const configService = require('../config/configService');
 
 /**
@@ -28,6 +29,78 @@ function formatDate(d) {
   const month = String(dateObj.getMonth() + 1).padStart(2, '0');
   const day = String(dateObj.getDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
+}
+
+// JAVITH 19-12-2026,SuMu: Keep the posted settlement and spool the additional frmSettlement reports separately.
+async function printShiftReports(pool, settings, { termCode, locCode, shift, postingDate, cId }) {
+  const transactionDetail = terminalFlag(settings.TranDetailPrint);
+  const departmentSummary = terminalFlag(settings.XSalesPrint) && terminalFlag(settings.DEPTLISTPRINT);
+  if (!transactionDetail && !departmentSummary) return;
+
+  const printer = await getActiveReceiptPrinter(termCode);
+  async function printReport(title, rows, copies = 1) {
+    const receipt = new ReceiptBuilder();
+    receipt.alignCenter().textLine(title).textLine(`${termCode} / Shift ${shift}`).textLine(postingDate);
+    receipt.alignLeft().divider();
+    for (const [label, value] of rows) receipt.row(String(label), String(value));
+    if (!rows.length) receipt.textLine('No transaction data');
+    receipt.lineFeed().cutPaper();
+    for (let copy = 0; copy < copies; copy++) {
+      if (!await sendRawToPrinter(printer, receipt.getBuffer())) throw new Error(`Printer rejected ${title}.`);
+    }
+  }
+  const amount = (value) => Number(value || 0).toFixed(2);
+  if (transactionDetail) {
+    await pool.request()
+      .input('TerminalID', sql.Char(10), termCode)
+      .input('SalesDate', sql.DateTime, postingDate)
+      .input('ShiftNo', sql.Char(10), String(shift))
+      .input('UserID', sql.Char(10), cId)
+      .execute('Sp_TempPOSTransactionByShift');
+    const result = await pool.request().input('TerminalID', sql.Char(10), termCode)
+      .query('SELECT TOP 1 * FROM tblTempTerminalTransaction WHERE TerminalID = @TerminalID');
+    const row = result.recordset[0];
+    const rows = row ? [
+      ['Invoices', Number(row.NoOfInvoices || 0)], ['Actual sales', amount(row.ActualSales)],
+      ['Refund invoices', Number(row.SalesRefundInvs || 0)], ['Refunds', amount(row.SalesRefund)],
+      ['Gross sales', amount(row.GrossSales)], ['Discount', amount(row.Discount)],
+      ['Promotion discount', amount(row.PDiscount)], ['Tax', amount(row.Tax)],
+      ['Net sales', amount(row.NettSales)], ['Void amount', amount(row.VoidAmount)],
+      ['First invoice', row.FirstInvoice || ''], ['Last invoice', row.LastInvoice || ''],
+      ['Cleared amount', amount(row.ClearAmt)],
+    ] : [];
+    await printReport('TERMINAL TRANSACTION DETAILS', rows, Math.max(1, Number(configService.get('SettlementCopy')) || 1));
+  }
+  if (departmentSummary) {
+    const request = () => pool.request()
+      .input('terminal', sql.VarChar(50), termCode)
+      .input('location', sql.VarChar(50), locCode)
+      .input('shift', sql.Int, shift);
+    const sales = `
+      FROM tblPOSSalesHeaderCur H
+      JOIN tblPOSSalesDetailCur D ON D.InvoiceNo = H.InvoiceNo AND D.LocationCode = H.LocationCode
+      JOIN tblInvDepartment M ON M.DeptCode = D.DeptCode
+      WHERE H.TerminalCode = @terminal AND H.LocationCode = @location
+    `;
+    const summary = await request().query(`
+      SELECT M.DeptName, SUM(D.Qty) AS Qty, SUM(D.NetAmount) AS NetAmount
+      ${sales} AND (H.ShiftNo = @shift OR H.ShiftNo IS NULL)
+      GROUP BY M.DeptName ORDER BY M.DeptName
+    `);
+    await printReport('X SALES - DEPARTMENT SUMMARY',
+      summary.recordset.map(row => [row.DeptName, `${row.Qty}  ${amount(row.NetAmount)}`]));
+
+    if (String(settings.DEPTDETLLIST ?? '').trim()) {
+      const details = await request().query(`
+        SELECT M.DeptName, D.InventoryCode, D.Description, SUM(D.Qty) AS Qty, SUM(D.NetAmount) AS NetAmount
+        ${sales} AND H.ShiftNo = @shift
+        GROUP BY M.DeptName, D.InventoryCode, D.Description ORDER BY M.DeptName, D.InventoryCode
+      `);
+      await printReport('Y SALES - DEPARTMENT DETAIL', details.recordset.flatMap(row => [
+        [row.DeptName, row.InventoryCode], [row.Description, `${row.Qty}  ${amount(row.NetAmount)}`],
+      ]));
+    }
+  }
 }
 
 /**
@@ -589,7 +662,7 @@ router.post('/save', async (req, res) => {
       const termCheck = pool.request();
       termCheck.input('TerminalCode', sql.VarChar(50), termCode);
       const termRes = await termCheck.query(`
-        SELECT SettlementPrint, TillAmount 
+        SELECT SettlementPrint, TillAmount, TranDetailPrint, XSalesPrint, DEPTLISTPRINT, DEPTDETLLIST
         FROM tblMaTerminal 
         WHERE UPPER(RTRIM(LTRIM(TerminalCode))) = UPPER(@TerminalCode)
       `);
@@ -645,6 +718,7 @@ router.post('/save', async (req, res) => {
         }
         console.log(`🖨️ [SETTLEMENT PRINT] Spooled ${settlementCopies} settlement copy/copies to [${activePrinter}] -> Result: ${printResult}`);
       }
+      await printShiftReports(pool, termData, { termCode, locCode, shift, postingDate, cId });
     } catch (prnErr) {
       console.warn('⚠️ [SETTLEMENT AUTO-PRINT ERROR]:', prnErr.message);
     }

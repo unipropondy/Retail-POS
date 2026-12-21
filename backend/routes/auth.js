@@ -27,6 +27,7 @@ const { loadParamMaster, fncGetCashMemberCode, loadCompanyBillingConfig } = requ
 const configService = require("../config/configService");
 const { sendRawToPrinter, getActiveReceiptPrinter } = require("../utils/rawPrinter");
 const { ReceiptBuilder } = require("../utils/receiptBuilder");
+const { terminalFlag } = require("../services/terminalFlags");
 
 module.exports = function (jwtSecret) {
   // ----------------------------------------------------------------------------
@@ -61,6 +62,9 @@ module.exports = function (jwtSecret) {
           RTRIM(LTRIM(ISNULL(DrawerPortNo, ''))) AS DrawerPortNo,
           ISNULL(ShowCompTotal, 0) AS ShowCompTotal,
           ISNULL(SettlementPrint, 0) AS SettlementPrint,
+          -- JAVITH 19-12-2026,SuMu: Keep terminal sign-on and expose NEW settings from frmSignOn and frmPos1.
+          NetsAuto, TranDetailPrint, XSalesPrint, DEPTLISTPRINT, DEPTDETLLIST,
+          VoiceEnabled, CameraAttached, CameraPortNo,
           ISNULL(PrintShortExcess, 0) AS PrintShortExcess,
           unid
         FROM tblmaTerminal
@@ -609,6 +613,14 @@ module.exports = function (jwtSecret) {
           drawerPortNo: terminal.DrawerPortNo || "",
           showCompTotal: Boolean(terminal.ShowCompTotal),
           settlementPrint: Boolean(terminal.SettlementPrint),
+          netsAuto: terminalFlag(terminal.NetsAuto),
+          transactionDetailPrint: terminalFlag(terminal.TranDetailPrint),
+          xSalesPrint: terminalFlag(terminal.XSalesPrint),
+          departmentListPrint: terminalFlag(terminal.DEPTLISTPRINT),
+          departmentDetailList: String(terminal.DEPTDETLLIST ?? "").trim(),
+          voiceEnabled: terminalFlag(terminal.VoiceEnabled),
+          cameraAttached: terminalFlag(terminal.CameraAttached),
+          cameraPortNo: String(terminal.CameraPortNo ?? "").trim(),
           printShortExcess: Boolean(terminal.PrintShortExcess),
         },
         user: {

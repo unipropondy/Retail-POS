@@ -108,25 +108,11 @@ router.post('/permission-check', async (req, res) => {
 //     Process_Reset_Sequence_Number
 // ------------------------------------------------------------------------------
 router.post('/reset-nets', async (req, res) => {
-  try {
-    const { sequenceNumber = '123456789' } = req.body;
-    
-    // In POS environment with NETS terminal device integration, this triggers ECR3 reset sequence
-    console.log(`📡 [NETS RESET] Executing ECR3 Reset Sequence Number: ${sequenceNumber}`);
-    
-    return res.json({
-      success: true,
-      message: 'Reset Successfully',
-      details: {
-        messageType: 'MSG_TYPE_DEVICE',
-        messageCode: 'MSG_CODE_DEVICE_RESET_SEQUENCE_NUMBER',
-        sequenceNumber: sequenceNumber
-      }
-    });
-  } catch (error) {
-    console.error('❌ [NETS RESET ERROR]:', error);
-    return res.status(500).json({ success: false, message: 'Reset Failed: ' + error.message });
-  }
+  // JAVITH 19-12-2026,SuMu: Keep the reset endpoint and require a real ECR3 transport before reporting device success.
+  return res.status(501).json({
+    success: false,
+    message: 'NETS sequence reset requires an ECR3 device connection.',
+  });
 });
 
 // ------------------------------------------------------------------------------

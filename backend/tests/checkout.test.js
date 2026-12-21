@@ -26,6 +26,7 @@ function mockCheckout() {
   const settings = { refundMode: true, refundAllowed: true };
   const handlers = new Map();
   class Transaction {
+    request() { return new Request(); }
     async begin() { calls.push({ name: 'begin' }); }
     async commit() { calls.push({ name: 'commit' }); }
     async rollback() { calls.push({ name: 'rollback' }); }
@@ -36,6 +37,7 @@ function mockCheckout() {
     async execute(name) {
       calls.push({ name, inputs: { ...this.inputs } });
       if (name === settings.failProcedure) throw new Error('Simulated procedure failure.');
+      if (name === 'Sp_GetUpdateDepositNo') return { recordset: [{ NextDepositNo: 'DEP01' }] };
       return { recordset: name === 'sp_POS_GetNextPosInvoiceNo' ? [{ NextInvoiceNo: 'INV001' }] : [] };
     }
     async query(text) {
@@ -51,7 +53,10 @@ function mockCheckout() {
       if (text.includes('FROM tblDepositHeaderCur WITH')) return { recordset: settings.openDeposit ? [{ DepositNo: 'DEP01' }] : [] };
       if (text.includes('FROM tblInvCustomer')) return { recordset: [{ CustomerName: 'Credit Customer', CreditLimit: 60, Outstanding: 20 }] };
       if (text.includes('AS RPPerDollar')) return { recordset: [{ RPPerDollar: 2 }] };
-      if (text.includes('SELECT DepartmentCode')) return { recordset: [{ DepartmentCode: 'FOOD', OutputTax: settings.gstType === 'E' ? 9 : 0 }] };
+      if (text.includes('SELECT DepartmentCode')) return { recordset: [{ DepartmentCode: 'FOOD', OutputTax: 9 }] };
+      if (text.includes('tblInvCashierGroup')) return { recordset: [{
+        CashierGroupCode: 'TILL', MaxDiscountAllowed: settings.limit ?? 100, MaxPriceChangeAllowed: 0,
+      }] };
       return { recordset: [] };
     }
   }
@@ -129,6 +134,44 @@ test('carton checkout retains exact gross and base-unit quantity despite a round
   assert.equal(db.find('Sp_POS_SalesDetail').Qty, 6);
   assert.equal(db.find('Sp_POS_SalesDetail').TotalValue, 10);
   assert.equal(db.find('Sp_POS_SalesDetail').NetAmount, 10);
+});
+
+// JAVITH 19-12-2026,SuMu: Verify NEW settings against the existing sales and deposit procedures using mocked SQL.
+test('company GST overrides client tax and mode on sales and applies to deposits with omitted mode', async () => {
+  const db = mockCheckout();
+  db.settings.gstType = 'I';
+  const bill = { ...base, items: [sale(109)], netTotal: 109, tax: 0, payments: [cash(109)], tenderAmount: 109 };
+  assert.equal((await db.submit({ ...bill, gstType: 'Z' })).code, 200);
+  assert.equal(db.find('sp_POS_SalesHeaderSave').GstType, 'I');
+  assert.equal(db.find('sp_POS_SalesHeaderSave').Gst, 9);
+  assert.equal(db.find('Sp_POS_SalesDetail').Gst, 9);
+  assert.equal((await db.submitDeposit(bill)).code, 200);
+  assert.equal(db.find('sp_SalesDepositHeader').GstType, 'I');
+  assert.equal(db.find('sp_SalesDepositDetail').Gst, 9);
+});
+
+test('stale exclusive GST totals are rejected before invoice or deposit numbering', async () => {
+  const db = mockCheckout();
+  db.settings.gstType = 'E';
+  assert.equal((await db.submit()).body.code, 'CHECKOUT_TOTAL_CHANGED');
+  assert.equal((await db.submitDeposit(base)).body.code, 'CHECKOUT_TOTAL_CHANGED');
+  assert.equal(db.find('sp_POS_GetNextPosInvoiceNo'), undefined);
+  assert.equal(db.find('Sp_GetUpdateDepositNo'), undefined);
+});
+
+test('signed cashier group zero limit blocks sale and deposit discounts, exact cap permits them', async () => {
+  const db = mockCheckout();
+  db.settings.limit = 0;
+  const bill = { ...base, billDiscount: 10, netTotal: 90, payments: [cash(90)], tenderAmount: 90 };
+  assert.equal((await db.submit(bill)).body.code, 'CASHIER_DISCOUNT_LIMIT');
+  assert.equal((await db.submitDeposit(bill)).body.code, 'CASHIER_DISCOUNT_LIMIT');
+  assert.equal(db.find('sp_POS_GetNextPosInvoiceNo'), undefined);
+  assert.equal(db.find('Sp_GetUpdateDepositNo'), undefined);
+  assert.equal(db.calls.find((c) => c.text?.includes('tblInvCashierGroup')).inputs.cashierCode, cashier.userCode);
+  db.settings.limit = 10;
+  assert.equal((await db.submit(bill)).code, 200);
+  assert.equal((await db.submitDeposit(bill)).code, 200);
+  assert.equal(db.find('sp_SalesDepositDetail').NetDiscount, 10);
 });
 
 test('unconfirmed external payments never allocate an invoice', async () => {
@@ -242,7 +285,12 @@ test('the print route kicks the drawer only on the first cash copy and reports s
   Module._load = function (name, parent, isMain) {
     if (parent?.filename === printRoute) {
       if (name === 'express') return { Router: () => ({ get() {}, post(path, fn) { if (path === '/receipt') handler = fn; } }) };
-      if (name === '../config/db') return { getPool: async () => null };
+      if (name === '../config/db') return { getPool: async () => ({
+        request: () => ({ query: async () => ({ recordset: [{
+          CompanyName: 'Test Shop', Country: 'Singapore', PostalCode: '123456', Fax: '88880000',
+          TaxRegNo: 'GST123', BizRegNo: 'REG456',
+        }] }) }),
+      }) };
       if (name === '../config/configService') return { getAllConfig: () => ({ PrintReceipt: 2 }) };
       if (name === '../utils/rawPrinter') return {
         getActiveReceiptPrinter: async () => 'Mock printer',
@@ -265,6 +313,10 @@ test('the print route kicks the drawer only on the first cash copy and reports s
   const pulses = () => buffers.map((buffer) => buffer.includes(Buffer.from([0x1b, 0x70, 0, 0x19, 0x32])));
   assert.equal((await print({ payments: [{ mode: 'CASH', amount: 100 }] })).code, 200);
   assert.deepEqual(pulses(), [true, false]);
+  assert.match(buffers[0].toString(), /Singapore - 123456/);
+  assert.match(buffers[0].toString(), /Fax : 88880000/);
+  assert.match(buffers[0].toString(), /GST Registration No : GST123/);
+  assert.match(buffers[0].toString(), /Business Reg No : REG456/);
   assert.equal((await print({ payments: [{ mode: 'NETS', amount: 100 }] })).code, 200);
   assert.deepEqual(pulses(), [false, false]);
   assert.equal((await print({ payments: [{ mode: 'CASH', amount: 100 }], isReprint: true })).code, 200);

@@ -180,14 +180,12 @@ router.post('/temp-sales/add', async (req, res) => {
     const invCode = String(inventoryCode).trim();
     const discNum = Number(disc) || 0;
     const effectivePromoName = String(promoName || invCode).trim();
-    const billingConfig = await loadCompanyBillingConfig(pool);
-    const location = await getDbLocationCode(pool, termCode, locationCode, { preferTerminal: true });
-    if (!location) return res.status(400).json({ success: false, message: 'Stock location could not be resolved for this terminal.' });
 
     // 1. Fetch item master info from tblInventory
     const itemReq = pool.request();
     itemReq.input('code', sql.VarChar(50), invCode);
-    const itemRes = await itemReq.query(`
+    // JAVITH 19-12-2026,SuMu: Keep fresh branch and item checks and overlap independent reads for each touch add.
+    const itemQuery = `
       SELECT 
         RTRIM(LTRIM(InventoryCode)) AS InventoryCode,
         RTRIM(LTRIM(Description)) AS Description,
@@ -211,7 +209,13 @@ router.post('/temp-sales/add', async (req, res) => {
         ISNULL(SalesmanRequired, 0) AS SalesmanRequired
       FROM tblInventory
       WHERE UPPER(RTRIM(LTRIM(InventoryCode))) = UPPER(@code)
-    `);
+    `;
+    const [billingConfig, location, itemRes] = await Promise.all([
+      loadCompanyBillingConfig(pool),
+      getDbLocationCode(pool, termCode, locationCode, { preferTerminal: true }),
+      itemReq.query(itemQuery),
+    ]);
+    if (!location) return res.status(400).json({ success: false, message: 'Stock location could not be resolved for this terminal.' });
 
     const item = itemRes.recordset[0];
     // JAVITH 19-12-2026,SuMu: Keep the existing voucher and quantity checks and apply the scan eligibility gate to touch requests.
@@ -229,7 +233,8 @@ router.post('/temp-sales/add', async (req, res) => {
     if (uomNorm.decimalRejected) {
       return res.status(400).json({ success: false, message: 'Decimal Quantity Not Allowed For This Item.' });
     }
-    const qtyNum = uomNorm.qty;
+    let qtyNum = uomNorm.qty;
+    let rejectedTaps = 0;
     const unitPrice = carton ? carton.unitPriceFromCarton : overridePrice !== undefined && overridePrice !== null
       ? Number(overridePrice)
       : Number(item.RetailPrice || item.SellingPrice || 0);
@@ -258,10 +263,20 @@ router.post('/temp-sales/add', async (req, res) => {
 
     // Negative stock validation when ALLOWNEGATIVESTOCK = 0 and item AllowNegativeStock = 0
     if (!billingConfig.allowNegativeStock && !Boolean(item.AllowNegativeStock) && qtyNum > 0) {
-      const qoh = await posItemService.getItemStock(pool, item.InventoryCode, location);
-      const existingQty = await posItemService.getCartItemQuantity(pool, termCode, invCode);
+      const [qoh, existingQty] = await Promise.all([
+        posItemService.getItemStock(pool, item.InventoryCode, location),
+        posItemService.getCartItemQuantity(pool, termCode, invCode),
+      ]);
       if (existingQty + qtyNum > qoh) {
-        return res.status(400).json({ success: false, message: `Negative stock not allowed for ${displayDesc}. Available stock: ${qoh}` });
+        // JAVITH 19-12-2026,SuMu: Match frmPos1.subItemList_Click. Accept single taps up to stock, keep typed quantities all-or-nothing.
+        const available = Math.floor(qoh - existingQty);
+        const repeated = req.body.repeatedTaps === true && Number.isInteger(qtyNum) && qtyNum > 1 &&
+          !carton && !isScale && !discNum && !item.OpenItem && effectiveUom.trim().toUpperCase() !== 'KG';
+        if (!repeated || available < 1) {
+          return res.status(400).json({ success: false, message: `Negative stock not allowed for ${displayDesc}. Available stock: ${qoh}` });
+        }
+        rejectedTaps = qtyNum - available;
+        qtyNum = available;
       }
     }
 
@@ -436,12 +451,14 @@ router.post('/temp-sales/add', async (req, res) => {
       }
     }
 
-    const { cartItems, summary } = await recalculateAndSyncTempCart(pool, termCode, { locationCode: location });
+    // JAVITH 19-12-2026,SuMu: Keep the full promotion calculation with the same billing settings used for this add.
+    const { cartItems, summary } = await recalculateAndSyncTempCart(pool, termCode, { locationCode: location, billingConfig });
 
     return res.status(actionType === 'inserted' ? 201 : 200).json({
       success: true,
       action: actionType,
       tempId: targetTempId,
+      rejectedTaps,
       qty: finalRowQty,
       amount: finalLineTotal,
       cartItems,
@@ -570,14 +587,24 @@ router.post('/temp-sales/update-qty', async (req, res) => {
     if (uomNorm.decimalRejected) {
       return res.status(400).json({ success: false, message: 'Decimal Quantity Not Allowed For This Item.' });
     }
-    const nextQty = uomNorm.qty;
+    let nextQty = uomNorm.qty;
+    let rejectedTaps = 0;
 
     // Negative stock check on increase
     if (!billingConfig.allowNegativeStock && !Boolean(row.AllowNegativeStock) && nextQty > Number(row.Qty)) {
-      const qoh = await posItemService.getItemStock(pool, row.InventoryCode, location);
-      const inCartQty = await posItemService.getCartItemQuantity(pool, termCode, row.InventoryCode);
+      const [qoh, inCartQty] = await Promise.all([
+        posItemService.getItemStock(pool, row.InventoryCode, location),
+        posItemService.getCartItemQuantity(pool, termCode, row.InventoryCode),
+      ]);
       if (inCartQty - Number(row.Qty) + nextQty > qoh) {
-        return res.status(400).json({ success: false, message: `Negative stock not allowed for ${row.Description}. Available stock: ${qoh}` });
+        // JAVITH 19-12-2026,SuMu: Keep the exact-quantity gate and apply the available whole units for rapid plus taps.
+        const available = Math.floor(qoh - inCartQty);
+        if (req.body.repeatedTaps !== true || exactQty != null || !Number.isInteger(delta) ||
+            delta <= 1 || available < 1 || Number(row.Qty) <= 0 || row.ItemType !== 'NORMAL') {
+          return res.status(400).json({ success: false, message: `Negative stock not allowed for ${row.Description}. Available stock: ${qoh}` });
+        }
+        rejectedTaps = delta - available;
+        nextQty = Number(row.Qty) + available;
       }
     }
 
@@ -664,9 +691,9 @@ router.post('/temp-sales/update-qty', async (req, res) => {
       });
     }
 
-    const { cartItems, summary } = await recalculateAndSyncTempCart(pool, termCode, { locationCode: location });
+    const { cartItems, summary } = await recalculateAndSyncTempCart(pool, termCode, { locationCode: location, billingConfig });
 
-    return res.status(200).json({ success: true, action: 'updated', qty: nextQty, cartItems, summary, billingConfig });
+    return res.status(200).json({ success: true, action: 'updated', qty: nextQty, rejectedTaps, cartItems, summary, billingConfig });
   } catch (error) {
     console.error('❌ [CART ERROR] Failed to update qty in tblTempSales:', error.message);
     return res.status(500).json({ success: false, message: error.message });
@@ -1395,7 +1422,7 @@ router.post('/checkout', async (req, res) => {
       });
     }
 
-    const billingConfig = await loadCompanyBillingConfig(pool);
+    const billingConfig = await loadCompanyBillingConfig(pool, { requireCompany: true });
     // JAVITH 19-12-2026,SuMu: Keep the existing save procedures and use the same company GST mode as the cart.
     const effectiveGstType = billingConfig.gstType;
 
@@ -1515,7 +1542,7 @@ router.post('/checkout', async (req, res) => {
         throw err;
       }
 
-      await validateBillDiscount(pool, req, termCode, computedSummary.subTotal + finalBillDiscount,
+      await validateBillDiscount(transaction, req, termCode, computedSummary.subTotal + finalBillDiscount,
         finalBillDiscount - verifiedVoucherDiscount);
       // JAVITH 19-12-2026,SuMu: Keep the actual credit tender check and reject detail keys the existing posting procedure cannot handle.
       const hasCreditPaymode = payList.some((p) => p.payMode === 'CREDIT' && p.amount > 0);
@@ -2415,7 +2442,7 @@ router.post('/deposit', async (req, res) => {
       });
     }
 
-    const billingConfig = await loadCompanyBillingConfig(pool);
+    const billingConfig = await loadCompanyBillingConfig(pool, { requireCompany: true });
     // JAVITH 19-12-2026,SuMu: Keep the existing save procedures and use the same company GST mode as the cart.
     const effectiveGstType = billingConfig.gstType;
 
@@ -2462,7 +2489,7 @@ router.post('/deposit', async (req, res) => {
       // Keep partial deposits and validate their terminal references before allocating a deposit number.
       try {
         verifyExternalPaymentReferences(payList);
-        const modeFlags = await pool.request().query('SELECT PayMode, isVoucher, isMember FROM tblInvPaymode WHERE Active = 1');
+        const modeFlags = await new sql.Request(transaction).query('SELECT PayMode, isVoucher, isMember FROM tblInvPaymode WHERE Active = 1');
         validateVoucherSettlement([], [], payList, modeFlags.recordset || [], 0, 0);
       } catch (err) {
         await transaction.rollback();
@@ -2492,7 +2519,7 @@ router.post('/deposit', async (req, res) => {
         0
       );
 
-      await validateBillDiscount(pool, req, termCode, computedSummary.subTotal + finalBillDiscount, finalBillDiscount);
+      await validateBillDiscount(transaction, req, termCode, computedSummary.subTotal + finalBillDiscount, finalBillDiscount);
 
       // 1. Generate DepositNo via Sp_GetUpdateDepositNo
       const nextDepRes = await new sql.Request(transaction).execute('Sp_GetUpdateDepositNo');
@@ -2545,10 +2572,12 @@ router.post('/deposit', async (req, res) => {
       }
 
       // 3. Save Deposit Line Items via sp_SalesDepositDetail
+      // JAVITH 19-12-2026,SuMu: Keep sp_SalesDepositDetail's tax calculation and pass each line's share of the bill discount.
+      const depositLines = allocateCheckoutLineAmounts(preparedLines, {
+        billDiscount: finalBillDiscount, tax: finalGst, gstType: effectiveGstType,
+      });
       for (const { it, attr, invCode, qtyNum, priceNum, totalVal, discNum, memberDiscNum,
-        subTotal: netAmount, gstPrec, nonTaxItem } of preparedLines) {
-        const gst = calculateLineGst({ netAmount, gstPrec, gstType: effectiveGstType, nonTaxItem });
-        const actualSales = effectiveGstType === 'I' ? parseFloat((netAmount - gst).toFixed(2)) : netAmount;
+        netAmount, gstPrec, netDiscount, gst, actualSales } of depositLines) {
         const prmFlag = (it.promoCode || it.discountPriceCode || it.promoDisc > 0 || it.pairDisc > 0) ? 'Y' : 'N';
         const salesmanCode = String(it.salesman || '').trim().slice(0, 10);
 
@@ -2560,7 +2589,7 @@ router.post('/deposit', async (req, res) => {
         dtlReq.input('Price', sql.Decimal(18, 2), priceNum);
         dtlReq.input('TotalValue', sql.Decimal(18, 2), totalVal);
         dtlReq.input('Discount', sql.Decimal(18, 2), discNum);
-        dtlReq.input('NetDiscount', sql.Decimal(18, 2), 0);
+        dtlReq.input('NetDiscount', sql.Decimal(18, 2), netDiscount);
         dtlReq.input('NetAmount', sql.Decimal(18, 2), netAmount);
         dtlReq.input('ActualSales', sql.Decimal(18, 2), actualSales);
         dtlReq.input('Gst', sql.Decimal(18, 4), gst);

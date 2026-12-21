@@ -79,6 +79,7 @@ import {
   normalizeQtyByUom,
   formatQtyDisplay,
 } from "../utils/posCalc";
+import { createCartMutationQueue, previewTouchRows, type PendingTap } from "../utils/cartMutationQueue";
 import { useAppConfig } from "../config/ConfigContext";
 import { getBackendBaseUrl } from "../config/appConfig";
 import AppConfigScreen from "./AppConfigScreen";
@@ -376,8 +377,11 @@ export default function PosBillingScreen({
   // Sequence counter to track latest mutation request
   const cartMutationSeqRef = useRef<number>(0);
   // JAVITH 19-12-2026,SuMu: Keep rapid taps responsive while committing touch items in order against the same till's stock.
-  const stockMutationQueueRef = useRef<Promise<void>>(Promise.resolve());
-  const pendingStockMutationsRef = useRef(0);
+  const [stockQueue] = useState(createCartMutationQueue);
+  const [pendingTaps, setPendingTaps] = useState<PendingTap[]>([]);
+  const gridRows: (CartItem & { pending?: boolean })[] = React.useMemo(
+    () => previewTouchRows(cart, pendingTaps), [cart, pendingTaps],
+  );
 
   /**
    * Safe Cart Reconciler:
@@ -512,15 +516,23 @@ export default function PosBillingScreen({
   );
 
   // JAVITH 19-12-2026,SuMu: Keep server promotion reconciliation and never display a rejected stock mutation as an accepted sale line.
-  const enqueueStockMutation = (path: string, payload: Record<string, unknown>, itemCode: string, isAdd = false) => {
-    pendingStockMutationsRef.current++;
-    const operation = stockMutationQueueRef.current.then(async () => {
+  const enqueueStockMutation = (path: "add" | "update-qty", payload: Record<string, unknown>, itemCode: string, tap?: PendingTap) => {
+    const isAdd = path === "add";
+    const body = { ...payload, terminalCode: (terminalCode || "").trim(), locationCode: effectiveLocation };
+    const key = tap ? JSON.stringify([path, body]) : null;
+    if (tap) {
+      shouldAutoScrollRef.current = true;
+      setPendingTaps((prev) => [...prev, tap]);
+    }
+    return stockQueue.enqueue(key, async (count) => {
       const currentSeq = ++cartMutationSeqRef.current;
+      // JAVITH 19-12-2026,SuMu: Keep branch validation on the full quantity, with no timer or replay of individual taps.
+      const quantity = count === 1 ? {} : { repeatedTaps: true, [isAdd ? "qty" : "delta"]: count };
       try {
         const res = await fetch(`${API_URL}/api/cart/temp-sales/${path}`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ...payload, terminalCode: (terminalCode || "").trim(), locationCode: effectiveLocation }),
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${cashierSessionToken || ""}` },
+          body: JSON.stringify({ ...body, ...quantity }),
         });
         const data = await res.json();
         if (!res.ok || !data.success || !Array.isArray(data.cartItems)) {
@@ -531,14 +543,16 @@ export default function PosBillingScreen({
           setCart((items) => items.filter((row) => row.id !== String(data.deletedTempId)));
         }
         reconcileCartWithServer(data.cartItems, currentSeq, itemCode, isAdd ? "add" : "qty");
+        if (data.rejectedTaps > 0) {
+          showAlert("Stock Limit", `${itemCode}: Added ${count - data.rejectedTaps} of ${count}. No more stock available.`, "warning");
+        }
       } catch (error) {
-        showAlert(isAdd ? "Item Not Added" : "Quantity Not Updated", error instanceof Error ? error.message : "The cart could not be updated.", "warning");
+        const message = error instanceof Error ? error.message : "The cart could not be updated.";
+        showAlert(isAdd ? "Item Not Added" : "Quantity Not Updated", count > 1 ? `${itemCode} × ${count}: ${message}` : message, "warning");
       } finally {
-        pendingStockMutationsRef.current--;
+        if (tap) setPendingTaps((prev) => prev.slice(count));
       }
     });
-    stockMutationQueueRef.current = operation;
-    return operation;
   };
 
   // Helper to scroll cart view to the bottom cleanly across native and web
@@ -1922,7 +1936,10 @@ export default function PosBillingScreen({
       overridePrice: finalPrice,
       description: finalDesc,
       salesman: finalSalesman,
-    }, item.InventoryCode, true);
+    }, item.InventoryCode, explicitQty === undefined && !wasManualFastQty && !skuMultQty &&
+      effectiveQtyToAdd === 1 && !isScaleItem && !item.CartonBarcode && !item.OpenItem && discToAdd === 0
+      ? { code: item.InventoryCode, description: finalDesc, price: Number(finalPrice), uom: item.UOM || "PCS" }
+      : undefined);
 
     // JAVITH 19-12-2026,SuMu: Keep the item-entry reset and discard any previous staged weight.
     pendingItemAddRef.current = null;
@@ -2466,12 +2483,14 @@ export default function PosBillingScreen({
       return;
     }
 
-    // Send each click in order so branch stock is checked against the last accepted quantity.
+    // Keep decreases and explicit quantities separate so removal still requires confirmation.
     void enqueueStockMutation("update-qty", {
       inventoryCode: targetItem.code,
       tempId: targetItem.id,
       delta,
-    }, targetItem.code);
+    }, targetItem.code, delta === 1 && targetItem.qty > 0 && targetItem.itemType === "NORMAL" && targetItem.uom?.toUpperCase() !== "KG"
+      ? { code: targetItem.code, description: targetItem.description, price: targetItem.price, uom: targetItem.uom || "PCS", targetId: targetItem.id }
+      : undefined);
   };
 
   // Repeat Last Item / Duplicate Item (Exact VB.NET Ctrl + X / subRepeatItem workflow)
@@ -2500,6 +2519,7 @@ export default function PosBillingScreen({
 
   // Delete selected item from cart - Exact VB.NET subVoidItem() workflow
   const handleDeleteItem = () => {
+    if (stockQueue.pending()) return;
     if (cart.length === 0) {
       showAlert(
         "Cart Empty",
@@ -2811,7 +2831,7 @@ export default function PosBillingScreen({
 
   // F2 Clear Click Handler - Step-by-step VB.NET permission & confirmation flow
   const handleClearCart = async () => {
-    if (pendingStockMutationsRef.current) return;
+    if (stockQueue.pending()) return;
     if (isClearing) return;
 
     // If cart is already empty, reset screen inputs and clean terminal temp tables
@@ -2959,7 +2979,7 @@ export default function PosBillingScreen({
 
   // F6 HOLD Button handler
   const handleHoldBill = async () => {
-    if (pendingStockMutationsRef.current) return;
+    if (stockQueue.pending()) return;
     // Condition 1: Check if HOLDBILL is enabled (App.config HOLDBILL = 0 disables parking)
     if (!isEnabled("HOLDBILL")) {
       showAlert(
@@ -3685,8 +3705,12 @@ export default function PosBillingScreen({
     isProcessingSkuRef.current = true;
     setIsProcessingSku(true);
 
+    // JAVITH 19-12-2026,SuMu: Preserve scan order between touch batches and keep each barcode independent.
+    return stockQueue.enqueue(null, () => submitSku(enteredSku, specialPriceChoice));
+  };
+
+  const submitSku = async (enteredSku: string, specialPriceChoice?: "special" | "original") => {
     try {
-      await stockMutationQueueRef.current;
       const activeTerm = (terminalCode || "").trim();
       const currentQtyNum = parseFloat(fastQty) || 1;
       const currentDiscNum = parseFloat(fastDisc) || 0;
@@ -4017,7 +4041,7 @@ export default function PosBillingScreen({
   // - Automatically saves, kicks cash drawer, prints receipt, and resets screen.
   // ---------------------------------------------------------------------------
   const handleDirectTender = async (modeName: string) => {
-    if (pendingStockMutationsRef.current || isProcessingSkuRef.current) return;
+    if (stockQueue.pending() || isProcessingSkuRef.current) return;
     if (cart.length === 0) {
       showAlert(
         "Cart Empty",
@@ -4283,7 +4307,7 @@ export default function PosBillingScreen({
 
   // Checkout (Net Total to Pay F4) -> Opens Modern POS Payment Modal (frmPayment.vb parity)
   const handleCheckout = () => {
-    if (pendingStockMutationsRef.current || isProcessingSkuRef.current) return;
+    if (stockQueue.pending() || isProcessingSkuRef.current) return;
     // Keep F4 available on an empty till so deposits can be recalled without replacing a sale.
     // Keep F4 split payment for sales and route a negative total to the cash refund confirmation.
     if (grandTotal < 0) {
@@ -4310,7 +4334,7 @@ export default function PosBillingScreen({
   };
 
   const requestCashRefund = async () => {
-    if (checkoutSubmittingRef.current || pendingStockMutationsRef.current || isProcessingSkuRef.current) return;
+    if (checkoutSubmittingRef.current || stockQueue.pending() || isProcessingSkuRef.current) return;
     if (!paramMasterFlags.refundAllowed || activeDeposit || !cart.some((item) => item.qty < 0)) {
       showAlert("Cash Refund Unavailable", "Refund mode must be enabled and the bill must include a return with no active deposit.", "warning");
       return;
@@ -4344,7 +4368,7 @@ export default function PosBillingScreen({
     cashRefund = false,
   ) => {
     // JAVITH 19-12-2026,SuMu: Keep voucher and deposit handling, and validate the same payment breakdown for F4 and one-touch sales.
-    if (checkoutSubmittingRef.current || pendingStockMutationsRef.current || isProcessingSkuRef.current) return;
+    if (checkoutSubmittingRef.current || stockQueue.pending() || isProcessingSkuRef.current) return;
     checkoutSubmittingRef.current = true;
     try {
       const activeTerm = (terminalCode || "").trim();
@@ -6568,7 +6592,7 @@ export default function PosBillingScreen({
                 }
               }}
             >
-              {cart.length === 0 ? (
+              {gridRows.length === 0 ? (
                 <View style={styles.emptyTableState}>
                   <MaterialCommunityIcons
                     name="cart-outline"
@@ -6581,7 +6605,7 @@ export default function PosBillingScreen({
                   </Text>
                 </View>
               ) : (
-                cart.map((item, idx) => {
+                gridRows.map((item, idx) => {
                   const isSelected = selectedCartIndex === idx;
 
                   // Row background styling matching Image 2
@@ -6606,6 +6630,7 @@ export default function PosBillingScreen({
                           : `cart_item_${item.code}_${idx}`
                       }
                       style={[styles.tableRow, rowCustomStyle]}
+                      disabled={item.pending}
                       onPress={() => setSelectedCartIndex(idx)}
                       activeOpacity={0.85}
                     >
@@ -6721,6 +6746,7 @@ export default function PosBillingScreen({
                         />
                       ) : (
                         <TouchableOpacity
+                          disabled={item.pending}
                           onPress={() => {
                             setSelectedCartIndex(idx);
                             setEditingCartCell({
@@ -6743,7 +6769,7 @@ export default function PosBillingScreen({
                               isSelected && styles.tdSelectedText,
                             ]}
                           >
-                            {(item.uom || "").trim().toUpperCase() === "KG"
+                            {item.pending ? `${formatQtyDisplay(item.qty, item.uom)}…` : (item.uom || "").trim().toUpperCase() === "KG"
                               ? `${formatQtyDisplay(item.qty, item.uom)} KG`
                               : formatQtyDisplay(item.qty, item.uom)}
                           </Text>
@@ -6782,6 +6808,7 @@ export default function PosBillingScreen({
                         />
                       ) : (
                         <TouchableOpacity
+                          disabled={item.pending}
                           onPress={() => {
                             setSelectedCartIndex(idx);
                             setEditingCartCell({

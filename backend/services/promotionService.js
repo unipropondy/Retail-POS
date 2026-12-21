@@ -607,13 +607,24 @@ async function recalculateCartPromotions(pool, cartItems = [], locationCode = ''
 /**
  * Helper to update tblTempSales records in a single batched database round-trip
  */
-async function batchUpdateTempSalesPromotions(pool, recalculatedItems = []) {
+async function batchUpdateTempSalesPromotions(pool, recalculatedItems = [], storedRows = null) {
   if (!recalculatedItems || recalculatedItems.length === 0) return;
   const t0 = Date.now();
 
   const validItems = recalculatedItems.filter((c) => {
     const parsed = parseInt(c.id, 10);
-    return !isNaN(parsed) && parsed > 0 && parsed < 2147483647;
+    if (!(parsed > 0 && parsed < 2147483647)) return false;
+    // JAVITH 19-12-2026,SuMu: Keep all affected promotion rows (including other SKUs), skip identical tblTempSales updates.
+    const stored = storedRows?.get(String(c.id));
+    if (!stored) return true;
+    return Number(stored.Price) !== c.price ||
+      Number(stored.Discount) !== c.disc ||
+      Number(stored.NetDiscount) !== c.disc ||
+      Number(stored.Amount) !== c.amount ||
+      Number(stored.GstPrec) !== c.gstPrec ||
+      Number(stored.GST) !== c.gst ||
+      stored.DiscountPriceCode !== String(c.discountPriceCode || '').trim().slice(0, 50) ||
+      stored.PromoName !== String(c.promoName || c.code || '').trim().slice(0, 100);
   });
 
   if (validItems.length === 0) return;

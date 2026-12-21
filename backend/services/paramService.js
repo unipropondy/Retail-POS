@@ -151,7 +151,7 @@ async function resolveDynamicLocation(poolOrTx, requestedLocationCode = '', term
   }
 }
 
-async function loadCompanyBillingConfig(pool) {
+async function loadCompanyBillingConfig(pool, { requireCompany = false } = {}) {
   if (!pool) {
     return {
       gstType: 'Z',
@@ -205,6 +205,8 @@ async function loadCompanyBillingConfig(pool) {
       loadParamMaster(pool),
     ]);
 
+    // JAVITH 19-12-2026,SuMu: Keep display defaults but prevent invoice posting with fallback tax settings.
+    if (requireCompany && !compRes.recordset?.length) throw new Error('Company billing settings are unavailable.');
     const comp = compRes.recordset?.[0] || {};
     const p = paramMaster.params || {};
     const getFlag = (keys, fallback = false) => {
@@ -223,6 +225,7 @@ async function loadCompanyBillingConfig(pool) {
     };
 
     const gstTypeRaw = String(comp.TaxType || 'Z').trim().toUpperCase();
+    if (requireCompany && !['I', 'E', 'Z'].includes(gstTypeRaw)) throw new Error('Invalid company tax type.');
     const gstType = ['I', 'E', 'Z'].includes(gstTypeRaw) ? gstTypeRaw : 'Z';
 
     return {
@@ -260,6 +263,7 @@ async function loadCompanyBillingConfig(pool) {
     };
   } catch (err) {
     console.warn('⚠️ [COMPANY BILLING CONFIG] Failed to load config:', err.message);
+    if (requireCompany) throw err;
     return {
       gstType: 'Z',
       salesTaxType: 'I',
