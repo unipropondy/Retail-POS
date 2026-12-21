@@ -1335,8 +1335,18 @@ export default function PosBillingScreen({
         if (sessionParams.ALLOWRECEIPTPRINT === false) {
           setIsPrintOn(false);
         }
-        if (typeof sessionParams.INVENTORYAUTOMANUALINPOS === "boolean") {
-          setIsAutoMode(sessionParams.INVENTORYAUTOMANUALINPOS);
+        // JAVITH 21-12-2026,SuMu: Kept INVENTORYAUTOMANUALINPOS fallback; prioritize tblMaParamMaster.INVENTORYAUTOMANUAL (1 = auto, 0 = manual)
+        const rawAutoManual =
+          sessionParams.INVENTORYAUTOMANUAL !== undefined
+            ? sessionParams.INVENTORYAUTOMANUAL
+            : sessionParams.INVENTORYAUTOMANUALINPOS;
+        if (rawAutoManual !== undefined && rawAutoManual !== null) {
+          const autoVal = String(rawAutoManual).trim().toLowerCase();
+          if (rawAutoManual === true || autoVal === "1" || autoVal === "true") {
+            setIsAutoMode(true);
+          } else if (rawAutoManual === false || autoVal === "0" || autoVal === "false") {
+            setIsAutoMode(false);
+          }
         }
         setParamMasterFlags({
           refundAllowed: sessionParams.REFUNDMODE !== false,
