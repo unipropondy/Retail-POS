@@ -780,7 +780,8 @@ router.post('/direct-sku', async (req, res) => {
 
     const isOpenItem = Boolean(item.OpenItem);
     // JAVITH 17-12-2026,SuMu: Prompt for Price (move cursor to Price column) when tblInventory.OpenItem = 1 or retailPrice <= 0.
-    if ((retailPrice <= 0 && !allowZero) || (isOpenItem && !hasOverridePrice)) {
+    // JAVITH 22-12-2026,SuMu: Reuse the open-item prompt for F11. Only the confirmed price goes through stock validation and cart writes.
+    if ((retailPrice <= 0 && !allowZero) || ((isOpenItem || req.body.previewPriceChange === true) && !hasOverridePrice)) {
       return res.status(200).json({
         success: true,
         requiresPricePrompt: true,

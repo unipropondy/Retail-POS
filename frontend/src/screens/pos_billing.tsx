@@ -4053,6 +4053,8 @@ export default function PosBillingScreen({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           skuCode: enteredSku,
+          // JAVITH 22-12-2026,SuMu: Keep normal Auto scans immediate. F11 waits for the price commit before adding.
+          previewPriceChange: bPriceChange,
           terminalCode: activeTerm,
           qty: currentQtyNum,
           readScale,
@@ -4138,13 +4140,15 @@ export default function PosBillingScreen({
         setSkuCode(data.item.InventoryCode);
         setSkuDesc(data.item.Description);
         setPendingZeroPriceItem({ ...data.item, isPriceChangeMode: true });
+        // JAVITH 22-12-2026,SuMu: Preserve the resolved prefix, weight or carton quantity through the price prompt.
+        const priceQty = Number(data.item.Qty) || currentQtyNum;
         setActiveItem({
           name: data.item.Description,
-          qty: currentQtyNum,
+          qty: priceQty,
           price: existingPrice,
           stock: data.item.Stock || 0,
         });
-        setFastQty(String(currentQtyNum));
+        setFastQty(String(priceQty));
         setFastPrice(existingPrice > 0 ? existingPrice.toFixed(2) : "");
         setTimeout(() => {
           fastPriceInputRef.current?.focus();

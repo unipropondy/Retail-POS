@@ -67,6 +67,11 @@ function inventoryFixture(options = {}) {
         },
       };
       if (name === '../services/paramService') return { loadCompanyBillingConfig: async () => ({ gstType: 'Z', locationCode: 'COMPANY', allowNegativeStock: false }) };
+      // JAVITH 22-12-2026,SuMu: Supply a signed-in cashier limit for the mock F11 sale only.
+      if (name === '../services/cashierLimits' && options.priceLimit) return {
+        ...original.call(this, name, parent, isMain),
+        loadCashierLimits: async () => ({ maxPriceChangeAllowed: options.priceLimit }),
+      };
       if (name === '../services/salesmanService') return { resolveSalesmanValue: async () => ({ salesman: 'CASH01' }) };
       if (name === '../services/tempCartSyncService') return {
         writeAndReadCart: async (req, statement) => ({ result: await req.query(statement) }),
@@ -151,6 +156,26 @@ test('quantity increase counts other lines for the same item at the till', async
   assert.match(res.body.message, /Available stock: 5/);
   assert.equal(fx.requests.find((r) => /FROM tblInventoryStock/i.test(r.text)).values.loc, 'BRANCH2');
   assert.ok(!fx.requests.some((r) => /UPDATE tblTempSales/i.test(r.text)));
+});
+
+// JAVITH 22-12-2026,SuMu: F11 must leave the cart untouched until the cashier confirms the discounted price.
+test('F11 preview then 5% off adds one unit once and still checks stock', async () => {
+  for (const stock of [1, 0]) {
+    const fx = inventoryFixture({ stock, master: { RetailPrice: 88 }, priceLimit: 10 });
+    const preview = await fx.call('/direct-sku', { skuCode: 'SKU1', previewPriceChange: true });
+    assert.equal(preview.body.requiresPricePrompt, true);
+    assert.equal(preview.body.item.Price, 88);
+    const writes = () => fx.requests.filter(r => /(?:INSERT INTO|UPDATE|DELETE FROM) tblTempSales/i.test(r.text));
+    assert.equal(writes().length, 0);
+    const sale = await fx.call('/direct-sku', { skuCode: 'SKU1', overridePrice: 83.60 });
+    assert.equal(writes().length, stock);
+    if (!stock) assert.equal(sale.body.errorCode, 'NEGATIVE_STOCK_NOT_ALLOWED');
+    else {
+      assert.equal(sale.code, 200);
+      const { qty, disc, amount } = writes()[0].values;
+      assert.deepEqual([qty, disc, amount], [1, 4.4, 83.6]);
+    }
+  }
 });
 
 test('carton lookup and direct sale use base units and keep the exact carton total', async () => {
