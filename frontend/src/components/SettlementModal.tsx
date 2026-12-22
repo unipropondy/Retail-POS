@@ -1221,59 +1221,67 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
                         </Text>
                       </View>
 
-                      {/* 4x4 Button Grid */}
+                      {/* 4x4 Button Grid — stretched full height */}
                       <View style={styles.sideKeypadGrid}>
-                        <TouchableOpacity style={styles.sideKey} onPress={() => handleKeypadPress('7')}>
-                          <Text style={styles.sideKeyText}>7</Text>
-                        </TouchableOpacity>
-                        <TouchableOpacity style={styles.sideKey} onPress={() => handleKeypadPress('8')}>
-                          <Text style={styles.sideKeyText}>8</Text>
-                        </TouchableOpacity>
-                        <TouchableOpacity style={styles.sideKey} onPress={() => handleKeypadPress('9')}>
-                          <Text style={styles.sideKeyText}>9</Text>
-                        </TouchableOpacity>
-                        <TouchableOpacity style={[styles.sideKey, styles.sideKeyDelta]} onPress={() => handleKeypadPress('+')}>
-                          <Text style={[styles.sideKeyText, { color: '#7A0C2E' }]}>+1</Text>
-                        </TouchableOpacity>
+                        <View style={styles.sideKeypadRow}>
+                          <TouchableOpacity style={styles.sideKey} onPress={() => handleKeypadPress('7')}>
+                            <Text style={styles.sideKeyText}>7</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity style={styles.sideKey} onPress={() => handleKeypadPress('8')}>
+                            <Text style={styles.sideKeyText}>8</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity style={styles.sideKey} onPress={() => handleKeypadPress('9')}>
+                            <Text style={styles.sideKeyText}>9</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity style={[styles.sideKey, styles.sideKeyDelta]} onPress={() => handleKeypadPress('+')}>
+                            <Text style={[styles.sideKeyText, { color: '#7A0C2E' }]}>+1</Text>
+                          </TouchableOpacity>
+                        </View>
 
-                        <TouchableOpacity style={styles.sideKey} onPress={() => handleKeypadPress('4')}>
-                          <Text style={styles.sideKeyText}>4</Text>
-                        </TouchableOpacity>
-                        <TouchableOpacity style={styles.sideKey} onPress={() => handleKeypadPress('5')}>
-                          <Text style={styles.sideKeyText}>5</Text>
-                        </TouchableOpacity>
-                        <TouchableOpacity style={styles.sideKey} onPress={() => handleKeypadPress('6')}>
-                          <Text style={styles.sideKeyText}>6</Text>
-                        </TouchableOpacity>
-                        <TouchableOpacity style={[styles.sideKey, styles.sideKeyDelta]} onPress={() => handleKeypadPress('-')}>
-                          <Text style={[styles.sideKeyText, { color: '#7A0C2E' }]}>-1</Text>
-                        </TouchableOpacity>
+                        <View style={styles.sideKeypadRow}>
+                          <TouchableOpacity style={styles.sideKey} onPress={() => handleKeypadPress('4')}>
+                            <Text style={styles.sideKeyText}>4</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity style={styles.sideKey} onPress={() => handleKeypadPress('5')}>
+                            <Text style={styles.sideKeyText}>5</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity style={styles.sideKey} onPress={() => handleKeypadPress('6')}>
+                            <Text style={styles.sideKeyText}>6</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity style={[styles.sideKey, styles.sideKeyDelta]} onPress={() => handleKeypadPress('-')}>
+                            <Text style={[styles.sideKeyText, { color: '#7A0C2E' }]}>-1</Text>
+                          </TouchableOpacity>
+                        </View>
 
-                        <TouchableOpacity style={styles.sideKey} onPress={() => handleKeypadPress('1')}>
-                          <Text style={styles.sideKeyText}>1</Text>
-                        </TouchableOpacity>
-                        <TouchableOpacity style={styles.sideKey} onPress={() => handleKeypadPress('2')}>
-                          <Text style={styles.sideKeyText}>2</Text>
-                        </TouchableOpacity>
-                        <TouchableOpacity style={styles.sideKey} onPress={() => handleKeypadPress('3')}>
-                          <Text style={styles.sideKeyText}>3</Text>
-                        </TouchableOpacity>
-                        <TouchableOpacity style={[styles.sideKey, styles.sideKeyAction]} onPress={() => handleKeypadPress('DEL')}>
-                          <Text style={[styles.sideKeyText, { color: '#DC2626' }]}>DEL</Text>
-                        </TouchableOpacity>
+                        <View style={styles.sideKeypadRow}>
+                          <TouchableOpacity style={styles.sideKey} onPress={() => handleKeypadPress('1')}>
+                            <Text style={styles.sideKeyText}>1</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity style={styles.sideKey} onPress={() => handleKeypadPress('2')}>
+                            <Text style={styles.sideKeyText}>2</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity style={styles.sideKey} onPress={() => handleKeypadPress('3')}>
+                            <Text style={styles.sideKeyText}>3</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity style={[styles.sideKey, styles.sideKeyAction]} onPress={() => handleKeypadPress('DEL')}>
+                            <Text style={[styles.sideKeyText, { color: '#DC2626', fontSize: 16 }]}>DEL</Text>
+                          </TouchableOpacity>
+                        </View>
 
-                        <TouchableOpacity style={styles.sideKey} onPress={() => handleKeypadPress('0')}>
-                          <Text style={styles.sideKeyText}>0</Text>
-                        </TouchableOpacity>
-                        <TouchableOpacity style={styles.sideKey} onPress={() => handleKeypadPress('00')}>
-                          <Text style={styles.sideKeyText}>00</Text>
-                        </TouchableOpacity>
-                        <TouchableOpacity style={styles.sideKey} onPress={() => handleKeypadPress('.')}>
-                          <Text style={styles.sideKeyText}>.</Text>
-                        </TouchableOpacity>
-                        <TouchableOpacity style={[styles.sideKey, styles.sideKeyAction]} onPress={() => handleKeypadPress('CLR')}>
-                          <Text style={[styles.sideKeyText, { color: '#DC2626' }]}>CLR</Text>
-                        </TouchableOpacity>
+                        <View style={styles.sideKeypadRow}>
+                          <TouchableOpacity style={styles.sideKey} onPress={() => handleKeypadPress('0')}>
+                            <Text style={styles.sideKeyText}>0</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity style={styles.sideKey} onPress={() => handleKeypadPress('00')}>
+                            <Text style={styles.sideKeyText}>00</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity style={styles.sideKey} onPress={() => handleKeypadPress('.')}>
+                            <Text style={styles.sideKeyText}>.</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity style={[styles.sideKey, styles.sideKeyAction]} onPress={() => handleKeypadPress('CLR')}>
+                            <Text style={[styles.sideKeyText, { color: '#DC2626', fontSize: 16 }]}>CLR</Text>
+                          </TouchableOpacity>
+                        </View>
                       </View>
 
                       {/* ENTER / NEXT ROW */}
@@ -1960,17 +1968,22 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: '#7A0C2E',
   },
+  // JAVITH 22-12-2026,SuMu: Stretch touch keypad rows/buttons to fill full panel height for bigger touch targets.
   sideKeypadGrid: {
+    flex: 1,
+    flexDirection: 'column',
+    gap: 8,
+  },
+  sideKeypadRow: {
+    flex: 1,
     flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-    justifyContent: 'space-between',
+    gap: 8,
   },
   sideKey: {
-    width: 50,
-    height: 48,
+    flex: 1,
+    minHeight: 54,
     backgroundColor: '#F8FAFC',
-    borderRadius: 8,
+    borderRadius: 10,
     borderWidth: 1,
     borderColor: '#CBD5E1',
     alignItems: 'center',
@@ -1978,7 +1991,7 @@ const styles = StyleSheet.create({
     elevation: 1,
   },
   sideKeyText: {
-    fontSize: 16,
+    fontSize: 20,
     fontWeight: '700',
     color: '#0F172A',
   },
@@ -1991,10 +2004,10 @@ const styles = StyleSheet.create({
     borderColor: '#FCA5A5',
   },
   sideKeyEnter: {
-    marginTop: 8,
-    height: 46,
+    marginTop: 10,
+    height: 58,
     backgroundColor: '#7A0C2E',
-    borderRadius: 8,
+    borderRadius: 10,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -2003,7 +2016,7 @@ const styles = StyleSheet.create({
   },
   sideKeyEnterText: {
     color: '#FFFFFF',
-    fontSize: 12,
+    fontSize: 14,
     fontWeight: '800',
     letterSpacing: 0.5,
   },
