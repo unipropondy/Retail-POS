@@ -14,6 +14,7 @@ const router = express.Router();
 const { sql, getPool } = require('../config/db');
 const configService = require('../config/configService');
 const { getDbLocationCode } = require('../services/locationService');
+const { heldPricing, releasedPricing } = require('../services/holdPricing');
 
 // ------------------------------------------------------------------------------
 // GET /api/hold/check-permission
@@ -423,13 +424,15 @@ router.post('/save', async (req, res) => {
       detReq.input('InventoryCode', sql.VarChar(20), invCode.slice(0, 20));
       detReq.input('Description', sql.NVarChar(100), String(item.description || item.Description || '').slice(0, 100));
       detReq.input('Qty', sql.Decimal(18, 3), qtyNum);
-      detReq.input('Price', sql.Decimal(18, 2), priceNum);
+      // JAVITH 22-12-2026,SuMu: Keep gross and discount amounts intact; pass frmPos's charge and retail separately.
+      const held = heldPricing(item, attr.RetailPrice);
+      detReq.input('Price', sql.Decimal(18, 2), held.price);
       detReq.input('TotalValue', sql.Decimal(18, 2), lineTotal);
       detReq.input('Discount', sql.Decimal(18, 2), discNum);
       detReq.input('NetDiscount', sql.Decimal(18, 2), discNum);
       detReq.input('MemberDiscount', sql.Decimal(18, 2), 0);
       detReq.input('SubTotal', sql.Decimal(18, 2), lineNet);
-      detReq.input('Gst', sql.Decimal(18, 4), isCarton ? Number(item.gst || 0) : 0);
+      detReq.input('Gst', sql.Decimal(18, 4), isCarton || item.isPriceChanged ? Number(item.gst || 0) : 0);
       detReq.input('NetAmount', sql.Decimal(18, 2), lineNet);
       detReq.input('ActualSales', sql.Decimal(18, 2), lineNet);
       detReq.input('SalesManId', sql.VarChar(10), cId.slice(0, 10));
@@ -438,9 +441,9 @@ router.post('/save', async (req, res) => {
       detReq.input('BrandCode', sql.VarChar(10), String(attr.BrandCode).slice(0, 10));
       detReq.input('AverageCost', sql.Decimal(18, 2), Number(attr.AverageCost) || 0);
       detReq.input('UnitCost', sql.Decimal(18, 2), 0);
-      detReq.input('RetailPrice', sql.Decimal(18, 2), Number(attr.RetailPrice) || priceNum);
-      detReq.input('TaxPerc', sql.Decimal(18, 2), isCarton ? Number(item.gstPrec || 0) : Number(attr.OutputTax) || 0);
-      detReq.input('Remarks', sql.VarChar(100), isCarton ? '[POS:CARTON]' : '');
+      detReq.input('RetailPrice', sql.Decimal(18, 2), held.retailPrice);
+      detReq.input('TaxPerc', sql.Decimal(18, 2), isCarton || item.isPriceChanged ? Number(item.gstPrec ?? attr.OutputTax) || 0 : Number(attr.OutputTax) || 0);
+      detReq.input('Remarks', sql.VarChar(100), held.remarks);
       detReq.input('SalesManCode', sql.VarChar(10), '');
       detReq.input('PromotionCode', sql.VarChar(10), String(item.promoCode || '').slice(0, 10));
       detReq.input('PromotionName', sql.VarChar(50), String(item.promoName || invCode).slice(0, 50));
@@ -523,15 +526,12 @@ router.post('/:holdNo/release', async (req, res) => {
       code: d.InventoryCode.trim(),
       description: d.Description.trim(),
       qty: Number(d.Qty),
-      price: Number(d.Price),
-      charge: String(d.Remarks || '').trim() === '[POS:CARTON]' ? Number(d.TotalValue) / Number(d.Qty) : Number(d.Price),
+      // JAVITH 22-12-2026,SuMu: Restore the price-change flag before the grid reapplies promotions.
+      ...releasedPricing(d),
       disc: Number(d.Discount || 0),
       amount: Number(d.NetAmount ?? d.SubTotal),
       gst: Number(d.Gst || 0),
       uom: d.UOM || 'PCS',
-      itemType: String(d.Remarks || '').trim() === '[POS:CARTON]' ? 'CARTON' : '0',
-      gstPrec: String(d.Remarks || '').trim() === '[POS:CARTON]' ? Number(d.TaxPerc || 0) : 0,
-      manualDisc: String(d.Remarks || '').trim() === '[POS:CARTON]' ? Number(d.Discount || 0) : undefined,
     }));
 
     // 3. Clear existing tblTempSales for this terminal before populating released bill
@@ -555,7 +555,7 @@ router.post('/:holdNo/release', async (req, res) => {
           insTemp.input(`netDisc_${i}`, sql.Decimal(18, 2), it.disc);
           insTemp.input(`amt_${i}`, sql.Decimal(18, 2), it.amount);
           insTemp.input(`gstPrec_${i}`, sql.Decimal(18, 2), it.gstPrec);
-          insTemp.input(`gst_${i}`, sql.Decimal(18, 2), it.itemType === 'CARTON' ? it.gst : 0);
+          insTemp.input(`gst_${i}`, sql.Decimal(18, 2), it.itemType === 'CARTON' || it.isPriceChanged ? it.gst : 0);
           insTemp.input(`itemType_${i}`, sql.VarChar(50), it.itemType);
           insTemp.input(`promoName_${i}`, sql.VarChar(100), it.code);
 

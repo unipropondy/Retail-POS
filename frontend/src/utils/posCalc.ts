@@ -22,7 +22,8 @@ export interface BillingConfig {
   posNetTotRndOff: boolean;
   tenCents: boolean;
   roundOffAbsorb: boolean;
-  roundDown: boolean;
+  // JAVITH 22-12-2026,SuMu: Keep the NEW setting available without overriding frmPos net rounding.
+  roundDown?: boolean;
   inventoryAutoManual?: boolean;
 }
 
@@ -38,7 +39,6 @@ export const DEFAULT_BILLING_CONFIG: BillingConfig = {
   posNetTotRndOff: false,
   tenCents: false,
   roundOffAbsorb: false,
-  roundDown: false,
 };
 
 export function normalizeQtyByUom(
@@ -89,56 +89,25 @@ export function fncGetFivCentsRndOf(
     posNetTotRndOff = false,
     tenCents = false,
     roundOffAbsorb = false,
-    roundDown = false,
   } = options;
 
+  // JAVITH 22-12-2026,SuMu: Keep frmPos.vb's master switch and final rounding cases (6565, 6962).
   const dAmount = parseFloat((Number(amount) || 0).toFixed(2));
-  // JAVITH 21-12-2026,SuMu: Kept rounding math unchanged; gated strictly on posNetTotRndOff
-  // matching frmPos.vb subRoundOffNetTotal (L6571) so rounding never runs when POSNETTOTROUNDOFF is false
-  // even if tenCents/roundDown/roundOffAbsorb is set.
   if (!posNetTotRndOff) return dAmount;
 
-  const centsTotal = Math.round(dAmount * 100);
-  const nLastDigit = tenCents ? centsTotal % 10 : centsTotal % 5;
-
-  if (!roundOffAbsorb) {
-    // JAVITH 21-12-2026,SuMu: Exact port of frmPos.vb fncGetFivCentsRndOf (L6980-L7017), not frmPos1.vb.
-    // When roundOffAbsorb=false: tenCents (or companyShortCode='PTP') rounds down to 10c; else 5c nearest.
-    if (tenCents || String(options.companyShortCode || '').trim().toUpperCase() === 'PTP') {
-      if (nLastDigit >= 1 && nLastDigit <= 9) {
-        return parseFloat((dAmount - nLastDigit / 100).toFixed(2));
-      }
-      if (nLastDigit <= -1 && nLastDigit >= -9) {
-        return parseFloat((dAmount - nLastDigit / 100).toFixed(2));
-      }
-    } else {
-      if (nLastDigit === 0 || nLastDigit === 5) return dAmount;
-      if (nLastDigit === 1 || nLastDigit === 2) {
-        return parseFloat((dAmount - nLastDigit / 100).toFixed(2));
-      }
-      if (nLastDigit === 3 || nLastDigit === 4) {
-        return parseFloat((dAmount + (5 - nLastDigit) / 100).toFixed(2));
-      }
-      if (nLastDigit === -1 || nLastDigit === -2) {
-        return parseFloat((dAmount - nLastDigit / 100).toFixed(2));
-      }
-      if (nLastDigit === -3 || nLastDigit === -4) {
-        return parseFloat((dAmount - (5 + nLastDigit) / 100).toFixed(2));
-      }
-    }
-  } else {
-    if (!tenCents) {
-      if (nLastDigit !== 0 && nLastDigit !== 5) {
-        return parseFloat((dAmount - nLastDigit / 100).toFixed(2));
-      }
-    } else {
-      if (nLastDigit !== 0) {
-        return parseFloat((dAmount - nLastDigit / 100).toFixed(2));
-      }
-    }
+  const cents = Math.round(dAmount * 100);
+  const remainder = cents % (tenCents ? 10 : 5);
+  if (roundOffAbsorb) {
+    // frmPos.vb's absorbed ten-cent refund list omits -6.
+    if (tenCents && remainder === -6) return dAmount;
+    return (cents - remainder) / 100;
   }
-
-  return dAmount;
+  if (tenCents || String(options.companyShortCode || '').trim().toUpperCase() === 'PTP') {
+    // Only positive remainders are handled here. PTP retains the selected modulus.
+    return remainder > 0 ? (cents - remainder) / 100 : dAmount;
+  }
+  // Five-cent rounding uses the nearest step for both sales and refunds.
+  return Math.round(cents / 5) * 5 / 100;
 }
 
 // JAVITH 21-12-2026,SuMu: Reuse the existing GST and rounding rules for the cashier preview only.
@@ -236,7 +205,6 @@ export function computePosSummary(
     posNetTotRndOff: Boolean(billingConfig.posNetTotRndOff),
     tenCents: Boolean(billingConfig.tenCents),
     roundOffAbsorb: Boolean(billingConfig.roundOffAbsorb),
-    roundDown: Boolean(billingConfig.roundDown),
     companyShortCode: billingConfig.companyShortCode || '',
   });
 

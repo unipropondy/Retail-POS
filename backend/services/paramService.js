@@ -185,7 +185,6 @@ async function loadCompanyBillingConfig(pool, { requireCompany = false } = {}) {
       posNetTotRndOff: false,
       tenCents: false,
       roundOffAbsorb: false,
-      roundDown: false,
       allowClearDeletePrint: false,
       cashierExitReport: false,
       salesmanReqInPos: false,
@@ -256,6 +255,8 @@ async function loadCompanyBillingConfig(pool, { requireCompany = false } = {}) {
       return undefined;
     };
 
+    // JAVITH 22-12-2026,SuMu: NEW starts enabled before reading SALESDECIMALROUNDOFF. A failed load is not a missing row.
+    const salesRounding = getRaw(['SALESDECIMALROUNDOFF']);
     const gstTypeRaw = String(comp.TaxType || 'Z').trim().toUpperCase();
     if (requireCompany && !['I', 'E', 'Z'].includes(gstTypeRaw)) throw new Error('Invalid company tax type.');
     const gstType = ['I', 'E', 'Z'].includes(gstTypeRaw) ? gstTypeRaw : 'Z';
@@ -279,11 +280,10 @@ async function loadCompanyBillingConfig(pool, { requireCompany = false } = {}) {
       allowMemberDiscount: getFlag(['ALLOWMEMBERDISCOUNT', 'MEMBER DISCOUNT ALLO'], false),
       posPriceChangeMode: getNum(['POSPRICECHANGEMODE'], 0),
       salesDecimalRoundOff: getNum(['SALESDECIMALROUNDOFF'], 2),
-      // JAVITH 21-12-2026,SuMu: Kept POSNETTOTRNDOFF fallback and numeric salesDecimalRoundOff for backward compatibility;
-      // check POSNETTOTROUNDOFF first and also enable posNetTotRndOff when raw SALESDECIMALROUNDOFF === '1' (DB=NEW parity).
-      posNetTotRndOff: getFlag(['POSNETTOTROUNDOFF', 'POSNETTOTRNDOFF'], false) || getRaw(['SALESDECIMALROUNDOFF']) === '1',
-      tenCents: getFlag(['TENCENTROUNDOFF'], false),
-      roundOffAbsorb: getFlag(['ROUNDOFFABSORB'], false),
+      // JAVITH 22-12-2026,SuMu: NEW loads RoundDown separately. The absorb and POSNETTOTROUNDOFF switches are OLD-only.
+      posNetTotRndOff: paramMaster.loaded && (salesRounding === undefined || Number(salesRounding) === 1),
+      tenCents: Number(getRaw(['TENCENTROUNDOFF'])) === 1,
+      roundOffAbsorb: false,
       roundDown: getFlag(['ROUNDDOWN'], false),
       // JAVITH 11-12-2026,SuMu: Wired remaining tblMaParamMaster operational flags into shared billing config.
       // JAVITH 21-12-2026,SuMu: Added allowReceiptPrint & allowWeighInScale (default true) for server-side enforcement.
@@ -337,7 +337,6 @@ async function loadCompanyBillingConfig(pool, { requireCompany = false } = {}) {
       posNetTotRndOff: false,
       tenCents: false,
       roundOffAbsorb: false,
-      roundDown: false,
       allowClearDeletePrint: false,
       cashierExitReport: false,
       salesmanReqInPos: false,

@@ -171,6 +171,33 @@ function createMockEnv({ params = {}, company = {}, terminal = {} } = {}) {
   };
 }
 
+// JAVITH 22-12-2026,SuMu: Exercise NEW ParamMaster flags through the saved summary calculation without SQL writes.
+test('NEW sales decimal switch controls frmPos rounding independently of RoundDown', async () => {
+  const { loadCompanyBillingConfig } = require('../services/paramService');
+  const { computePosSummary } = require('../services/billingCalcService');
+  for (const [ten, down] of [[1,1],[1,0],[0,1],[0,0]]) {
+    const expected = ten ? 106.60 : 106.65;
+    const flags = { TENCENTROUNDOFF: ten, RoundDown: down, SALESDECIMALROUNDOFF: 1, POSNETTOTROUNDOFF: 0, ROUNDOFFABSORB: 1 };
+    const pool = () => ({ request: () => ({ query: async sql => ({ recordset: sql.includes('tblMaParamMaster')
+      ? Object.entries(flags).map(([ParamCode, value]) => ({ ParamCode, Value: String(value) }))
+      : [{ TaxType: 'Z' }] }) }) });
+    const config = await loadCompanyBillingConfig(pool());
+    const result = computePosSummary([{ qty: 1, price: 106.67, amount: 106.67, disc: 0 }], 0, config);
+    assert.equal(result.netTotal, expected);
+    assert.equal(result.roundOff, Number((expected - 106.67).toFixed(2)));
+    assert.equal(fncGetFivCentsRndOf(106.61, config), 106.60);
+    assert.equal(fncGetFivCentsRndOf(106.68, config), ten ? 106.60 : 106.70);
+    assert.equal(fncGetFivCentsRndOf(106.68, { ...config, companyShortCode: 'PTP' }), ten ? 106.60 : 106.65);
+    assert.equal(fncGetFivCentsRndOf(106.70, config), 106.70);
+    assert.equal(fncGetFivCentsRndOf(-106.67, config), ten ? -106.67 : -106.65);
+    delete flags.SALESDECIMALROUNDOFF;
+    assert.equal(fncGetFivCentsRndOf(106.67, await loadCompanyBillingConfig(pool())), expected);
+    flags.POSNETTOTROUNDOFF = 1;
+    flags.SALESDECIMALROUNDOFF = 2;
+    assert.equal(fncGetFivCentsRndOf(106.67, await loadCompanyBillingConfig(pool())), 106.67);
+  }
+});
+
 test('1. billingCalcService fncGetFivCentsRndOf gates strictly on posNetTotRndOff (frmPos.vb:6571)', () => {
   assert.equal(fncGetFivCentsRndOf(106.67, { posNetTotRndOff: false, tenCents: true }), 106.67);
   assert.equal(fncGetFivCentsRndOf(106.67, { posNetTotRndOff: false, roundDown: true }), 106.67);
