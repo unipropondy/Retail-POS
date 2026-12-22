@@ -1316,11 +1316,14 @@ export default function PosBillingScreen({
         typeof navigator !== "undefined" &&
         /Electron/i.test(navigator.userAgent || "");
       if (isExtended === false || (!isElectron && isExtended !== true)) {
-        showAlert(
-          "Customer Display",
-          "Second display not detected.",
-          "warning",
-        );
+        // JAVITH 21-12-2026,SuMu: Kept Screen.AllScreens.Length > 1 check; only show alert when tblMaParamMaster.DualDisplay = 1 (dualDisplayEnabled)
+        if (dualDisplayEnabled) {
+          showAlert(
+            "Customer Display",
+            "Second display not detected.",
+            "warning",
+          );
+        }
         return;
       }
     }
@@ -2024,7 +2027,7 @@ export default function PosBillingScreen({
       setFastPrice("");
       showAlert(
         "Amount Required",
-        "Please enter quantity and price for this item.",
+        "Please enter the price",
         "warning",
         () => {
           focusAmountField();
@@ -3804,7 +3807,7 @@ export default function PosBillingScreen({
         setFastPrice(itemPrice > 0 ? itemPrice.toFixed(2) : "");
         showAlert(
           "Amount Required",
-          data.message || "Please enter quantity and price for this item.",
+          data.message || "Please enter the price",
           "warning",
           () => {
             focusAmountField();
@@ -4165,7 +4168,7 @@ export default function PosBillingScreen({
         setFastPrice(itemPrice > 0 ? itemPrice.toFixed(2) : "");
         showAlert(
           "Amount Required",
-          data.message || "Please enter quantity and price for this item.",
+          data.message || "Please enter the price",
           "warning",
           () => {
             focusAmountField();
