@@ -60,6 +60,7 @@ import { PaymodeModificationModal } from "../components/PaymodeModificationModal
 import { ExpenseModal } from "../components/ExpenseModal";
 import { DiscountModal } from "../components/DiscountModal";
 import DenominationModal from "../components/DenominationModal";
+import UploadOfflineModal from "../components/UploadOfflineModal";
 import {
   PosPaymentModal,
   requiresExternalPaymentReference,
@@ -872,6 +873,8 @@ export default function PosBillingScreen({
   const { config, isEnabled, getNum } = useAppConfig();
   const [showConfigModal, setShowConfigModal] = useState<boolean>(false);
   const [showMoreMenuModal, setShowMoreMenuModal] = useState<boolean>(false);
+  // JAVITH 22-12-2026,SuMu: Upload Offline modal state (frmPos.vb -> lblUpload_Click -> frmUploadOfflineData.ShowDialog)
+  const [showUploadOfflineModal, setShowUploadOfflineModal] = useState<boolean>(false);
 
   // Quick Action Menu States (matching Desktop POS three-dot menu)
   const [isPrintOn, setIsPrintOn] = useState<boolean>(true);
@@ -9279,6 +9282,14 @@ export default function PosBillingScreen({
       />
 
       {/* POS Dinamination Check Modal (FrmDinaminationCheck.vb) */}
+      {/* JAVITH 22-12-2026,SuMu: Upload Offline Sales Modal (frmUploadOfflineData.vb parity) */}
+      <UploadOfflineModal
+        visible={showUploadOfflineModal}
+        apiUrl={API_URL}
+        onClose={() => setShowUploadOfflineModal(false)}
+        onUploadComplete={(msg) => showAlert("Upload Offline", msg, "success")}
+      />
+
       <DenominationModal
         visible={showDenominationModal}
         onClose={() => setShowDenominationModal(false)}
@@ -10183,11 +10194,8 @@ export default function PosBillingScreen({
                 <TouchableOpacity
                   style={[styles.menuGridTile, styles.tileCyan]}
                   onPress={() => {
-                    showAlert(
-                      "Upload Offline Transaction",
-                      "Checking for unsynced offline transactions...\nAll transactions are currently synchronized with the server.",
-                      "success",
-                    );
+                    setShowMoreMenuModal(false);
+                    setShowUploadOfflineModal(true);
                   }}
                   activeOpacity={0.8}
                 >

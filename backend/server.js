@@ -98,6 +98,10 @@ app.use("/api/inventory", inventoryRoutes);
 const paymodeRoutes = require("./routes/paymode");
 app.use("/api/paymode", paymodeRoutes);
 
+// JAVITH 22-12-2026,SuMu: Mount offline standalone upload routes (frmUploadOfflineData.vb parity)
+const offlineRoutes = require("./routes/offlineRoutes");
+app.use("/api/offline", offlineRoutes);
+
 // [JAVITH, BAVANI - 30-10-2026]: Mount centralized App.config routes
 const configRoutes = require("./routes/configRoutes");
 app.use("/api/config", configRoutes);
