@@ -64,6 +64,38 @@ export default function AppConfigScreen({ onClose }: AppConfigScreenProps) {
   const [isLoadingPrinters, setIsLoadingPrinters] = useState<boolean>(false);
   const [showPrinterPicker, setShowPrinterPicker] = useState<boolean>(false);
   const [showParamMasterModal, setShowParamMasterModal] = useState<boolean>(false);
+  // JAVITH 22-12-2026,SuMu: Gate AppConfigScreen with the same Unipro Setup Passcode used by ParamMasterScreen.
+  const [setupPin, setSetupPin] = useState<string>("");
+  const [verifiedPin, setVerifiedPin] = useState<string | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [isVerifying, setIsVerifying] = useState<boolean>(false);
+
+  const handleUnlockConfig = async () => {
+    const trimmed = setupPin.trim();
+    if (!trimmed) {
+      setAuthError("Please enter the Unipro Setup Passcode.");
+      return;
+    }
+    setIsVerifying(true);
+    setAuthError(null);
+    try {
+      const verifyRes = await fetch(`${API_URL}/api/params/verify-access`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ setupPin: trimmed }),
+      });
+      const verifyData = await verifyRes.json();
+      if (!verifyRes.ok || !verifyData.success) {
+        setAuthError(verifyData.message || "Invalid Unipro Setup Passcode.");
+        return;
+      }
+      setVerifiedPin(trimmed);
+    } catch (e: any) {
+      setAuthError(e.message || "Unable to reach backend server.");
+    } finally {
+      setIsVerifying(false);
+    }
+  };
 
   const fetchInstalledPrinters = async () => {
     setIsLoadingPrinters(true);
@@ -177,6 +209,63 @@ export default function AppConfigScreen({ onClose }: AppConfigScreenProps) {
   };
 
   const hasUnsavedChanges = Object.keys(editedValues).length > 0;
+
+  if (!verifiedPin) {
+    return (
+      <View style={styles.lockContainer}>
+        <View style={styles.lockCard}>
+          <View style={styles.lockIconCircle}>
+            <MaterialCommunityIcons name="shield-lock" size={34} color="#881337" />
+          </View>
+          <Text style={styles.lockTitle}>Unipro Config Setup</Text>
+          <Text style={styles.lockSubtitle}>
+            Restricted to Unipro support & company deployment setup. Store cashiers do not have access.
+          </Text>
+
+          <TextInput
+            style={styles.lockPinInput}
+            placeholder="Enter Unipro Setup Passcode"
+            placeholderTextColor="#94a3b8"
+            secureTextEntry
+            autoFocus
+            value={setupPin}
+            onChangeText={(t) => {
+              setSetupPin(t);
+              setAuthError(null);
+            }}
+            onSubmitEditing={handleUnlockConfig}
+          />
+
+          {authError ? (
+            <View style={styles.lockErrorBox}>
+              <MaterialCommunityIcons name="alert-circle" size={16} color="#dc2626" />
+              <Text style={styles.lockErrorText}>{authError}</Text>
+            </View>
+          ) : null}
+
+          <View style={styles.lockActions}>
+            <TouchableOpacity style={styles.lockCancelBtn} onPress={onClose}>
+              <Text style={styles.lockCancelText}>Cancel</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.lockUnlockBtn, isVerifying && { opacity: 0.65 }]}
+              onPress={handleUnlockConfig}
+              disabled={isVerifying}
+            >
+              {isVerifying ? (
+                <ActivityIndicator size="small" color="#ffffff" />
+              ) : (
+                <>
+                  <MaterialCommunityIcons name="lock-open-outline" size={18} color="#ffffff" />
+                  <Text style={styles.lockUnlockText}>Unlock</Text>
+                </>
+              )}
+            </TouchableOpacity>
+          </View>
+        </View>
+      </View>
+    );
+  }
 
   return (
     <View style={styles.container}>
@@ -656,7 +745,10 @@ export default function AppConfigScreen({ onClose }: AppConfigScreenProps) {
         animationType="slide"
         onRequestClose={() => setShowParamMasterModal(false)}
       >
-        <ParamMasterScreen onClose={() => setShowParamMasterModal(false)} />
+        <ParamMasterScreen
+          onClose={() => setShowParamMasterModal(false)}
+          initialVerifiedPin={verifiedPin}
+        />
       </Modal>
     </View>
   );
@@ -1044,5 +1136,112 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: "700",
     color: "#334155",
+  },
+  // JAVITH 22-12-2026,SuMu: Unipro Setup Passcode lock gate styles matching ParamMasterScreen.
+  lockContainer: {
+    flex: 1,
+    backgroundColor: "#f1f5f9",
+    alignItems: "center",
+    justifyContent: "center",
+    padding: 20,
+  },
+  lockCard: {
+    width: "100%",
+    maxWidth: 420,
+    backgroundColor: "#ffffff",
+    borderRadius: 16,
+    padding: 28,
+    alignItems: "center",
+    borderWidth: 1,
+    borderColor: "#e2e8f0",
+    elevation: 6,
+  },
+  lockIconCircle: {
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    backgroundColor: "#fff1f2",
+    alignItems: "center",
+    justifyContent: "center",
+    marginBottom: 14,
+  },
+  lockTitle: {
+    fontSize: 20,
+    fontWeight: "800",
+    color: "#0f172a",
+    textAlign: "center",
+  },
+  lockSubtitle: {
+    fontSize: 13,
+    color: "#64748b",
+    textAlign: "center",
+    marginTop: 6,
+    marginBottom: 18,
+    lineHeight: 18,
+  },
+  lockPinInput: {
+    width: "100%",
+    height: 46,
+    borderWidth: 1.5,
+    borderColor: "#cbd5e1",
+    borderRadius: 10,
+    paddingHorizontal: 14,
+    fontSize: 15,
+    color: "#0f172a",
+    backgroundColor: "#f8fafc",
+    marginBottom: 12,
+  },
+  lockErrorBox: {
+    flexDirection: "row",
+    alignItems: "center",
+    width: "100%",
+    backgroundColor: "#fef2f2",
+    borderWidth: 1,
+    borderColor: "#fecaca",
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    marginBottom: 12,
+    gap: 6,
+  },
+  lockErrorText: {
+    fontSize: 12,
+    color: "#dc2626",
+    fontWeight: "600",
+    flex: 1,
+  },
+  lockActions: {
+    flexDirection: "row",
+    width: "100%",
+    gap: 10,
+    marginTop: 4,
+  },
+  lockCancelBtn: {
+    flex: 1,
+    height: 44,
+    borderRadius: 10,
+    backgroundColor: "#f1f5f9",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  lockCancelText: {
+    fontSize: 14,
+    fontWeight: "700",
+    color: "#475569",
+  },
+  lockUnlockBtn: {
+    flex: 1,
+    height: 44,
+    borderRadius: 10,
+    backgroundColor: "#881337",
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+  },
+  lockUnlockText: {
+    fontSize: 14,
+    fontWeight: "700",
+    color: "#ffffff",
   },
 });

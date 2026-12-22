@@ -34,14 +34,16 @@ export interface ParamMasterRow {
 interface ParamMasterScreenProps {
   onClose: () => void;
   onParamsUpdated?: (paramMaster: any, billingConfig: any) => void;
+  initialVerifiedPin?: string | null;
 }
 
 export default function ParamMasterScreen({
   onClose,
   onParamsUpdated,
+  initialVerifiedPin = null,
 }: ParamMasterScreenProps) {
   const [setupPin, setSetupPin] = useState("");
-  const [verifiedPin, setVerifiedPin] = useState<string | null>(null);
+  const [verifiedPin, setVerifiedPin] = useState<string | null>(initialVerifiedPin);
   const [authError, setAuthError] = useState<string | null>(null);
   const [isVerifying, setIsVerifying] = useState(false);
 
@@ -55,6 +57,40 @@ export default function ParamMasterScreen({
     type: "success" | "error";
     msg: string;
   } | null>(null);
+
+  // JAVITH 22-12-2026,SuMu: Reuse already-verified Unipro passcode when opened from AppConfigScreen; standalone still prompts.
+  React.useEffect(() => {
+    if (!initialVerifiedPin) return;
+    let cancelled = false;
+    setIsLoading(true);
+    fetch(`${API_URL}/api/params`, {
+      headers: { "x-unipro-pin": initialVerifiedPin },
+    })
+      .then((res) => res.json().then((data) => ({ ok: res.ok, data })))
+      .then(({ ok, data }) => {
+        if (cancelled) return;
+        if (ok && data.success && Array.isArray(data.rows)) {
+          setRows(data.rows);
+        } else {
+          setVerifiedPin(null);
+          setAuthError(data.message || "Invalid Unipro Setup Passcode.");
+        }
+      })
+      .catch((e: any) => {
+        if (!cancelled) {
+          setStatusBanner({
+            type: "error",
+            msg: e.message || "Failed to load tblMaParamMaster.",
+          });
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [initialVerifiedPin]);
 
   const handleUnlock = async () => {
     const trimmed = setupPin.trim();
