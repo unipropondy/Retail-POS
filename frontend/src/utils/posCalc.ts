@@ -41,6 +41,19 @@ export const DEFAULT_BILLING_CONFIG: BillingConfig = {
   roundOffAbsorb: false,
 };
 
+// JAVITH 22-12-2026,SuMu: Use the price resolved for this sale (including explicit barcode prices).
+// Keep SellingPrice as a fallback only when the retail price is missing.
+export function priceChangeBase(item: { RetailPrice?: number; SellingPrice?: number }, resolved?: number) {
+  return Number(resolved ?? item.RetailPrice ?? item.SellingPrice ?? 0);
+}
+
+// JAVITH 22-12-2026,SuMu: Apply frmPos's percentage to the original price. Round the resulting
+// charge once in cents so the existing backend can derive a balancing discount.
+export function priceAfterPercent(base: number, percent: number) {
+  const cents = base * (100 - percent);
+  return Math.round(cents + Number.EPSILON * Math.abs(cents)) / 100;
+}
+
 export function normalizeQtyByUom(
   rawQty: number | string,
   uom = 'PCS',

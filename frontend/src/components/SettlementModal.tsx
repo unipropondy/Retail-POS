@@ -118,13 +118,16 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
   const [isDenomEditMode, setIsDenomEditMode] = useState(false);
   const [denomEditToken, setDenomEditToken] = useState<string | null>(null);
   const [denomEdited, setDenomEdited] = useState(false);
-  const [denomBackup, setDenomBackup] = useState<DenominationItem[] | null>(null);
+  // JAVITH 22-12-2026,SuMu: First counts need no edit token. Only saved shifts start locked.
+  const canEnterCash = !loading && !saving && (!isExistingSettlement || isDenomEditMode);
+  const [denomBackup, setDenomBackup] = useState<{ counts: DenominationItem[]; payments: PayModeItem[] } | null>(null);
   const [showAdminAuthModal, setShowAdminAuthModal] = useState(false);
   const [adminPasswordInput, setAdminPasswordInput] = useState('');
   const [adminAuthError, setAdminAuthError] = useState('');
   const [adminAuthLoading, setAdminAuthLoading] = useState(false);
 
   const handleVerifyAdminForEdit = async () => {
+    if (!isExistingSettlement || adminAuthLoading) return;
     if (!adminPasswordInput.trim()) {
       setAdminAuthError('Please enter Admin password.');
       return;
@@ -142,7 +145,8 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
         setAdminAuthError(data.message || 'Invalid Admin password.');
         return;
       }
-      setDenomBackup(denominations.map((d) => ({ ...d })));
+      // JAVITH 22-12-2026,SuMu: Cancel restores the cash total and difference along with the count.
+      setDenomBackup({ counts: denominations, payments: payModes });
       setDenomEditToken(data.editToken);
       setIsDenomEditMode(true);
       setDenomEdited(true);
@@ -158,7 +162,8 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
 
   const handleCancelDenomEdit = () => {
     if (denomBackup) {
-      setDenominations(denomBackup);
+      setDenominations(denomBackup.counts);
+      setPayModes(denomBackup.payments);
     }
     setIsDenomEditMode(false);
     setDenomEditToken(null);
@@ -169,7 +174,7 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
   // Handle Touch Numpad press
   const handleKeypadPress = (val: string) => {
     if (activeInputType === 'denom' && activeInputIndex >= 0) {
-      if (!isDenomEditMode) return;
+      if (!canEnterCash) return;
       // JAVITH 05-12-2026,SuMu: Use qtyText so decimal points (e.g. '0.5', '1.25', '2.50') are preserved during keypad entry.
       const denomItem = denominations[activeInputIndex];
       const current = denomItem?.qty || 0;
@@ -193,6 +198,7 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
       }
       handleQtyChange(activeInputIndex, newStr);
     } else if (activeInputType === 'paymode' && activeInputIndex >= 0) {
+      if (isExistingSettlement) return;
       // JAVITH 05-12-2026,SuMu: Use manualAmountText so trailing decimal points (e.g. '64.') and trailing zeros (e.g. '64.20') are preserved during keypad entry.
       const pmItem = payModes[activeInputIndex];
       const current = pmItem?.manualAmount || 0;
@@ -314,6 +320,13 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
   };
 
   const loadSettlementData = async (shift: string) => {
+    // JAVITH 22-12-2026,SuMu: Never carry an authorized edit or previous counts into another shift.
+    setIsDenomEditMode(false);
+    setDenomEditToken(null);
+    setDenomEdited(false);
+    setDenomBackup(null);
+    setShowAdminAuthModal(false);
+    setAdminPasswordInput('');
     setLoading(true);
     try {
       const url = `${API_BASE_URL}/api/settlement/init?terminalCode=${encodeURIComponent(
@@ -323,7 +336,8 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
       const res = await fetch(url);
       const data = await res.json();
 
-      if (!res.ok || !data.success) {
+      if (!res.ok || !data.success || typeof data.isExistingSettlement !== 'boolean') {
+        setIsAuthenticated(false);
         Alert.alert('Settlement Notice', data.message || 'Failed to load settlement.');
         setLoading(false);
         return;
@@ -363,6 +377,7 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
         setCreditSales(data.creditSales);
       }
     } catch (err: any) {
+      setIsAuthenticated(false);
       Alert.alert('Error', err.message || 'Failed to load settlement details.');
     } finally {
       setLoading(false);
@@ -371,6 +386,7 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
 
   // Update Denomination Qty
   const handleQtyChange = (index: number, text: string) => {
+    if (!canEnterCash) return;
     // JAVITH 05-12-2026,SuMu: Replaced parseInt with parseFloat and preserved raw decimal string in qtyText so decimal quantities (0.5, 1.25, 2.50) work.
     const sanitized = text.replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1');
     const qty = parseFloat(sanitized) || 0;
@@ -786,7 +802,7 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
                 </View>
                 {isExistingSettlement && (
                   <View style={styles.settledBadge}>
-                    <Text style={styles.settledBadgeText}>SETTLED (VIEW ONLY)</Text>
+                    <Text style={styles.settledBadgeText}>{isDenomEditMode ? 'SETTLED (EDIT MODE)' : 'SETTLED (VIEW ONLY)'}</Text>
                   </View>
                 )}
               </View>
@@ -983,7 +999,8 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
                       <View style={styles.sectionHeader}>
                         <MaterialCommunityIcons name="cash-multiple" size={18} color="#7A0C2E" />
                         <Text style={styles.sectionTitle} numberOfLines={1}>1. Cash Denominations</Text>
-                        {!isDenomEditMode ? (
+                        {/* JAVITH 22-12-2026,SuMu: Only finalized settlements need the supervised Edit controls. */}
+                        {!isExistingSettlement ? null : !isDenomEditMode ? (
                           <TouchableOpacity
                             onPress={() => {
                               setAdminPasswordInput('');
@@ -1045,10 +1062,10 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
                               <TextInput
                                 style={[
                                   styles.qtyInput,
-                                  !isDenomEditMode && { backgroundColor: '#F3F4F6', color: '#4B5563' },
-                                  activeInputType === 'denom' && activeInputIndex === idx && styles.inputHighlight,
+                                  !canEnterCash && { backgroundColor: '#F3F4F6', color: '#4B5563' },
+                                  canEnterCash && activeInputType === 'denom' && activeInputIndex === idx && styles.inputHighlight,
                                 ]}
-                                editable={isDenomEditMode}
+                                editable={canEnterCash}
                                 keyboardType="numeric"
                                 value={denom.qtyText !== undefined ? denom.qtyText : (denom.qty > 0 ? String(denom.qty) : '')}
                                 placeholder="0"
@@ -1109,7 +1126,7 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
                                 )}
 
                                 <View style={[styles.cell, { flex: 1.3, alignItems: 'flex-end' }]}>
-                                  {isCash || isExpense ? (
+                                  {isCash || isExpense || isExistingSettlement ? (
                                     <Text style={[styles.manualAmountReadOnly, isCash && { fontWeight: '700', color: '#1B5E20' }]}>
                                       ${pm.manualAmount.toFixed(2)}
                                     </Text>

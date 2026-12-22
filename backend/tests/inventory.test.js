@@ -178,6 +178,25 @@ test('F11 preview then 5% off adds one unit once and still checks stock', async 
   }
 });
 
+// JAVITH 22-12-2026,SuMu: Manual and direct barcode lookups must agree with the retail-based touch price.
+test('F11 uses retail when the selling price differs and posts a balanced 5% line', async () => {
+  for (const [retail, charge, discount] of [[86.50, 82.18, 4.32], [6.60, 6.27, 0.33]]) {
+    const fx = inventoryFixture({ master: { RetailPrice: retail, SellingPrice: 5.50 }, priceLimit: 10 });
+    const manual = await fx.call('/lookup', { rawCode: 'BAR1' });
+    assert.equal(manual.body.price, retail);
+    for (const skuCode of ['SKU1', 'BAR1']) {
+      const preview = await fx.call('/direct-sku', { skuCode, previewPriceChange: true });
+      assert.equal(preview.body.item.Price, retail);
+    }
+    const sale = await fx.call('/direct-sku', { skuCode: 'SKU1', overridePrice: charge });
+    assert.equal(sale.code, 200);
+    const inserts = fx.requests.filter(r => /INSERT INTO tblTempSales/i.test(r.text));
+    assert.equal(inserts.length, 1);
+    const row = inserts[0].values;
+    assert.deepEqual([row.price, row.charge, row.disc, row.amount], [retail, charge, discount, charge]);
+  }
+});
+
 test('carton lookup and direct sale use base units and keep the exact carton total', async () => {
   const fx = inventoryFixture();
   const lookup = await fx.call('/lookup', { rawCode: '2*CARTON6' });

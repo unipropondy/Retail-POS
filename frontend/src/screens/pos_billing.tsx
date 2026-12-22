@@ -77,6 +77,8 @@ import {
   DEFAULT_BILLING_CONFIG,
   computePosSummary,
   previewPosSummary,
+  priceChangeBase,
+  priceAfterPercent,
   normalizeQtyByUom,
   formatQtyDisplay,
 } from "../utils/posCalc";
@@ -790,6 +792,8 @@ export default function PosBillingScreen({
     number | null
   >(null);
   const [isClearing, setIsClearing] = useState<boolean>(false);
+  // JAVITH 22-12-2026,SuMu: Keep the settlement continuation only during F2 supervisor approval.
+  const settlementClearPending = useRef(false);
   const [isDeleting, setIsDeleting] = useState<boolean>(false);
   const [showAllCounters, setShowAllCounters] = useState<boolean>(false);
   const [pendingLogoutAfterAction, setPendingLogoutAfterAction] =
@@ -1973,17 +1977,15 @@ export default function PosBillingScreen({
         return;
       }
 
-      const existingPrice =
-        Number(finalPrice) > 0
-          ? Number(finalPrice)
-          : Number(item.SellingPrice || 0);
+      // JAVITH 22-12-2026,SuMu: Use the displayed retail/lookup price throughout F11, including cashier limits.
+      const existingPrice = priceChangeBase(item, explicitPrice);
 
       setPendingZeroPriceItem({
         InventoryCode: item.InventoryCode,
         Description: finalDesc,
-        SellingPrice: item.SellingPrice,
-        RetailPrice: item.SellingPrice,
-        Price: item.SellingPrice,
+        SellingPrice: existingPrice,
+        RetailPrice: existingPrice,
+        Price: existingPrice,
         UOM: item.UOM || "PCS",
         Stock: initialStock,
         isPriceChangeMode: true,
@@ -2283,10 +2285,12 @@ export default function PosBillingScreen({
         focusAmountField();
         return;
       }
+      // JAVITH 22-12-2026,SuMu: Match the selected grid row when editing an existing line, even if the HUD changed.
+      const selected = cart[selectedCartIndex >= 0 ? selectedCartIndex : cart.length - 1];
       const basePrice = pendingZeroPriceItem
-        ? Number(pendingZeroPriceItem.RetailPrice ?? pendingZeroPriceItem.SellingPrice ?? pendingZeroPriceItem.Price ?? 0)
-        : Number(activeItem?.price || 0);
-      enteredPrice = parseFloat((basePrice * (1 - pct / 100)).toFixed(2));
+        ? priceChangeBase(pendingZeroPriceItem, pendingZeroPriceItem.Price)
+        : Number((!skuCode.trim() && selected ? selected.normalPrice || selected.price : activeItem?.price) || 0);
+      enteredPrice = priceAfterPercent(basePrice, pct);
     }
     if (isNaN(enteredPrice) || enteredPrice <= 0) {
       if (pendingZeroPriceItem) {
@@ -2318,9 +2322,7 @@ export default function PosBillingScreen({
 
       // VB.NET txtPrice_Leave Price Change Validation
       if (targetItem.isPriceChangeMode) {
-        const originalPrice = Number(
-          targetItem.SellingPrice || targetItem.Price || 0,
-        );
+        const originalPrice = priceChangeBase(targetItem, targetItem.Price);
         if (
           originalPrice > 0 &&
           maxPriceChangeAllowed < 100
@@ -3038,8 +3040,11 @@ export default function PosBillingScreen({
       const data = await res.json();
       if (res.ok && data.authorized) {
         setShowClearAdminModal(false);
-        // Admin authorized
-        if (pendingReleaseHoldNo !== null) {
+        // JAVITH 22-12-2026,SuMu: Settlement Yes already confirmed clearing. Preserve the separate hold-release path.
+        if (settlementClearPending.current) {
+          settlementClearPending.current = false;
+          await executeClearBackend(data.adminUser, openAfterClear);
+        } else if (pendingReleaseHoldNo !== null) {
           const hNo = pendingReleaseHoldNo;
           setPendingReleaseHoldNo(null);
           showConfirm(
@@ -3073,13 +3078,17 @@ export default function PosBillingScreen({
   };
 
   // F2 Clear Click Handler - Step-by-step VB.NET permission & confirmation flow
-  const handleClearCart = async () => {
+  // JAVITH 22-12-2026,SuMu: Both entry points use F2 permissions, clear audit, slip and reset.
+  const openAfterClear = () => setShowSettlementModal(true);
+  const handleClearCart = () => requestCartClear(false);
+  const requestCartClear = async (forSettlement: boolean) => {
     if (stockQueue.pending()) return;
     if (isClearing) return;
 
     // If cart is already empty, reset screen inputs and clean terminal temp tables
     if (cart.length === 0) {
-      executeClearBackend();
+      if (forSettlement) openAfterClear();
+      else await executeClearBackend();
       return;
     }
 
@@ -3090,12 +3099,20 @@ export default function PosBillingScreen({
       );
       const permData = await permRes.json();
 
+      if (forSettlement && (!permRes.ok || !permData.success || typeof permData.requiresAdminAuth !== "boolean")) {
+        showAlert("Clear Failed", permData.message || "Could not verify clear permission.", "error");
+        return;
+      }
       if (permRes.ok && permData.requiresAdminAuth) {
-        // Cashier permission denied: prompt for Admin Credentials
+        settlementClearPending.current = forSettlement;
         setShowClearAdminModal(true);
         return;
       }
 
+      if (forSettlement) {
+        await executeClearBackend(undefined, openAfterClear);
+        return;
+      }
       // Cashier is permitted (or Admin): Prompt confirmation dialog
       showConfirm(
         "Confirmation",
@@ -3106,6 +3123,11 @@ export default function PosBillingScreen({
         "No",
       );
     } catch (err) {
+      // JAVITH 22-12-2026,SuMu: Keep F2 fallback, but never proceed to settlement on an unknown permission.
+      if (forSettlement) {
+        showAlert("Clear Failed", "Could not verify clear permission.", "error");
+        return;
+      }
       // If permission check fails, show fallback confirmation dialog
       showConfirm(
         "Confirmation",
@@ -3116,6 +3138,20 @@ export default function PosBillingScreen({
         "No",
       );
     }
+  };
+
+  // JAVITH 22-12-2026,SuMu: Keep the same confirmation for the menu and PageDown.
+  const requestSettlement = () => {
+    if (stockQueue.pending() || isClearing || showClearAdminModal || showSettlementModal) return;
+    if (!cart.length) return openAfterClear();
+    showConfirm(
+      "Confirm Settlement",
+      "Cart items are available. Do you want to clear the cart and proceed with settlement?",
+      () => requestCartClear(true),
+      undefined,
+      "Yes",
+      "No",
+    );
   };
 
   // Hold current bill (F6 Hold) - Enforces HOLDBILL and AllowHoldOnlyTwobills settings
@@ -5391,7 +5427,8 @@ export default function PosBillingScreen({
         return;
       }
       const origPrice = targetItem.normalPrice || targetItem.price;
-      parsed = parseFloat((origPrice * (1 - pct / 100)).toFixed(2));
+      // JAVITH 22-12-2026,SuMu: Keep inline edits consistent with the F11 unit charge.
+      parsed = priceAfterPercent(origPrice, pct);
     }
     if (isNaN(parsed) || (field === "qty" ? parsed <= 0 : parsed < 0)) {
       isCommittingCellRef.current = false;
@@ -5450,7 +5487,8 @@ export default function PosBillingScreen({
         showAlert("Invalid Percentage", "Please enter a valid percentage between 0% and 100%.", "warning");
         return;
       }
-      newPrice = parseFloat((originalPrice * (1 - pct / 100)).toFixed(2));
+      // JAVITH 22-12-2026,SuMu: Keep the modal on the same percentage rounding rule.
+      newPrice = priceAfterPercent(originalPrice, pct);
     }
 
     if (isNaN(newPrice) || newPrice < 0) {
@@ -5680,7 +5718,7 @@ export default function PosBillingScreen({
     handleFastQtyCommit,
     handleFastDiscAmountCommit,
     openVoidBillModal: () => setShowVoidBillModal(true),
-    openSettlementModal: () => setShowSettlementModal(true),
+    openSettlementModal: requestSettlement,
     openPaymodeModificationModal: () => setShowPaymodeModificationModal(true),
     openExpenseModal: () => setShowExpenseModal(true),
     openDiscountModal: () => {
@@ -5756,7 +5794,7 @@ export default function PosBillingScreen({
       handleFastQtyCommit,
       handleFastDiscAmountCommit,
       openVoidBillModal: () => setShowVoidBillModal(true),
-      openSettlementModal: () => setShowSettlementModal(true),
+      openSettlementModal: requestSettlement,
       openPaymodeModificationModal: () => setShowPaymodeModificationModal(true),
       openExpenseModal: () => setShowExpenseModal(true),
       openDiscountModal: () => {
@@ -9615,46 +9653,7 @@ export default function PosBillingScreen({
                   style={[styles.menuGridTile, styles.tileBlue]}
                   onPress={() => {
                     setShowMoreMenuModal(false);
-                    if (cart.length > 0) {
-                      showConfirm(
-                        "Confirm Settlement",
-                        "Cart items are available. Do you want to clear the cart and proceed with settlement?",
-                        async () => {
-                          try {
-                            const activeTerm = (terminalCode || "").trim();
-                            const res = await fetch(`${API_URL}/api/cart/temp-sales/clear`, {
-                              method: "POST",
-                              headers: { "Content-Type": "application/json" },
-                              body: JSON.stringify({ terminalCode: activeTerm }),
-                            });
-                            const data = await res.json().catch(() => ({}));
-                            if (res.ok && data?.success) {
-                              setCart([]);
-                              setSelectedCartIndex(-1);
-                              setActiveItem({
-                                name: "READY TO SCAN / SELECT ITEM",
-                                qty: 0,
-                                price: 0.0,
-                                stock: 0,
-                              });
-                              setFastQty("1");
-                              setFastPrice("0.00");
-                              setFastDisc("0.00");
-                              setShowSettlementModal(true);
-                            } else {
-                              showAlert("Error", data?.message || "Failed to clear cart before settlement.", "error");
-                            }
-                          } catch (err: any) {
-                            showAlert("Error", err?.message || "Failed to clear cart before settlement.", "error");
-                          }
-                        },
-                        undefined,
-                        "Yes",
-                        "No",
-                      );
-                      return;
-                    }
-                    setShowSettlementModal(true);
+                    requestSettlement();
                   }}
                   activeOpacity={0.8}
                 >
@@ -10363,6 +10362,7 @@ export default function PosBillingScreen({
         visible={showClearAdminModal}
         onClose={() => {
           setShowClearAdminModal(false);
+          settlementClearPending.current = false;
           setPendingReleaseHoldNo(null);
         }}
         onSubmit={handleClearAdminAuthSubmit}
