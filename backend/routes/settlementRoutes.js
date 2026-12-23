@@ -1,7 +1,8 @@
+// JAVITH 23-12-2026,SuMu: DB=NEW review against frmPos1.vb btn_Settlement_Click, btn_DayEndReport_Click. Keep app-specific integration separate.
 // ==============================================================================
 // File: settlementRoutes.js
 // Description: Express routes for POS Settlement operations matching exact VB.NET
-//              frmSettlement.vb, clsSales.vb, and frmPos.vb current database logic.
+// frmSettlement.vb, clsSales.vb, and existing current database logic.
 // Database: Uses existing tables and stored procedures ONLY (No schema alterations).
 // ==============================================================================
 
@@ -915,7 +916,7 @@ router.post('/reprint-slip', async (req, res) => {
 
 /**
  * 6. POST /api/settlement/day-end
- * Implements exact VB.NET lbl_dayend_Click from frmPos.vb:
+ * Day-end integration for frmPos1.vb btn_DayEndReport_Click:
  * 1. Checks if any bill exists: If none -> "No Sales to Dayend"
  * 2. Checks if any bill is un-settled (ShiftNo is null) -> "Please do Settlement Before Dayend"
  * 3. Calls `Exec sp_Dayend 'N', @Date, @User, @CompanyCode`

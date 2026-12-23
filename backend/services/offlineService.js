@@ -1,7 +1,8 @@
+// JAVITH 23-12-2026,SuMu: DB=NEW review against frmPos1.vb btn_upload_Click. Keep app-specific integration separate.
 // ==============================================================================
 // Module: Offline Sales Upload Service (Exact VB.NET frmUploadOfflineData Parity)
 // File: backend/services/offlineService.js
-// Reference: frmPos.vb (lblUpload_Click), frmUploadOfflineData.vb,
+// Reference: frmPos1.vb btn_upload_Click, frmUploadOfflineData.vb,
 //            clsSyncStandAlone.vb (fncGetOfflineSales), clsSales.vb (fncClearStandAloneTran)
 // ==============================================================================
 

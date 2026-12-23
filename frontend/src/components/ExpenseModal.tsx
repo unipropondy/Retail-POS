@@ -1,9 +1,10 @@
+// JAVITH 23-12-2026,SuMu: DB=NEW review against frmPos1.vb btn_Expenses_Click. Keep app-specific integration separate.
 // ==============================================================================
 // Author: JAVITH, BAVANI 13-11-2026
 // Project: Supermarket Retail POS
 // Module: Expense / Petty Cash Entry Modal
 // File: frontend/src/components/ExpenseModal.tsx
-// Description: Implements exact VB.NET logic from frmPos.vb (btn_Expenses_Click)
+// Description: Application workflow for (btn_Expenses_Click)
 //              and frmExpense.vb:
 //              - Standalone-mode validation
 //              - Checks cashier permission for "Ctrl + E" (tblPosPermission)

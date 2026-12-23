@@ -1,3 +1,4 @@
+// JAVITH 23-12-2026,SuMu: DB=NEW review against frmPos1.vb subGetinventory, txtInventoryCode_Leave. Keep app-specific integration separate.
 // ==============================================================================
 // Project: Supermarket Retail POS
 // Module: Touch Screen Inventory (Groups & Items)
@@ -290,6 +291,13 @@ router.get('/image/:inventoryCode', async (req, res) => {
 // Parses Qty prefix (*), Weighing scale barcodes (20...), resolves Barcode/Carton,
 // validates InActive/Discontinued/Voucher/ZeroPrice/QOH stock, and returns item package.
 // ------------------------------------------------------------------------------
+// JAVITH 23-12-2026,SuMu: frmPos1.vb subGetinventory 1694-1711. Keep sticker, carton and chilled item pricing.
+function deliveryRate(body, item, resolved, scale) {
+  const rate = Number(item.SellingPrice);
+  return body.deliveryPrice === true && !resolved.isCarton && !scale.isScale &&
+    !(item.Chilled && Number(item.ChilledPrice) > 0) && rate > 0 && Number.isFinite(rate) ? rate : undefined;
+}
+
 router.post('/lookup', async (req, res) => {
   try {
     const pool = await getPool();
@@ -337,7 +345,7 @@ router.post('/lookup', async (req, res) => {
     const effectiveGstPrec = resolveItemGstPrec(item, billingConfig);
 
     // Check D: Pricing determination (Carton -> Weighing Scale -> Normal RetailPrice)
-    let rawBasePrice = Number(item.RetailPrice || item.SellingPrice || 0);
+    let rawBasePrice = deliveryRate(req.body, item, resolveRes, scaleRes) ?? Number(item.RetailPrice || item.SellingPrice || 0);
     if (resolveRes.isCarton) {
       rawBasePrice = resolveRes.unitPriceFromCarton;
     }
@@ -677,7 +685,7 @@ router.post('/direct-sku', async (req, res) => {
     const loc = await getDbLocationCode(pool, termCode, locationCode, { preferTerminal: true });
     if (!loc) return res.status(400).json({ success: false, message: 'Stock location could not be resolved for this terminal.' });
 
-    // JAVITH 21-12-2026,SuMu: Check voucher vs normal item mixing (frmPos.vb L2734-2757).
+    // JAVITH 21-12-2026,SuMu: Check voucher vs normal item mixing.
     const isVoucher = Boolean(item.IsVoucherItem);
     const cartCheckReq = pool.request();
     cartCheckReq.input('term', sql.VarChar(20), termCode);
@@ -702,12 +710,12 @@ router.post('/direct-sku', async (req, res) => {
       || posItemService.resolveEffectiveDisplayDesc(item, billingConfig);
 
     // Determine effective base price
-    let baseUnitPrice = Number(item.RetailPrice !== null && item.RetailPrice !== undefined ? item.RetailPrice : item.SellingPrice) || 0;
+    let baseUnitPrice = deliveryRate(req.body, item, resolveRes, scaleRes) ?? (Number(item.RetailPrice ?? item.SellingPrice) || 0);
     if (resolveRes.isCarton) {
       baseUnitPrice = resolveRes.unitPriceFromCarton;
     }
 
-    // JAVITH 21-12-2026,SuMu: Chilled / Special item prompt (frmPos.vb L3073-3085).
+    // JAVITH 21-12-2026,SuMu: Chilled / Special item prompt.
     if (overridePrice === undefined && !scaleRes.isScale && !resolveRes.isCarton && Boolean(item.Chilled) && Number(item.ChilledPrice || 0) > 0) {
       if (specialPriceChoice === 'special') {
         baseUnitPrice = Number(item.ChilledPrice);
@@ -835,7 +843,7 @@ router.post('/direct-sku', async (req, res) => {
     const effectivePromoName = trimmedSku || invCode;
     const gstPerc = resolveItemGstPrec(item, billingConfig);
 
-    // JAVITH 21-12-2026,SuMu: Keep subAddtoGrid merge criteria aligned with frmPos.vb (L4064):
+    // JAVITH 21-12-2026,SuMu: Keep subAddtoGrid merge criteria for the current cart:
     // Merge only when NOT weighing scale (ItemType <> '1' and UOM <> 'KG'), same code, same desc, same price, and same sign
     let existing = { recordset: [] };
     if (effectiveItemType === 'NORMAL' && String(item.UOM || '').trim().toUpperCase() !== 'KG') {
@@ -945,7 +953,7 @@ router.post('/direct-sku', async (req, res) => {
       insertReq.input('brand', sql.VarChar(50), String(item.BrandCode || '').trim());
       insertReq.input('cat', sql.VarChar(50), String(item.CategoryCode || '').trim());
       insertReq.input('avgCost', sql.Decimal(18, 2), Number(item.AverageCost || 0));
-      // JAVITH 21-12-2026,SuMu: Keep Price Change line semantics (frmPos.vb subAddtoGrid L4064): when Price Change lowers retailPrice < baseUnitPrice, keep Price = baseUnitPrice, Charge = retailPrice, Discount = (baseUnitPrice - retailPrice) * qty, Amount = retailPrice * qty.
+      // JAVITH 21-12-2026,SuMu: Keep Price Change line semantics (frmPos1.vb subAddtoGrid): when Price Change lowers retailPrice < baseUnitPrice, keep Price = baseUnitPrice, Charge = retailPrice, Discount = (baseUnitPrice - retailPrice) * qty, Amount = retailPrice * qty.
       insertReq.input('price', sql.Decimal(18, 2), parseFloat((isPriceChangeDiscount ? baseUnitPrice : retailPrice).toFixed(2)));
       insertReq.input('charge', sql.Decimal(18, 4), chargeCol);
       insertReq.input('disc', sql.Decimal(18, 2), effectiveDiscNum);

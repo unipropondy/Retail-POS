@@ -1,5 +1,6 @@
+// JAVITH 23-12-2026,SuMu: DB=NEW review against frmPos1.vb subCalcTotal, subRoundOffNetTotal, fncGetFivCentsRndOf. Keep app-specific integration separate.
 // ==============================================================================
-// Module: Frontend POS Billing Calculation Helpers (Exact VB.NET frmPos.vb Parity)
+// Module: Frontend POS Billing Calculation Helpers (POS application)
 // File: frontend/src/utils/posCalc.ts
 // ==============================================================================
 
@@ -22,7 +23,7 @@ export interface BillingConfig {
   posNetTotRndOff: boolean;
   tenCents: boolean;
   roundOffAbsorb: boolean;
-  // JAVITH 22-12-2026,SuMu: Keep the NEW setting available without overriding frmPos net rounding.
+  // JAVITH 22-12-2026,SuMu: Forward the NEW setting for net rounding.
   roundDown?: boolean;
   inventoryAutoManual?: boolean;
 }
@@ -47,7 +48,7 @@ export function priceChangeBase(item: { RetailPrice?: number; SellingPrice?: num
   return Number(resolved ?? item.RetailPrice ?? item.SellingPrice ?? 0);
 }
 
-// JAVITH 22-12-2026,SuMu: Apply frmPos's percentage to the original price. Round the resulting
+// JAVITH 22-12-2026,SuMu: Apply billing's percentage to the original price. Round the resulting
 // charge once in cents so the existing backend can derive a balancing discount.
 export function priceAfterPercent(base: number, percent: number) {
   const cents = base * (100 - percent);
@@ -232,7 +233,8 @@ export function computePosSummary(
     posNetTotRndOff: Boolean(billingConfig.posNetTotRndOff),
     tenCents: Boolean(billingConfig.tenCents),
     roundOffAbsorb: Boolean(billingConfig.roundOffAbsorb),
-    companyShortCode: billingConfig.companyShortCode || '',
+    // JAVITH 23-12-2026,SuMu: Keep the NEW master gate and forward RoundDown as in frmPos1.vb subRoundOffNetTotal.
+    roundDown: Boolean(billingConfig.roundDown),
   });
 
   const dRoundOff = parseFloat((rndNetTotal - rawNetTotal).toFixed(2));
@@ -256,4 +258,24 @@ export function computePosSummary(
     roundOff: dRoundOff,
     grandTotal: parseFloat(rndNetTotal.toFixed(2)),
   };
+}
+
+// JAVITH 23-12-2026,SuMu: frmPos1.vb subGetinventory. Only ordinary items with a delivery rate switch price.
+export function touchRate(item: { SellingPrice?: number; RetailPrice?: number; CartonBarcode?: string; Chilled?: unknown; ChilledPrice?: number }, delivery: boolean) {
+  const rate = Number(item.SellingPrice);
+  if (delivery && !item.CartonBarcode && !(item.Chilled && Number(item.ChilledPrice) > 0) && Number.isFinite(rate) && rate > 0) return rate;
+  return Number(item.RetailPrice ?? item.SellingPrice ?? 0);
+}
+
+// JAVITH 23-12-2026,SuMu: frmPos1.vb subClearDetail (3994–4027) retains Refund but consumes Exchange.
+export function nextEntryQty(refund: boolean) {
+  return refund ? "-1" : "1";
+}
+
+// JAVITH 23-12-2026,SuMu: frmPos1.vb subCommit and btn_cash_Click. Keep F4 deposit recall separate.
+export function tenderBlock(total: number, refund: boolean, pendingSku: string, direct: boolean) {
+  if (pendingSku.trim()) return "Finish entering the current item before checkout.";
+  if (total < 0 && !refund) return "Cannot commit a negative sale. Select Refund to authorize a payout.";
+  if (direct && total === 0 && !refund) return "Unable to tender with zero amount.";
+  return "";
 }

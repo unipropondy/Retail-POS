@@ -1,9 +1,10 @@
+// JAVITH 23-12-2026,SuMu: DB=NEW review against frmPos1.vb btn_Hold_Click, subSalesHold, subSalesRelease, btn_Release_Click. Keep app-specific integration separate.
 // ==============================================================================
 // Project: Supermarket Retail POS
 // Module: Sales Hold and Release (F6 Hold / F7 Release)
 // File: routes/holdRoutes.js
 // Description: Manages persistent Hold & Release workflow directly mirroring VB.NET
-//              frmPos.vb (lblHold_Click L10515, subSalesHold L9376, fncHoldHeaderSave L9493),
+// frmPos1.vb (btn_Hold_Click, subSalesHold, fncHoldHeaderSave),
 //              reusing sp_POS_SalesHoldHeaderSave, sp_POS_SalesHoldDetailSave,
 //              sp_POS_SalesHoldBatchDetailSave, sp_POS_SalesHoldSerialDetailSave,
 //              and sp_POS_DeleteHoldSales.
@@ -14,6 +15,10 @@ const router = express.Router();
 const { sql, getPool } = require('../config/db');
 const configService = require('../config/configService');
 const { getDbLocationCode } = require('../services/locationService');
+const { recalculateAndSyncTempCart, saveTempSalesSummary } = require('../services/tempCartSyncService');
+const { computePosSummary } = require('../services/billingCalcService');
+const { loadCompanyBillingConfig } = require('../services/paramService');
+const { validateBillDiscount } = require('../services/cashierLimits');
 const { heldPricing, releasedPricing } = require('../services/holdPricing');
 
 // ------------------------------------------------------------------------------
@@ -48,21 +53,23 @@ router.get('/check-permission', async (req, res) => {
       return res.status(200).json({ success: true, allowed: true, isAdmin: true });
     }
 
-    // 2. Query tblPOSPermission for F6 function
+    // JAVITH 23-12-2026,SuMu: Keep administrator handling. frmPos1.vb fncGetCashierPermission
+    // (6550-6557) uses matching NEW rows for F6 and F7. Missing permission needs approval.
+    const code = req.query.functionCode || 'F6';
+    if (code !== 'F6' && code !== 'F7') return res.status(400).json({ success: false, message: 'Invalid hold action' });
     const cashierGroup = (user.CashierGroupCode || user.UserGroupCode || '').trim();
     const permReq = pool.request();
+    permReq.input('code', sql.VarChar(2), code);
     permReq.input('grp', sql.VarChar(50), cashierGroup);
     const permRes = await permReq.query(`
       SELECT Status
       FROM tblPOSPermission
       WHERE UPPER(RTRIM(LTRIM(CashierGroupCode))) = UPPER(@grp)
-        AND UPPER(RTRIM(LTRIM(FunctionCode))) = 'F6'
+        AND UPPER(RTRIM(LTRIM(FunctionCode))) = @code
     `);
 
-    let allowed = true; // default in POS if not explicitly blocked
-    if (permRes.recordset.length > 0) {
-      allowed = Boolean(permRes.recordset[0].Status);
-    }
+    // JAVITH 23-12-2026,SuMu: Retain the application safeguard for explicitly disabled groups.
+    const allowed = permRes.recordset.length > 0 && permRes.recordset.every(row => row.Status === true || row.Status === 1);
 
     return res.status(200).json({
       success: true,
@@ -334,18 +341,18 @@ router.post('/save', async (req, res) => {
       }
     }
 
-    // 2. Calculate summary totals
-    let totalValue = 0;
-    let totalDiscount = 0;
-    let totalLines = items.length;
-
-    items.forEach(it => {
-      const lineAmt = Number(it.amount || (it.qty * it.price - (it.disc || 0)));
-      totalValue += (Number(it.qty) * Number(it.price));
-      totalDiscount += Number(it.disc || 0);
-    });
-
-    const netTotal = parseFloat((totalValue - totalDiscount).toFixed(2));
+    // JAVITH 23-12-2026,SuMu: frmPos1.vb fncHoldHeaderSave (7404). Keep the existing procedure and
+    // distinguish line discounts from the bill discount. Reuse checkout tax, rounding and cashier limits.
+    const config = await loadCompanyBillingConfig(pool);
+    const billDiscount = Number(req.body.billDiscount ?? 0);
+    const summary = computePosSummary(items, billDiscount, config);
+    if (!Number.isFinite(billDiscount) || billDiscount < 0 || billDiscount > Math.max(0, summary.grossTotal)) {
+      await transaction.rollback();
+      return res.status(400).json({ success: false, message: 'Invalid bill discount.' });
+    }
+    await validateBillDiscount(pool, req, termCode, summary.grossTotal, billDiscount);
+    const { totalValue, detailDiscount: totalDiscount, totalItems: totalLines, netTotal } = summary;
+    const discountPct = summary.grossTotal > 0 ? 100 * billDiscount / summary.grossTotal : 0;
 
     // 3. Save Hold Header using sp_POS_SalesHoldHeaderSave
     const hdrReq = new sql.Request(transaction);
@@ -354,12 +361,12 @@ router.post('/save', async (req, res) => {
     hdrReq.input('InvoiceDate', sql.SmallDateTime, new Date());
     hdrReq.input('TotalValue', sql.Decimal(18, 2), totalValue);
     hdrReq.input('DetailDiscount', sql.Decimal(18, 2), totalDiscount);
-    hdrReq.input('NetDiscountAmount', sql.Decimal(18, 2), 0);
-    hdrReq.input('NetDiscountPerc', sql.Decimal(18, 2), 0);
+    hdrReq.input('NetDiscountAmount', sql.Decimal(18, 2), billDiscount);
+    hdrReq.input('NetDiscountPerc', sql.Decimal(18, 2), discountPct);
     hdrReq.input('MemberDiscount', sql.Decimal(18, 2), 0);
-    hdrReq.input('TotalDiscount', sql.Decimal(18, 2), totalDiscount);
+    hdrReq.input('TotalDiscount', sql.Decimal(18, 2), summary.discount);
     hdrReq.input('DiscountType', sql.VarChar(20), '');
-    hdrReq.input('Gst', sql.Decimal(18, 4), 0);
+    hdrReq.input('Gst', sql.Decimal(18, 4), summary.tax);
     hdrReq.input('NetTotal', sql.Decimal(18, 2), netTotal);
     hdrReq.input('CashierID', sql.VarChar(10), cId.slice(0, 10));
     hdrReq.input('LocationCode', sql.VarChar(10), resolvedLocCode.slice(0, 10));
@@ -375,7 +382,7 @@ router.post('/save', async (req, res) => {
     hdrReq.input('Address3', sql.VarChar(50), '');
     hdrReq.input('Phone', sql.VarChar(15), '');
     hdrReq.input('Fax', sql.VarChar(15), '');
-    hdrReq.input('GstType', sql.Char(1), 'Z');
+    hdrReq.input('GstType', sql.Char(1), config.gstType || 'Z');
     hdrReq.input('RoundOff', sql.Decimal(18, 2), 0);
     hdrReq.input('Remarks', sql.NVarChar(400), remarks);
     hdrReq.input('UserID', sql.Char(10), cId.slice(0, 10));
@@ -424,7 +431,7 @@ router.post('/save', async (req, res) => {
       detReq.input('InventoryCode', sql.VarChar(20), invCode.slice(0, 20));
       detReq.input('Description', sql.NVarChar(100), String(item.description || item.Description || '').slice(0, 100));
       detReq.input('Qty', sql.Decimal(18, 3), qtyNum);
-      // JAVITH 22-12-2026,SuMu: Keep gross and discount amounts intact; pass frmPos's charge and retail separately.
+      // JAVITH 22-12-2026,SuMu: Keep gross and discount amounts intact; pass billing's charge and retail separately.
       const held = heldPricing(item, attr.RetailPrice);
       detReq.input('Price', sql.Decimal(18, 2), held.price);
       detReq.input('TotalValue', sql.Decimal(18, 2), lineTotal);
@@ -459,6 +466,8 @@ router.post('/save', async (req, res) => {
     clearTempReq.input('term', sql.VarChar(20), termCode);
     await clearTempReq.query(`DELETE FROM tblTempSales WHERE RTRIM(LTRIM(TerminalCode)) = @term`);
 
+    // JAVITH 23-12-2026,SuMu: Clear only this parked summary to prevent discount carryover.
+    await saveTempSalesSummary(transaction, termCode, null);
     // Commit transaction
     await transaction.commit();
 
@@ -492,6 +501,12 @@ router.post('/:holdNo/release', async (req, res) => {
   const { terminalCode } = req.body;
   const termCode = (terminalCode || '').trim();
 
+  // JAVITH 23-12-2026,SuMu: frmPos1.vb btn_Release_Click requires an empty active till.
+  // Reject missing session information before touching any parked bill.
+  if (!termCode || !String(req.body.cashierId || '').trim() || !Number.isSafeInteger(holdNo) || holdNo <= 0) {
+    return res.status(400).json({ success: false, message: 'Terminal, cashier and valid hold number required.' });
+  }
+
   const transaction = new sql.Transaction(pool);
   try {
     await transaction.begin();
@@ -499,7 +514,7 @@ router.post('/:holdNo/release', async (req, res) => {
     // 1. Fetch Header & Details
     const hReq = new sql.Request(transaction);
     hReq.input('hNo', sql.Decimal(18, 0), holdNo);
-    const hRes = await hReq.query(`SELECT * FROM tblPOSSalesHoldHeader WHERE HoldNo = @hNo`);
+    const hRes = await hReq.query(`SELECT * FROM tblPOSSalesHoldHeader WITH (UPDLOCK,HOLDLOCK) WHERE HoldNo = @hNo`);
     if (hRes.recordset.length === 0) {
       await transaction.rollback();
       return res.status(404).json({ success: false, message: 'Hold bill not found' });
@@ -534,18 +549,23 @@ router.post('/:holdNo/release', async (req, res) => {
       uom: d.UOM || 'PCS',
     }));
 
-    // 3. Clear existing tblTempSales for this terminal before populating released bill
-    if (termCode) {
-      const clearReq = new sql.Request(transaction);
-      clearReq.input('term', sql.VarChar(20), termCode);
-      await clearReq.query(`DELETE FROM tblTempSales WHERE RTRIM(LTRIM(TerminalCode)) = @term`);
-
-      // Populate tblTempSales in a single batch insert so persistence works instantly without round-trip latency
-      if (cartItems.length > 0) {
+    // JAVITH 23-12-2026,SuMu: Recheck inside the release transaction. Keep sp_POS_DeleteHoldSales
+    // after successful restoration only. Never discard a concurrent scan or an empty hold.
+    const check = new sql.Request(transaction);
+    check.input('term', sql.VarChar(20), termCode);
+    const occupied = await check.query('SELECT TOP 1 TempID FROM tblTempSales WITH (UPDLOCK,HOLDLOCK) WHERE TerminalCode = @term');
+    if (!cartItems.length || occupied.recordset.length) {
+      await transaction.rollback();
+      return res.status(409).json({ success: false, message: !cartItems.length
+        ? 'This hold has no detail rows.' : 'Please clear the cart before releasing the bill.' });
+    }
+    // Keep each parameterized insert below SQL Server's 2100-parameter limit.
+    for (let offset = 0; offset < cartItems.length; offset += 100) {
+        const batch = cartItems.slice(offset, offset + 100);
         const insTemp = new sql.Request(transaction);
         insTemp.input('term', sql.VarChar(20), termCode);
 
-        const valueClauses = cartItems.map((it, i) => {
+        const valueClauses = batch.map((it, i) => {
           insTemp.input(`code_${i}`, sql.VarChar(50), it.code);
           insTemp.input(`desc_${i}`, sql.VarChar(200), it.description);
           insTemp.input(`qty_${i}`, sql.Decimal(18, 4), it.qty);
@@ -573,8 +593,15 @@ router.post('/:holdNo/release', async (req, res) => {
             DiscountPriceCode, Salesman, PromoName, MemDiscount, ItemType, MemName
           ) VALUES ${valueClauses}
         `);
-      }
     }
+
+    // JAVITH 23-12-2026,SuMu: frmPos1.vb subReleaseSalesHeader/subReleaseSalesDetail.
+    // Use actual TempIDs and the same promotion pass as scans. Roll back the hold if restore fails.
+    const billDiscount = Number(header.NetDiscountAmount || 0);
+    const restored = await recalculateAndSyncTempCart(pool, termCode, {
+      billDiscount, cartExecutor: transaction,
+    });
+    if (restored.cartItems.length !== cartItems.length) throw new Error('Incomplete hold restore');
 
     // 4. Delete Hold records via sp_POS_DeleteHoldSales
     const delReq = new sql.Request(transaction);
@@ -587,7 +614,9 @@ router.post('/:holdNo/release', async (req, res) => {
       success: true,
       message: `Hold #${holdNo} released successfully`,
       header,
-      items: cartItems,
+      items: restored.cartItems,
+      billDiscount,
+      summary: restored.summary,
     });
   } catch (err) {
     await transaction.rollback();

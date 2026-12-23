@@ -1,4 +1,5 @@
-// JAVITH 21-12-2026,SuMu: frmPos.vb -> fncGetQtyByItem. Preserve branch isolation and distinguish unknown from zero.
+// JAVITH 23-12-2026,SuMu: DB=NEW review against frmPos1.vb txtInventoryCode_Leave, subDisplayHeader. Keep app-specific integration separate.
+// JAVITH 21-12-2026,SuMu: frmPos1.vb subDisplayHeader calls fncGetQtyByItem. Preserve branch isolation and distinguish unknown from zero.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { branchOnHand } = require('../../frontend/src/utils/stockDisplay.ts');

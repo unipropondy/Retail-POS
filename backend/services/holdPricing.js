@@ -1,4 +1,5 @@
-// JAVITH 22-12-2026,SuMu: frmPos saves the charged price separately from retail.
+// JAVITH 23-12-2026,SuMu: DB=NEW review against frmPos1.vb fncHoldDetailSave, subReleaseSalesDetail. Keep app-specific integration separate.
+// JAVITH 22-12-2026,SuMu: billing saves the charged price separately from retail.
 // Tag only confirmed price reductions so promotion discounts remain recalculable.
 function heldPricing(item, retailPrice) {
   const price = Number(item.price);

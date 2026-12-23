@@ -1,3 +1,4 @@
+// JAVITH 23-12-2026,SuMu: DB=NEW review against frmPos1.vb AddButtonsToPanel9, fncPaymodeDetailSave. Keep app-specific integration separate.
 // ==============================================================================
 // Author: JAVITH, BAVANI 28-10-2026
 // Project: Supermarket Retail POS
@@ -18,7 +19,7 @@ const configService = require("../config/configService");
 // GET /api/paymode
 // [JAVITH - 28-10-2026]: Fetches payment modes configured in [dbo].[tblInvPaymode]
 // [AUDIT 2026-11-18]: Includes dynamic paymode3 and paymode4 positions and labels
-// [JAVITH 21-12-2026,SuMu]: Updated reference — tblInvPaymode lookup (AddButtonsToPanel9 is not present in frmPos.vb).
+// Payment mode lookup stays in tblInvPaymode. AddButtonsToPanel9 builds the VB controls.
 // Query Parameters:
 //   - activeOnly (optional, default: true): Filter only active payment methods
 // ------------------------------------------------------------------------------

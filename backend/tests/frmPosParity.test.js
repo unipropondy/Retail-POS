@@ -1,5 +1,6 @@
+// JAVITH 23-12-2026,SuMu: DB=NEW review against frmPos1.vb fncGetFivCentsRndOf, fncGetCashierPermission. Keep app-specific integration separate.
 // ==============================================================================
-// JAVITH 21-12-2026,SuMu: Mocked unit & source-parity tests verifying frmPos.vb
+// JAVITH 21-12-2026,SuMu: Mocked unit & integration tests for POS behavior
 // parity fixes from #39, #40, #41. Uses Module._load mocking like batch1.test.js
 // so zero live DB connections or hardware printer calls ever occur.
 // ==============================================================================
@@ -14,7 +15,7 @@ const { buildCustomerReceivableReceipt, buildSaleReceipt } = require('../utils/r
 
 const ESC_DRAWER_KICK = Buffer.from([0x1b, 0x70, 0x00, 0x19, 0x32]);
 
-function createMockEnv({ params = {}, company = {}, terminal = {} } = {}) {
+function createMockEnv({ hold, permissions = {}, params = {}, company = {}, terminal = {} } = {}) {
   const handlers = new Map();
   const middlewares = [];
   const capturedPrints = [];
@@ -44,7 +45,16 @@ function createMockEnv({ params = {}, company = {}, terminal = {} } = {}) {
     ...terminal,
   };
 
-  const sql = new Proxy({}, { get: (_obj, key) => () => key });
+  // JAVITH 23-12-2026,SuMu: Record F7 transaction boundaries, with no live inventory or invoice writes.
+  const sql = new Proxy({}, { get: (_obj, key) => {
+    if (key === 'Transaction' && hold) return class {
+      async begin() { hold.events.push('begin'); }
+      async commit() { hold.events.push('commit'); }
+      async rollback() { hold.events.push('rollback'); }
+    };
+    if (key === 'Request' && hold) return function () { return pool.request(); };
+    return () => key;
+  } });
   const pool = {
     request() {
       const inputs = {};
@@ -53,11 +63,39 @@ function createMockEnv({ params = {}, company = {}, terminal = {} } = {}) {
           inputs[name] = val;
           return this;
         },
-        async execute() {
+        async execute(name) {
+          if (hold) hold.events.push(name);
           return { recordset: [] };
         },
         async query(text) {
           const upper = String(text).toUpperCase();
+          if (hold) {
+            if (upper.includes('FROM TBLPOSSALESHOLDHEADER')) {
+              assert.match(upper, /UPDLOCK,HOLDLOCK/);
+              return { recordset: [{ HoldNo: 1 }] };
+            }
+            if (upper.includes('FROM TBLPOSSALESHOLDDETAIL')) {
+              return { recordset: Array.from({ length: hold.count }, () => ({
+                InventoryCode: 'TEST', Description: 'Hold row', Price: 10, Qty: 1, NetAmount: 10,
+              })) };
+            }
+            if (upper.includes('FROM TBLTEMPSALES')) {
+              assert.match(upper, /SELECT TOP 1 TEMPID FROM TBLTEMPSALES WITH \(UPDLOCK,HOLDLOCK\)/);
+              hold.events.push('check');
+              return { recordset: hold.occupied ? [{ TempID: 42 }] : [] };
+            }
+            if (upper.includes('INSERT INTO TBLTEMPSALES')) {
+              assert.ok(Object.keys(inputs).length < 2100);
+              hold.events.push('insert');
+              if (hold.fail) throw new Error('simulated insert failure');
+            }
+          }
+          // JAVITH 23-12-2026,SuMu: Exercise NEW function codes and missing permissions with no database writes.
+          if (upper.includes('TBLMAUSERMASTER')) return { recordset: [{ CashierGroupCode: 'TEST' }] };
+          if (upper.includes('TBLPOSPERMISSION')) {
+            const code = inputs.code || inputs.fcode || (upper.includes("'F2'") ? "F2" : "");
+            return { recordset: Object.hasOwn(permissions, code) ? [{ Status: permissions[code] }] : [] };
+          }
           if (upper.includes('TBLMAPARAMMASTER')) return { recordset: paramRows };
           if (upper.includes('TBLMATERMINAL')) return { recordset: [defaultTerminal] };
           if (upper.includes('TBLMACOMPANY')) return { recordset: [defaultCompany] };
@@ -92,6 +130,15 @@ function createMockEnv({ params = {}, company = {}, terminal = {} } = {}) {
 
     const origLoad = Module._load;
     Module._load = function (name, parent, isMain) {
+      // JAVITH 23-12-2026,SuMu: Simulate the committed cart read with the same active F7 transaction.
+      if (hold && name === '../services/tempCartSyncService') return {
+        recalculateAndSyncTempCart: async (_pool, term, options) => {
+          assert.ok(options.cartExecutor);
+          assert.equal(term, 'TEST');
+          hold.events.push('summary');
+          return { cartItems: Array.from({ length: hold.count }, (_, i) => ({ id: String(i + 1) })) };
+        },
+      };
       if (name === 'express') return { Router: routerFactory };
       if (name === '../config/db' || name === './db') return { sql, getPool: async () => pool };
       if (name === '../utils/rawPrinter') {
@@ -172,11 +219,14 @@ function createMockEnv({ params = {}, company = {}, terminal = {} } = {}) {
 }
 
 // JAVITH 22-12-2026,SuMu: Exercise NEW ParamMaster flags through the saved summary calculation without SQL writes.
-test('NEW sales decimal switch controls frmPos rounding independently of RoundDown', async () => {
+test('NEW rounding gate and RoundDown follow frmPos1.vb subRoundOffNetTotal', async () => {
   const { loadCompanyBillingConfig } = require('../services/paramService');
   const { computePosSummary } = require('../services/billingCalcService');
   for (const [ten, down] of [[1,1],[1,0],[0,1],[0,0]]) {
-    const expected = ten ? 106.60 : 106.65;
+    // JAVITH 23-12-2026,SuMu: Keep NEW parameter loading, check both summaries against frmPos1.vb 3417-3505.
+    const grid = require('../../frontend/src/utils/posCalc.ts');
+    const expected = ten ? (down ? 106.60 : 106.70) : 106.65;
+    const expected68 = down ? (ten ? 106.60 : 106.65) : 106.70;
     const flags = { TENCENTROUNDOFF: ten, RoundDown: down, SALESDECIMALROUNDOFF: 1, POSNETTOTROUNDOFF: 0, ROUNDOFFABSORB: 1 };
     const pool = () => ({ request: () => ({ query: async sql => ({ recordset: sql.includes('tblMaParamMaster')
       ? Object.entries(flags).map(([ParamCode, value]) => ({ ParamCode, Value: String(value) }))
@@ -184,12 +234,18 @@ test('NEW sales decimal switch controls frmPos rounding independently of RoundDo
     const config = await loadCompanyBillingConfig(pool());
     const result = computePosSummary([{ qty: 1, price: 106.67, amount: 106.67, disc: 0 }], 0, config);
     assert.equal(result.netTotal, expected);
+    for (const [amount, due] of [[106.67, expected], [106.68, expected68], [106.65, ten ? 106.60 : 106.65]]) {
+      const rows = [{ qty: 1, price: amount, amount, disc: 0 }];
+      assert.equal(grid.computePosSummary(rows, 0, config).grandTotal, due);
+      assert.equal(grid.previewPosSummary(rows, 0, config).grandTotal, due);
+      assert.equal(computePosSummary(rows, 0, config).netTotal, due);
+    }
     assert.equal(result.roundOff, Number((expected - 106.67).toFixed(2)));
     assert.equal(fncGetFivCentsRndOf(106.61, config), 106.60);
-    assert.equal(fncGetFivCentsRndOf(106.68, config), ten ? 106.60 : 106.70);
-    assert.equal(fncGetFivCentsRndOf(106.68, { ...config, companyShortCode: 'PTP' }), ten ? 106.60 : 106.65);
+    assert.equal(fncGetFivCentsRndOf(106.68, config), expected68);
+    assert.equal(fncGetFivCentsRndOf(106.68, { ...config, companyShortCode: 'PTP' }), expected68);
     assert.equal(fncGetFivCentsRndOf(106.70, config), 106.70);
-    assert.equal(fncGetFivCentsRndOf(-106.67, config), ten ? -106.70 : -106.65);
+    assert.equal(fncGetFivCentsRndOf(-106.67, config), down ? -106.70 : (ten ? -106.50 : -106.65));
     delete flags.SALESDECIMALROUNDOFF;
     assert.equal(fncGetFivCentsRndOf(106.67, await loadCompanyBillingConfig(pool())), expected);
     flags.POSNETTOTROUNDOFF = 1;
@@ -264,7 +320,7 @@ test('4. printRoutes /receipt does NOT kick drawer when CashDrawerInterface is b
   assert.equal(env.capturedPrints[0].includes(ESC_DRAWER_KICK), false);
 });
 
-test('5. receiptBuilder AR drawer kick rules and REFUND banner (frmPos.vb:7053,11868)', () => {
+test('5. receiptBuilder AR drawer kick rules and REFUND banner', () => {
   const baseParams = {
     company: { CompanyName: 'TEST SHOP' },
     receiptNo: 'RCP001',
@@ -334,4 +390,52 @@ test('6. source assertions for auth.js, billRoutes.js, customerReceiptsRoutes.js
 
   const discountModalSrc = read('frontend/src/components/DiscountModal.tsx');
   assert.match(discountModalSrc, /subTotal\s*<\s*0/);
+});
+
+// JAVITH 23-12-2026,SuMu: frmPos1.vb buttons must request the correct permission before continuing.
+test('F6 and F7 are independent, missing permissions request approval and explicit denials are retained', async () => {
+  const env = createMockEnv({ permissions: { F6: true, F7: false } });
+  env.loadRouter('../routes/holdRoutes');
+  const check = functionCode => env.invoke('get /check-permission', { query: { cashierId: 'TEST', functionCode } });
+  assert.equal((await check('F6')).payload.allowed, true);
+  assert.equal((await check('F7')).payload.requiresAdminAuth, true);
+  assert.equal((await check('F8')).statusCode, 400);
+  const release = createMockEnv({ permissions: { F7: true } });
+  release.loadRouter('../routes/holdRoutes');
+  assert.equal((await release.invoke('get /check-permission', { query: { cashierId: 'TEST' } })).payload.requiresAdminAuth, true);
+  assert.equal((await release.invoke('get /check-permission', { query: { cashierId: 'TEST', functionCode: 'F7' } })).payload.allowed, true);
+});
+
+test('AM clear is disabled, other companies require F2 and settlement checks PgDn independently', async () => {
+  for (const [company, permissions, status, allowed] of [['AM', { F2: true }, 403, false], ['TEST', {}, 200, false], ['TEST', { F2: true }, 200, true]]) {
+    const env = createMockEnv({ company: { CompanyShortCode: company }, permissions });
+    env.loadRouter('../routes/posClearRoutes');
+    const result = await env.invoke('get /check-permission', { query: { cashierId: 'TEST' } });
+    assert.equal(result.statusCode, status);
+    assert.equal(Boolean(result.payload.allowed), allowed);
+  }
+  const env = createMockEnv({ permissions: { PGDN: true } });
+  env.loadRouter('../routes/priceChangeRoutes');
+  const check = functionCode => env.invoke('get /check-permission', { query: { cashierId: 'TEST', functionCode } });
+  assert.equal((await check('PgDn')).payload.allowed, true);
+  assert.equal((await check('F11')).payload.allowed, false);
+});
+
+// JAVITH 23-12-2026,SuMu: frmPos1.vb btn_Release_Click must leave an occupied till and its holds intact.
+test('F7 rejects stale or incomplete requests and consumes a hold only after all batches succeed', async () => {
+  for (const [count, occupied, fail, terminalCode, status, expected] of [
+    [1, false, false, '', 400, []],
+    [0, false, false, 'TEST', 409, ['begin', 'check', 'rollback']],
+    [1, true, false, 'TEST', 409, ['begin', 'check', 'rollback']],
+    [1, false, true, 'TEST', 500, ['begin', 'check', 'insert', 'rollback']],
+    [201, false, false, 'TEST', 200, ['begin', 'check', 'insert', 'insert', 'insert', 'summary', 'sp_POS_DeleteHoldSales', 'commit']],
+  ]) {
+    const hold = { count, occupied, fail, events: [] };
+    const env = createMockEnv({ hold });
+    env.loadRouter('../routes/holdRoutes');
+    const result = await env.invoke('post /:holdNo/release', { params: { holdNo: 1 }, body: { terminalCode, cashierId: 'TEST' } });
+    assert.equal(result.statusCode, status);
+    assert.deepEqual(hold.events, expected);
+    if (status === 200) assert.equal(result.payload.items.length, count);
+  }
 });

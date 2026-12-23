@@ -1,3 +1,4 @@
+// JAVITH 23-12-2026,SuMu: DB=NEW review against frmPos1.vb fnFindMemberBrandDiscount, subGetMember. Keep app-specific integration separate.
 // ==============================================================================
 // Author: JAVITH, BAVANI 11-11-2026 / Updated 12-11-2026
 // Project: Supermarket Retail POS
@@ -646,7 +647,7 @@ router.get('/discount-by-brand', async (req, res) => {
     }
 
     // JAVITH 21-12-2026,SuMu: Kept tblMemberDiscount lookup unchanged; gate it on
-    // ALLOWMEMBERDISCOUNT matching frmPos.vb fnFindMemberBrandDiscount (L4898).
+    // ALLOWMEMBERDISCOUNT matching frmPos1.vb fnFindMemberBrandDiscount.
     const billingConfig = await loadCompanyBillingConfig(pool);
     if (billingConfig.allowMemberDiscount === false) {
       return res.status(200).json({

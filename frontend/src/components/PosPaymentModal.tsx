@@ -78,6 +78,8 @@ interface PosPaymentModalProps {
   customerCode?: string;
   availableCredit?: number;
   backendUrl?: string;
+  redeemOnOpen?: boolean;
+  onRedemptionOpened?: () => void;
   memberCode?: string;
   memberName?: string;
   memberPoints?: number;
@@ -111,6 +113,7 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
   customerCode = 'CASH',
   availableCredit,
   backendUrl = '',
+  redeemOnOpen, onRedemptionOpened,
   memberCode = '',
   memberName = '',
   memberPoints = 0,
@@ -287,6 +290,19 @@ export const PosPaymentModal: React.FC<PosPaymentModalProps> = ({
       setVoucherLoading(false);
     }
   };
+
+  // JAVITH 23-12-2026,SuMu: frmPos1.vb Ctrl+F5 opens member vouchers once. Keep the normal redemption checks.
+  const redemptionOpened = useRef(false);
+  useEffect(() => {
+    if (!visible || !redeemOnOpen) {
+      redemptionOpened.current = false;
+      return;
+    }
+    if (redemptionOpened.current) return;
+    redemptionOpened.current = true;
+    onRedemptionOpened?.();
+    void openVoucherRedemptionModal('member');
+  }, [visible, redeemOnOpen]);
 
   const updateVoucherRowQty = (tab: 'regular' | 'member', index: number, delta: number) => {
     setVoucherError(null);

@@ -1,3 +1,4 @@
+// JAVITH 23-12-2026,SuMu: DB=NEW review against frmPos1.vb subPrintReceipt_PD, btn_Reprint_Click. Keep app-specific integration separate.
 // ==============================================================================
 // Project: Supermarket Retail POS
 // Module: Print Routes (Receipt Print, Test Print, Windows Spooler Diagnostics)
@@ -170,7 +171,7 @@ router.post('/receipt', async (req, res) => {
 
     const targetPrinter = await getActiveReceiptPrinter(terminalCode || counter, printerName);
 
-    // JAVITH 21-12-2026,SuMu: Keep existing receipt printing and honor tblMaTerminal.PrinterRequired & CashDrawerInterface (frmPos.vb L2231-2232, L6124, L7053-7057).
+    // JAVITH 21-12-2026,SuMu: Keep existing receipt printing and honor tblMaTerminal.PrinterRequired & CashDrawerInterface.
     // Default terminalDrawerInterface to '' (not 'P') so blank/unconfigured terminals never kick the drawer.
     let terminalPrinterRequired = true;
     let terminalDrawerInterface = '';
@@ -270,7 +271,7 @@ router.post('/receipt', async (req, res) => {
         if (compRes.recordset.length > 0) {
           const c = compRes.recordset[0];
           company = {
-            // JAVITH 21-12-2026,SuMu: Keep header values and use the NEW company short code for frmPos.vb receipt item layout.
+            // JAVITH 21-12-2026,SuMu: Keep header values and use the NEW company short code for the existing receipt item layout.
             CompanyShortCode: String(c.CompanyShortCode || '').trim(),
             CompanyName: (c.CompanyName || '').trim() || company.CompanyName,
             Address1: (c.Address1 || '').trim(),
@@ -388,7 +389,7 @@ router.post('/expense', async (req, res) => {
     const lookupTerm = String(terminalCode || '').trim();
     const targetPrinter = await getActiveReceiptPrinter(lookupTerm, printerName);
 
-    // JAVITH 21-12-2026,SuMu: Default terminalDrawerInterface to '' (not 'P') so blank/unconfigured terminals never kick the drawer (frmPos.vb L7053).
+    // JAVITH 21-12-2026,SuMu: Default terminalDrawerInterface to '' (not 'P') so blank/unconfigured terminals never kick the drawer.
     let terminalPrinterRequired = true;
     let terminalDrawerInterface = '';
     if (pool && lookupTerm) {

@@ -39,6 +39,11 @@ router.get('/check-permission', async (req, res) => {
     `);
     const companyShortCode = (compRes.recordset[0]?.CompanyShortCode || '').trim();
 
+    // JAVITH 23-12-2026,SuMu: frmPos1.vb btn_Clear_Click (7128) excludes AM before cashier or manager checks.
+    if (companyShortCode.toUpperCase() === 'AM') {
+      return res.status(403).json({ success: false, message: 'Clear is disabled for this company.' });
+    }
+
     // 2. Fetch User Details from tblMausermaster
     const userReq = pool.request();
     userReq.input('user', sql.VarChar(50), cashierId);
@@ -65,8 +70,7 @@ router.get('/check-permission', async (req, res) => {
       });
     }
 
-    // 3. Check Company Condition: gsCompanyShortCode <> "AM"
-    // If company is AM, special rule applies, else check F2 permission
+    // 3. Check F2 permission for the active group.
     const cashierGroup = (user.CashierGroupCode || user.UserGroupCode || '').trim();
     const permReq = pool.request();
     permReq.input('grp', sql.VarChar(50), cashierGroup);
@@ -77,7 +81,8 @@ router.get('/check-permission', async (req, res) => {
         AND UPPER(RTRIM(LTRIM(FunctionCode))) = 'F2'
     `);
 
-    let allowed = true;
+    // JAVITH 23-12-2026,SuMu: frmPos1.vb fncGetCashierPermission needs a matching row. Keep explicit denials.
+    let allowed = false;
     if (permRes.recordset.length > 0) {
       allowed = Boolean(permRes.recordset[0].Status);
     }

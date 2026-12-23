@@ -373,3 +373,19 @@ test('direct and barcode lookup use one master batch and still check stock', asy
   const missing = await inventoryFixture().call('/lookup', { rawCode: 'UNKNOWN' });
   assert.equal(missing.code, 404);
 });
+
+// JAVITH 23-12-2026,SuMu: frmPos1.vb subGetinventory selects the delivery rate only on ordinary lines.
+test('Ctrl+D uses the master selling price on manual lookup and automatic barcode entry', async () => {
+  for (const [deliveryPrice, SellingPrice, expected] of [[true, 5.5, 5.5], [false, 5.5, 7], [true, 0, 7]]) {
+    const fx = inventoryFixture({ master: { RetailPrice: 7, SellingPrice } });
+    const manual = await fx.call('/lookup', { rawCode: 'BAR1', deliveryPrice });
+    assert.equal(manual.body.price, expected);
+    const carton = await fx.call('/lookup', { rawCode: 'CARTON6', deliveryPrice });
+    assert.equal(Number(carton.body.price.toFixed(2)), 1.67);
+    const auto = await fx.call('/direct-sku', { skuCode: 'BAR1', deliveryPrice });
+    assert.equal(auto.code, 200);
+    const row = fx.requests.find(r => /INSERT INTO tblTempSales/i.test(r.text)).values;
+    assert.equal(row.price, expected);
+    assert.equal(row.amount, expected);
+  }
+});

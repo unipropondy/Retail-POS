@@ -1,3 +1,4 @@
+// JAVITH 23-12-2026,SuMu: DB=NEW review against frmPos1.vb subSave, subPrintReceipt_PD. Keep app-specific integration separate.
 // JAVITH 19-12-2026,SuMu: Verify DB=NEW checkout and refund behavior using mocked SQL. This suite never opens a database connection.
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
@@ -44,7 +45,11 @@ function mockCheckout() {
       calls.push({ name: 'query', text, inputs: { ...this.inputs } });
       if (text.includes('LEFT(Remarks, LEN(@markerPrefix))')) return { recordset: settings.saved ? [settings.saved] : [] };
       if (text.includes('AS CheckoutTime')) return { recordset: [{ CheckoutTime: checkoutTime, BusinessDate: '2026-12-19' }] };
-      if (text.includes('RefundAllowed')) return { recordset: [{ RefundAllowed: settings.refundAllowed }] };
+      if (text.includes('RefundAllowed')) {
+        // JAVITH 23-12-2026,SuMu: Keep signed cashier tests and verify END is independent of F11.
+        assert.ok(text.includes("= 'END'"));
+        return { recordset: [{ RefundAllowed: settings.refundAllowed }] };
+      }
       if (text.includes('ALLOWNEGATIVESTOCK')) return { recordset: [{ Value: '1' }] };
       if (text.includes('FROM tblDepositHeaderCur H WITH')) {
         const header = settings.deposit ? [{ InvoiceCreated: 0, CancelFlag: 'N' }] : [];
@@ -288,7 +293,7 @@ test('the print route kicks the drawer only on the first cash copy and reports s
   Module._load = function (name, parent, isMain) {
     if (parent?.filename === printRoute) {
       if (name === 'express') return { Router: () => ({ get() {}, post(path, fn) { if (path === '/receipt') handler = fn; } }) };
-      // JAVITH 21-12-2026,SuMu: Keep drawer-pulse assertion while matching frmPos.vb:7053 (requires explicit tblMaTerminal.CashDrawerInterface = 'P').
+      // JAVITH 21-12-2026,SuMu: Keep drawer-pulse assertion (requires explicit tblMaTerminal.CashDrawerInterface = 'P').
       if (name === '../config/db') return {
         sql: { VarChar: () => 'VarChar' },
         getPool: async () => ({

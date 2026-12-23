@@ -1,3 +1,4 @@
+// JAVITH 23-12-2026,SuMu: DB=NEW review against frmPos1.vb subPrintReceipt_PD. Keep app-specific integration separate.
 // ==============================================================================
 // Project: Supermarket Retail POS
 // Module: ESC/POS Thermal Receipt Builder with Multi-Template Support
@@ -215,7 +216,7 @@ function printHeader(
   }
   // JAVITH 19-12-2026,SuMu: Keep the existing sales headers and identify an advance deposit slip separately.
   if (isDeposit) b.textLine("DEPOSIT RECEIPT");
-  // JAVITH 21-12-2026,SuMu: Add REFUND header banner matching frmPos.vb:11868-11869 when isRefund is true.
+  // JAVITH 21-12-2026,SuMu: Add REFUND header banner when isRefund is true.
   if (isRefund) {
     b.lineFeed();
     b.setBold(true).textLine("*** REFUND ***").setBold(false);
@@ -366,7 +367,7 @@ function printTotalsAndTenders(
   b.lineFeed();
 }
 
-// JAVITH 21-12-2026,SuMu: frmPos.vb -> subPrintReceipt_PD / reprint -> subPrintRecipt_ups.
+// JAVITH 21-12-2026,SuMu: frmPos1.vb subPrintReceipt_PD / reprint -> subPrintRecipt_ups.
 // Keep the shared receipt header, totals, drawer and cut. Only format the item area here.
 // JAVITH 21-12-2026,SuMu: Format receipt quantities cleanly (no KG suffix, avoids JS float noise).
 function formatReceiptQty(qty) {
@@ -413,7 +414,7 @@ function buildItemReceipt(params, layout) {
     (layout === 1 || compact) &&
     !["KDS", "LC"].includes(shop) &&
     !(compact && ["SVS", "SRI"].includes(shop));
-  // JAVITH 21-12-2026,SuMu: Fixed 42-col headers aligned with right-aligned numeric columns (frmPos.vb -> clsPrint.vb FontWidth = 7.5 grid).
+  // JAVITH 21-12-2026,SuMu: Fixed 42-col headers aligned with right-aligned numeric columns (existing printer layout).
   // Keep T1, T2, T3, and STL strictly separate.
   b.divider("-");
   if (withPrice) {
@@ -821,7 +822,7 @@ function buildDayEndReceipt(params) {
 // ==============================================================================
 function buildCustomerReceivableReceipt(params) {
   const b = new ReceiptBuilder(42);
-  // JAVITH 21-12-2026,SuMu: Do not kick drawer on reprint; require CashDrawerInterface === 'P' for cash drawer kick (frmPos.vb:7053-7057).
+  // JAVITH 21-12-2026,SuMu: Do not kick drawer on reprint; require CashDrawerInterface === 'P' for cash drawer kick.
   const payModeUpper = String(params.payMode || "CASH").toUpperCase();
   const drawerIsPrinter =
     String(params.cashDrawerInterface || "")

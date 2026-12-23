@@ -1,9 +1,10 @@
+// JAVITH 23-12-2026,SuMu: DB=NEW review against frmPos1.vb btn_Discount_Click, subDiscount. Keep app-specific integration separate.
 // ==============================================================================
 // Author: JAVITH, BAVANI 13-11-2026
 // Project: Supermarket Retail POS
 // Module: Bill-Level Discount & Discount Reasons
 // File: backend/routes/discountRoutes.js
-// Description: Implements exact VB.NET logic from frmPos.vb subDiscount() (L9237) and frmDiscount.vb:
+// Description: Application workflow for subDiscount and frmDiscount.vb:
 //              - Check Cashier permission for function code 'F5' in tblPosPermission
 //              - Admin Password authorization fallback
 //              - Load active discount reasons (tblMaDiscountReason WHERE isActive = 1)
@@ -180,7 +181,7 @@ router.post('/sync-temp-summary', async (req, res) => {
     if (!cleanTerminalCode) return res.status(400).json({ success: false, message: 'TerminalCode is required.' });
 
     // JAVITH 21-12-2026,SuMu: Kept validateBillDiscount and summary write unchanged; enforce
-    // ALLOWMULTIPLEDISCOUNT (frmPos.vb L4869) when caller indicates item-level discounts exist.
+    // ALLOWMULTIPLEDISCOUNT when caller indicates item-level discounts exist.
     if (Number(discount) > 0 && (hasItemDiscount === true || Number(itemDiscountTotal || 0) > 0)) {
       const billingConfig = await loadCompanyBillingConfig(pool);
       if (billingConfig.allowMultipleDiscount === false) {

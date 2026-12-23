@@ -1,3 +1,4 @@
+// JAVITH 23-12-2026,SuMu: DB=NEW review against frmPos1.vb subAddtoGrid, frmPos_KeyDown. Keep app-specific integration separate.
 // ==============================================================================
 // Project: Supermarket Retail POS
 // Module: Professional Enterprise Touch Screen Billing (GreenMart Modern POS)
@@ -79,6 +80,9 @@ import {
   computePosSummary,
   previewPosSummary,
   priceChangeBase,
+  touchRate,
+  nextEntryQty,
+  tenderBlock,
   priceAfterPercent,
   normalizeQtyByUom,
   formatQtyDisplay,
@@ -318,62 +322,7 @@ export default function PosBillingScreen({
   );
 
   // ==============================================================================
-  // Promotion Recalculation Engine Integration (Matches VB.NET frmPos.vb)
-  // Automatically runs whenever items are added, updated, removed, or restored
-  // ==============================================================================
-  const isRecalculatingRef = React.useRef(false);
-
-  const applyPromotionsToCart = React.useCallback(
-    async (itemsToCalc: CartItem[]) => {
-      if (!itemsToCalc || itemsToCalc.length === 0) return itemsToCalc;
-      try {
-        // JAVITH 02-12-2026,SuMu: Kept session locationCode; removed hardcoded "HQ" fallback.
-        const activeLoc = (
-          locationCode ||
-          billingConfig?.locationCode ||
-          ""
-        ).trim();
-        const res = await fetch(`${API_URL}/api/promotions/recalculate`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            items: itemsToCalc,
-            locationCode: activeLoc,
-          }),
-        });
-
-        if (!res.ok) return itemsToCalc;
-        const data = await res.json();
-        if (data && data.success && Array.isArray(data.items)) {
-          return data.items as CartItem[];
-        }
-      } catch (err) {
-        console.warn("Promotion calculation fallback:", err);
-      }
-      return itemsToCalc;
-    },
-    [locationCode],
-  );
-
-  // Sync entire cart with promotions to tblTempSales (Exact SaveTempBill L5732)
-  const syncTempSalesFull = React.useCallback(
-    (itemsToSync: CartItem[]) => {
-      try {
-        const activeTerm = (terminalCode || "").trim();
-        if (!activeTerm) return;
-        fetch(`${API_URL}/api/cart/temp-sales/sync-full`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            terminalCode: activeTerm,
-            items: itemsToSync,
-          }),
-        }).catch(() => {});
-      } catch {}
-    },
-    [terminalCode],
-  );
-
+  // JAVITH 23-12-2026,SuMu: F7 returns the committed promoted cart. Avoid a second full rewrite from this screen.
   const [selectedCartIndex, setSelectedCartIndex] = useState<number>(-1);
   const cartScrollRef = useRef<any>(null);
   const shouldAutoScrollRef = useRef<boolean>(false);
@@ -605,7 +554,7 @@ export default function PosBillingScreen({
     });
   };
 
-  // JAVITH 21-12-2026,SuMu: Track cart row Y offsets so updating an existing row scrolls it into view (frmPos.vb dgvSales.CurrentCell parity).
+  // JAVITH 21-12-2026,SuMu: Track cart row Y offsets so updating an existing row scrolls it into view.
   const cartRowYRef = useRef<Record<number, number>>({});
 
   // JAVITH 21-12-2026,SuMu: Only the latest scroll should run. Keep the content-size callback for new rows.
@@ -706,7 +655,7 @@ export default function PosBillingScreen({
   // Numpad & Tender state
   const [numpadValue, setNumpadValue] = useState("");
   const [tenderAmount, setTenderAmount] = useState("0.00");
-  // JAVITH 11-12-2026,SuMu: Keep last completed bill's Tendered & Change Due visible on the F4 card until the next item is scanned (frmPos.vb lblTender/lblReturn parity).
+  // JAVITH 11-12-2026,SuMu: Keep last completed bill's Tendered & Change Due visible on the F4 card until the next item is scanned.
   const [lastCompletedTender, setLastCompletedTender] = useState<{
     tendered: number;
     changeDue: number;
@@ -739,6 +688,9 @@ export default function PosBillingScreen({
 
   const [showReceiptModal, setShowReceiptModal] = useState(false);
   const [showPosPaymentModal, setShowPosPaymentModal] = useState(false);
+  // JAVITH 23-12-2026,SuMu: frmPos1.vb btn_Delivery_Click and frmPos_KeyDown. Scope shortcuts to this bill.
+  const [deliveryPrice, setDeliveryPrice] = useState(false);
+  const [redeemOnOpen, setRedeemOnOpen] = useState(false);
   const showPosPaymentModalRef = useRef<boolean>(false);
   showPosPaymentModalRef.current = showPosPaymentModal;
   // JAVITH 19-12-2026,SuMu: Keep the modal's own submit state and also guard one-touch checkout while a sale is saving.
@@ -783,15 +735,12 @@ export default function PosBillingScreen({
   const [suggestedHoldNo, setSuggestedHoldNo] = useState<number>(1);
   const [showAdminAuthModal, setShowAdminAuthModal] = useState<boolean>(false);
   const [adminAuthContext, setAdminAuthContext] = useState<
-    "HOLD" | "PRICE_CHANGE" | "AUTO_MODE" | "CASH_DRAWER" | "REFUND" | "REFUND_CHECKOUT"
+    "HOLD" | "RELEASE" | "EXCHANGE" | "SETTLEMENT" | "PRICE_CHANGE" | "AUTO_MODE" | "CASH_DRAWER" | "REFUND" | "REFUND_CHECKOUT"
   >("HOLD");
   // JAVITH 19-12-2026,SuMu: Keep the manager approval for this return until the sale is cleared or saved.
   const refundApprovalRef = useRef<string | undefined>(undefined);
   const [showClearAdminModal, setShowClearAdminModal] =
     useState<boolean>(false);
-  const [pendingReleaseHoldNo, setPendingReleaseHoldNo] = useState<
-    number | null
-  >(null);
   const [isClearing, setIsClearing] = useState<boolean>(false);
   // JAVITH 22-12-2026,SuMu: Keep the settlement continuation only during F2 supervisor approval.
   const settlementClearPending = useRef(false);
@@ -873,7 +822,7 @@ export default function PosBillingScreen({
   const { config, isEnabled, getNum } = useAppConfig();
   const [showConfigModal, setShowConfigModal] = useState<boolean>(false);
   const [showMoreMenuModal, setShowMoreMenuModal] = useState<boolean>(false);
-  // JAVITH 22-12-2026,SuMu: Upload Offline modal state (frmPos.vb -> lblUpload_Click -> frmUploadOfflineData.ShowDialog)
+  // JAVITH 22-12-2026,SuMu: Upload Offline modal state (frmPos1.vb btn_upload_Click -> frmUploadOfflineData.ShowDialog)
   const [showUploadOfflineModal, setShowUploadOfflineModal] = useState<boolean>(false);
 
   // Quick Action Menu States (matching Desktop POS three-dot menu)
@@ -1010,7 +959,7 @@ export default function PosBillingScreen({
   const [showFindMemberModal, setShowFindMemberModal] =
     useState<boolean>(false);
 
-  // Active Member Details Panel State (VB.NET member panel in frmPos.vb)
+  // Active Member Details Panel State
   const [activeMember, setActiveMember] = useState<{
     memberCode: string;
     nricNo: string;
@@ -1315,7 +1264,7 @@ export default function PosBillingScreen({
       activeTerm,
     )}${isAutoLaunch ? "&auto=1" : ""}`;
 
-    // JAVITH 11-12-2026,SuMu: Match VB.NET frmPos.vb L664 (If Screen.AllScreens.Length > 1):
+    // JAVITH 11-12-2026,SuMu: Customer display condition (If Screen.AllScreens.Length > 1):
     // Never auto-open Customer Display on the same device/primary screen when no second monitor is connected.
     if (isAutoLaunch) {
       const isExtended = (window.screen as any)?.isExtended;
@@ -1447,7 +1396,7 @@ export default function PosBillingScreen({
               session.terminal.customerDisplayType || "",
             ),
           });
-          // JAVITH 04-12-2026,SuMu: Match frmPos.vb CustDisplayRequired validation when CustDisplayRequired=1 without port
+          // JAVITH 04-12-2026,SuMu: Keep CustDisplayRequired validation when CustDisplayRequired=1 without port
           if (custDispReq && !cusPort) {
             showAlert(
               "Customer Display",
@@ -1740,7 +1689,7 @@ export default function PosBillingScreen({
 
   // ---------------------------------------------------------------------------
   // FINANCIAL CALCULATIONS (Total, Tot Qty, Disc, SubTotal, Tax, RoundOff)
-  // Exact VB.NET Parity (frmPos.vb subCalcTotal L5650 + subRoundOffNetTotal L6565 + fncGetFivCentsRndOf L6962)
+  // Billing stages in frmPos1.vb: subCalcTotal, subRoundOffNetTotal and fncGetFivCentsRndOf.
   // ---------------------------------------------------------------------------
   const posSummary = useMemo(
     () => computePosSummary(cart, billDiscountAmount || 0, billingConfig),
@@ -1792,7 +1741,7 @@ export default function PosBillingScreen({
     }
   }, [cart.length, lastCompletedTender]);
 
-  // JAVITH 21-12-2026,SuMu: frmPos.vb -> fncGetQtyByItem. Use the staged item or visible selection, including restored lines.
+  // JAVITH 21-12-2026,SuMu: frmPos1.vb subDisplayHeader calls fncGetQtyByItem. Use the staged item or visible selection, including restored lines.
   // Display the catalog quantity immediately. Keep this lookup outside the cart queue and all stock validation.
   const stagedStockItem = pendingZeroPriceItem ?? pendingItemAdd?.touchItem;
   const stockRow = gridRows[selectedCartIndex];
@@ -1925,7 +1874,7 @@ export default function PosBillingScreen({
     fastQtyDirtyRef.current = false;
     const discToAdd = isNegativeMode ? 0 : parseFloat(fastDisc) || 0;
     let finalPrice =
-      explicitPrice !== undefined ? explicitPrice : (item.RetailPrice ?? item.SellingPrice);
+      explicitPrice !== undefined ? explicitPrice : touchRate(item, deliveryPrice);
     let finalDesc = explicitDesc || item.Description;
     let finalSalesman = explicitSalesman || salesMan || effectiveLocation;
     let initialStock = item.Stock !== undefined ? Number(item.Stock) : 0;
@@ -1933,7 +1882,7 @@ export default function PosBillingScreen({
     let isScaleItem = (item.UOM || "").trim().toUpperCase() === "KG";
 
     // -------------------------------------------------------------------------
-    // LIVE WEIGHING SCALE PROTOCOL FOR TOUCH DISH ITEMS (frmPos.vb Parity)
+    // LIVE WEIGHING SCALE PROTOCOL FOR TOUCH DISH ITEMS
     // If the dish item requires weight (UOM = 'KG') and no manual override was typed:
     // 1. Poll the counter scale via /api/scale/read.
     // 2. If weight is placed (> 0 KG), automatically take the live scale weight.
@@ -1981,7 +1930,7 @@ export default function PosBillingScreen({
       }
 
       // JAVITH 22-12-2026,SuMu: Use the displayed retail/lookup price throughout F11, including cashier limits.
-      const existingPrice = priceChangeBase(item, explicitPrice);
+      const existingPrice = priceChangeBase(item, finalPrice);
 
       setPendingZeroPriceItem({
         InventoryCode: item.InventoryCode,
@@ -2109,24 +2058,47 @@ export default function PosBillingScreen({
     // JAVITH 19-12-2026,SuMu: Keep the item-entry reset and discard any previous staged weight.
     pendingItemAddRef.current = null;
     setPendingItemAdd(null);
-    // Reset top item-entry fields and clear exchange/refund mode (VB.NET subClearDetail)
+    // JAVITH 23-12-2026,SuMu: frmPos1.vb subClearDetail keeps Refund until END or bill reset.
     setSkuCode("");
     setSkuDesc("");
     setShowDescDropdown(false);
     setIsExchangeMode(false);
-    setIsRefundMode(false);
     setPendingZeroPriceItem(null);
     setIsScaleLockedQty(false);
     fastQtyDirtyRef.current = false;
     isManualFastQtyEnteredRef.current = false;
-    setFastQty(isNegativeMode ? "-1" : "1");
+    setFastQty(nextEntryQty(isRefundMode));
     setFastPrice("0.00");
     setFastDisc("0.00");
     setFastDiscPerc("0");
   };
 
   // VB.NET subActivateExchange() - Initiates Exchange Mode (-1 qty)
-  const triggerExchangeMode = () => {
+  // JAVITH 23-12-2026,SuMu: frmPos1.vb btn_Exchange_Click and subActivateExchange.
+  // Keep normal stock checks. F9 is separate from END and toggles the next quantity.
+  const isAMCompany = billingConfig.companyShortCode?.trim().toUpperCase() === "AM";
+  const triggerExchangeMode = async () => {
+    setShowMoreMenuModal(false);
+    if (isAMCompany) return;
+    try {
+      const res = await fetch(API_URL + "/api/price-change/check-permission?functionCode=F9&cashierId=" +
+        encodeURIComponent((cashierName || "").trim()));
+      const data = await res.json();
+      if (res.ok && data.success && data.allowed === true) return activateExchange();
+      setAdminAuthContext("EXCHANGE");
+      setShowAdminAuthModal(true);
+    } catch {
+      showAlert("Authorization unavailable", "Could not check exchange permission.", "warning");
+    }
+  };
+
+  const activateExchange = () => {
+    if (isExchangeMode) {
+      setIsExchangeMode(false);
+      setFastQty("1");
+      skuInputRef.current?.focus();
+      return;
+    }
     setShowMoreMenuModal(false);
     showAlert(
       "F9 Exchange",
@@ -2158,6 +2130,8 @@ export default function PosBillingScreen({
 
   const handleRefundClick = async () => {
     setShowMoreMenuModal(false);
+    // JAVITH 23-12-2026,SuMu: frmPos1.vb btn_Refund_Click uses END for entry, as does cash payout.
+    if (isAMCompany) return;
     // JAVITH 05-12-2026,SuMu: Enforce REFUNDMODE from tblMaParamMaster
     if (!paramMasterFlags.refundAllowed) {
       showAlert(
@@ -2177,7 +2151,7 @@ export default function PosBillingScreen({
     try {
       const activeUser = (cashierName || "").trim();
       const res = await fetch(
-        `${API_URL}/api/price-change/check-permission?cashierId=${encodeURIComponent(activeUser)}`,
+        `${API_URL}/api/price-change/check-permission?functionCode=END&cashierId=${encodeURIComponent(activeUser)}`,
       );
       const data = await res.json();
       if (res.ok && data.success && data.allowed) {
@@ -2352,6 +2326,7 @@ export default function PosBillingScreen({
           headers: { "Content-Type": "application/json", Authorization: `Bearer ${cashierSessionToken || ""}` },
           body: JSON.stringify({
             skuCode: targetItem.CartonBarcode || targetItem.InventoryCode,
+            deliveryPrice,
             qtyInBaseUnits: Boolean(targetItem.CartonBarcode),
             terminalCode: activeTerm,
             qty: targetQty,
@@ -2380,7 +2355,7 @@ export default function PosBillingScreen({
         }
         setSkuCode("");
         setSkuDesc("");
-        setFastQty("1");
+        setFastQty(nextEntryQty(isRefundMode));
         setFastPrice("0.00");
         setFastDisc("0.00");
         skuInputRef.current?.focus();
@@ -2399,7 +2374,7 @@ export default function PosBillingScreen({
         selectedCartIndex >= 0 ? selectedCartIndex : cart.length - 1;
       const targetItem = cart[targetIdx];
       if (targetItem) {
-        // JAVITH 11-12-2026,SuMu: Enforce MaxPriceChangeAllowed validation on inline fastPrice edit too (frmPos.vb parity).
+        // JAVITH 11-12-2026,SuMu: Enforce MaxPriceChangeAllowed validation on inline fastPrice edit too.
         const origItemPrice = targetItem.price;
         if (
           origItemPrice > 0 &&
@@ -2420,7 +2395,7 @@ export default function PosBillingScreen({
         }
         const activeTerm = (terminalCode || "").trim();
         const currentSeq = ++cartMutationSeqRef.current;
-        // Immediate optimistic UI update (frmPos.vb subAddtoGrid/subCalcTotal parity)
+        // Immediate optimistic UI update (frmPos1.vb subAddtoGrid/subCalcTotal parity)
         // Persist to backend tblTempSales
         try {
           const res = await fetch(`${API_URL}/api/cart/temp-sales/update-price`, {
@@ -2511,7 +2486,7 @@ export default function PosBillingScreen({
       handleAddItem(p.touchItem, uomNorm.qty, p.price, p.desc, p.salesman);
       setSkuCode("");
       setSkuDesc("");
-      setFastQty("1");
+      setFastQty(nextEntryQty(isRefundMode));
       setFastPrice("0.00");
       skuInputRef.current?.focus();
       return;
@@ -2670,7 +2645,7 @@ export default function PosBillingScreen({
         setBPriceChange(false);
         setSkuCode("");
         setSkuDesc("");
-        setFastQty("1");
+        setFastQty(nextEntryQty(isRefundMode));
         setFastPrice("0.00");
         setFastDisc("0.00");
         setActiveItem({
@@ -2703,6 +2678,19 @@ export default function PosBillingScreen({
     const targetItem = cart[targetIdx];
     if (!targetItem) return;
 
+    // JAVITH 23-12-2026,SuMu: frmPos1.vb BtnPlus_Click / BtnDeduct_Click reject before any delete prompt. BCRS DEPOSIT rows cannot be modified directly via +/-
+    if (
+      targetItem.itemType === "BCRS" ||
+      (targetItem.description || "").trim().toUpperCase() === "BCRS DEPOSIT"
+    ) {
+      showAlert(
+        "Action Not Allowed",
+        "Quantity of BCRS DEPOSIT follows its linked beverage item.",
+        "warning",
+      );
+      return;
+    }
+
     // JAVITH 16-12-2026,SuMu: When Minus (-) is clicked on Qty === 1, confirm before removing and logging via exactQty: 0.
     if (delta < 0 && targetItem.qty === 1 && !skipQtyOneConfirm) {
       showConfirm(
@@ -2714,19 +2702,6 @@ export default function PosBillingScreen({
         undefined,
         "Yes, Delete",
         "Cancel",
-      );
-      return;
-    }
-
-    // frmPos.vb L4166/L4537/L4662: BCRS DEPOSIT rows cannot be modified directly via +/-
-    if (
-      targetItem.itemType === "BCRS" ||
-      (targetItem.description || "").trim().toUpperCase() === "BCRS DEPOSIT"
-    ) {
-      showAlert(
-        "Action Not Allowed",
-        "Quantity of BCRS DEPOSIT follows its linked beverage item.",
-        "warning",
       );
       return;
     }
@@ -2885,6 +2860,7 @@ export default function PosBillingScreen({
     // Keep the existing screen reset and discard any pending manager refund approval.
     refundApprovalRef.current = undefined;
     setCart([]);
+    setDeliveryPrice(false);
     setSelectedCartIndex(-1);
     setNumpadValue("");
     setTenderAmount("0.00");
@@ -3043,25 +3019,10 @@ export default function PosBillingScreen({
       const data = await res.json();
       if (res.ok && data.authorized) {
         setShowClearAdminModal(false);
-        // JAVITH 22-12-2026,SuMu: Settlement Yes already confirmed clearing. Preserve the separate hold-release path.
+        // JAVITH 22-12-2026,SuMu: Settlement Yes already confirmed clearing. Keep F2 confirmation separate.
         if (settlementClearPending.current) {
           settlementClearPending.current = false;
           await executeClearBackend(data.adminUser, openAfterClear);
-        } else if (pendingReleaseHoldNo !== null) {
-          const hNo = pendingReleaseHoldNo;
-          setPendingReleaseHoldNo(null);
-          showConfirm(
-            "Clear and Release",
-            `Admin authorized. Do you want to clear current items and release Hold #${hNo}?`,
-            async () => {
-              await executeClearBackend(data.adminUser, async () => {
-                await executeReleaseHold(hNo);
-              });
-            },
-            undefined,
-            "Clear and Release",
-            "Keep Current Cart",
-          );
         } else {
           showConfirm(
             "Confirmation",
@@ -3102,7 +3063,7 @@ export default function PosBillingScreen({
       );
       const permData = await permRes.json();
 
-      if (forSettlement && (!permRes.ok || !permData.success || typeof permData.requiresAdminAuth !== "boolean")) {
+      if (!permRes.ok || !permData.success || typeof permData.requiresAdminAuth !== "boolean") {
         showAlert("Clear Failed", permData.message || "Could not verify clear permission.", "error");
         return;
       }
@@ -3126,25 +3087,49 @@ export default function PosBillingScreen({
         "No",
       );
     } catch (err) {
-      // JAVITH 22-12-2026,SuMu: Keep F2 fallback, but never proceed to settlement on an unknown permission.
-      if (forSettlement) {
-        showAlert("Clear Failed", "Could not verify clear permission.", "error");
-        return;
-      }
-      // If permission check fails, show fallback confirmation dialog
-      showConfirm(
-        "Confirmation",
-        "Do you want to clear the data?",
-        () => executeClearBackend(),
-        undefined,
-        "Yes, Clear",
-        "No",
-      );
+      // JAVITH 23-12-2026,SuMu: frmPos1.vb fncGetCashierPermission fails closed for F2 and settlement.
+      showAlert("Clear Failed", "Could not verify clear permission.", "error");
     }
   };
 
   // JAVITH 22-12-2026,SuMu: Keep the same confirmation for the menu and PageDown.
-  const requestSettlement = () => {
+  // JAVITH 23-12-2026,SuMu: frmPos1.vb btn_Settlement_Click (8412-8434).
+  // Verify uploads and PgDn before offering to clear anything. Keep the existing F2 flow.
+  const settlementChecking = useRef(false);
+  const requestSettlement = async () => {
+    if (settlementChecking.current || stockQueue.pending() || isClearing || showClearAdminModal || showSettlementModal) return;
+    settlementChecking.current = true;
+    try {
+      if (isEnabled("POSWITHSTANDALONE")) {
+        const status = await fetch(API_URL + "/api/offline/status");
+        const data = await status.json();
+        if (!status.ok || !data.success || !data.configured || !data.connected || !Number.isInteger(data.pendingCount)) {
+          showAlert("Settlement unavailable", "Could not check standalone transactions.", "warning");
+          return;
+        }
+        if (data.pendingCount > 0) {
+          showAlert("Upload required", "Upload all standalone transactions before settlement.", "warning");
+          return;
+        }
+      }
+      const res = await fetch(API_URL + "/api/price-change/check-permission?functionCode=PgDn&cashierId=" +
+        encodeURIComponent((cashierName || "").trim()));
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error("Permission unavailable");
+      if (data.allowed !== true) {
+        setAdminAuthContext("SETTLEMENT");
+        setShowAdminAuthModal(true);
+        return;
+      }
+      keyboardActionsRef.current.continueSettlement();
+    } catch {
+      showAlert("Settlement unavailable", "Could not verify settlement permission.", "warning");
+    } finally {
+      settlementChecking.current = false;
+    }
+  };
+
+  const continueSettlement = () => {
     if (stockQueue.pending() || isClearing || showClearAdminModal || showSettlementModal) return;
     if (!cart.length) return openAfterClear();
     showConfirm(
@@ -3159,7 +3144,7 @@ export default function PosBillingScreen({
 
   // Hold current bill (F6 Hold) - Enforces HOLDBILL and AllowHoldOnlyTwobills settings
   // ---------------------------------------------------------------------------
-  // F6 HOLD & F7 RELEASE WORKFLOW (Direct mirror of VB.NET frmPos.vb)
+  // F6 HOLD & F7 RELEASE WORKFLOW
   // ---------------------------------------------------------------------------
 
   // Fetch active hold bills list from database (Respects showAll / current terminal)
@@ -3195,9 +3180,10 @@ export default function PosBillingScreen({
 
       const res = await fetch(`${API_URL}/api/hold/save`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${cashierSessionToken || ""}` },
         body: JSON.stringify({
           holdNo: customHoldNo,
+          billDiscount: billDiscountAmount,
           items: cart,
           terminalCode: activeTerm,
           cashierId: activeUser,
@@ -3281,24 +3267,32 @@ export default function PosBillingScreen({
       return;
     }
 
-    // Condition 2: Check Cashier Permission for F6
-    try {
-      const activeUser = (cashierName || "").trim();
-      const permRes = await fetch(
-        `${API_URL}/api/hold/check-permission?cashierId=${encodeURIComponent(activeUser)}`,
-      );
-      const permData = await permRes.json();
-
-      if (permRes.ok && permData.requiresAdminAuth) {
-        // Cashier denied F6 -> prompt for Admin Authorization
-        setAdminAuthContext("HOLD");
-        setShowAdminAuthModal(true);
-        return;
-      }
-    } catch (e) {
-      console.warn("Could not check hold permission, proceeding:", e);
+    // JAVITH 23-12-2026,SuMu: frmPos1.vb btn_Hold_Click skips AM and respects ManualHold after approval too.
+    if (isAMCompany) {
+      showAlert("Hold unavailable", "Hold is disabled for this company.", "warning");
+      return;
     }
+    if (await checkHoldAccess("HOLD")) await startHold();
+  };
 
+  const checkHoldAccess = async (action: "HOLD" | "RELEASE") => {
+    try {
+      const code = action === "HOLD" ? "F6" : "F7";
+      const response = await fetch(API_URL + "/api/hold/check-permission?cashierId=" +
+        encodeURIComponent((cashierName || "").trim()) + "&functionCode=" + code);
+      const result = await response.json();
+      if (!response.ok || !result.success) throw new Error("Permission unavailable");
+      if (result.allowed === true) return true;
+      setAdminAuthContext(action);
+      setShowAdminAuthModal(true);
+    } catch {
+      showAlert("Authorization unavailable", "Could not check cashier permission. Please retry.", "warning");
+    }
+    return false;
+  };
+
+  const startHold = async () => {
+    if (stockQueue.pending() || !cart.length) return;
     // Condition 3: Check Manual Hold setting (App.config ManualHold = 1)
     if (isEnabled("ManualHold")) {
       try {
@@ -3322,7 +3316,7 @@ export default function PosBillingScreen({
     pass: string,
   ): Promise<boolean> => {
     try {
-      if (adminAuthContext === "PRICE_CHANGE") {
+      if (adminAuthContext === "PRICE_CHANGE" || adminAuthContext === "SETTLEMENT" || adminAuthContext === "EXCHANGE") {
         const res = await fetch(`${API_URL}/api/price-change/verify-admin`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -3330,7 +3324,9 @@ export default function PosBillingScreen({
         });
         const data = await res.json();
         if (res.ok && data.authorized) {
-          subPriceChange();
+          if (adminAuthContext === "SETTLEMENT") keyboardActionsRef.current.continueSettlement();
+          else if (adminAuthContext === "EXCHANGE") activateExchange();
+          else subPriceChange();
           return true;
         }
         return false;
@@ -3391,7 +3387,7 @@ export default function PosBillingScreen({
         return false;
       }
 
-      // Default: HOLD Admin Authorization
+      // JAVITH 23-12-2026,SuMu: Resume the requested action after manager approval.
       const res = await fetch(`${API_URL}/api/hold/verify-admin`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -3399,8 +3395,8 @@ export default function PosBillingScreen({
       });
       const data = await res.json();
       if (res.ok && data.authorized) {
-        // Admin verified -> execute the hold
-        executeSaveHold();
+        if (adminAuthContext === "RELEASE") openReleaseList();
+        else await startHold();
         return true;
       }
       return false;
@@ -3410,7 +3406,18 @@ export default function PosBillingScreen({
   };
 
   // F7 RELEASE Button handler (Opens Hold List modal to select & release)
-  const handleReleaseBill = () => {
+  // JAVITH 23-12-2026,SuMu: frmPos1.vb btn_Release_Click checks the cart before F7 authorization.
+  const handleReleaseBill = async () => {
+    if (stockQueue.pending()) return;
+    if (cart.length > 0) {
+      showAlert("Cart Not Empty", "Please clear the cart before releasing the bill.", "warning");
+      return;
+    }
+    if (await checkHoldAccess("RELEASE")) openReleaseList();
+  };
+
+  const openReleaseList = () => {
+    if (stockQueue.pending()) return;
     // JAVITH 10-12-2026,SuMu: Block Release when cart has items and show alert per user request.
     if (cart.length > 0) {
       showAlert(
@@ -3424,48 +3431,14 @@ export default function PosBillingScreen({
     setShowHoldListModal(true);
   };
 
-  // Release specific Hold record into active cart (Follows standard F2 Clear procedure)
+  // JAVITH 23-12-2026,SuMu: Keep F2 separate. Never clear a cart that changed during selection.
   const handleSelectReleaseHold = async (holdNo: number) => {
-    if (cart.length === 0) {
-      await executeReleaseHold(holdNo);
+    if (stockQueue.pending() || cart.length > 0) {
+      setShowHoldListModal(false);
+      showAlert("Cart Not Empty", "Please clear the cart before releasing the bill.", "warning");
       return;
     }
-
-    // Step 1: Check cashier permission for Clear (F2) procedure
-    try {
-      const activeCashier = (cashierName || "").trim();
-      const permRes = await fetch(
-        `${API_URL}/api/pos/clear/check-permission?cashierId=${encodeURIComponent(activeCashier)}`,
-      );
-      const permData = await permRes.json();
-
-      if (permRes.ok && permData.requiresAdminAuth) {
-        // Cashier permission denied: prompt for Admin Credentials first
-        setPendingReleaseHoldNo(holdNo);
-        setShowClearAdminModal(true);
-        return;
-      }
-    } catch (e) {
-      console.warn(
-        "Could not check clear permission, proceeding to confirmation:",
-        e,
-      );
-    }
-
-    // Step 2: Show confirmation dialog
-    showConfirm(
-      "Cart Not Empty",
-      `There are already ${cart.length} item(s) in your active cart. Releasing Hold #${holdNo} will replace them.\n\nDo you want to clear current cart and release this held bill?`,
-      async () => {
-        // Runs standard executeClearBackend (calling sp_SalesHeaderClear and temp table cleanup) then releases
-        await executeClearBackend(undefined, async () => {
-          await executeReleaseHold(holdNo);
-        });
-      },
-      undefined,
-      "Clear and Release",
-      "Keep Current Cart",
-    );
+    await executeReleaseHold(holdNo);
   };
 
   const executeReleaseHold = async (holdNo: number) => {
@@ -3474,18 +3447,18 @@ export default function PosBillingScreen({
       const res = await fetch(`${API_URL}/api/hold/${holdNo}/release`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ terminalCode: activeTerm }),
+        // JAVITH 23-12-2026,SuMu: Keep F7 scoped to the current cashier and terminal.
+        body: JSON.stringify({ terminalCode: activeTerm, cashierId: cashierName }),
       });
 
       const data = await res.json();
       if (res.ok && data.success && Array.isArray(data.items)) {
         const restoredItems = data.items;
         setSelectedCartIndex(restoredItems.length - 1);
-        (async () => {
-          const promoCart = await applyPromotionsToCart(restoredItems);
-          setCart(promoCart);
-          syncTempSalesFull(promoCart);
-        })();
+        // JAVITH 23-12-2026,SuMu: subReleaseSalesHeader restores bill discount separately from item savings.
+        setCart(restoredItems);
+        setBillDiscountAmount(Number(data.billDiscount || 0));
+        setBillDiscountPerc(Number(data.header?.NetDiscountPerc || 0));
         shouldAutoScrollRef.current = true;
         if (data.items.length > 0) {
           const last = data.items[data.items.length - 1];
@@ -3682,7 +3655,7 @@ export default function PosBillingScreen({
   ]);
 
   // ---------------------------------------------------------------------------
-  // MEMBER DETAILS & SELECTION WORKFLOW (VB.NET subGetMemberDetail L2264 in frmPos.vb)
+  // MEMBER DETAILS & SELECTION WORKFLOW
   // Calls Sp_POS_GetMember via GET /api/members/details/:code
   // ---------------------------------------------------------------------------
   const subGetMemberDetail = async (code: string) => {
@@ -3793,6 +3766,7 @@ export default function PosBillingScreen({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           rawCode: rawInput,
+          deliveryPrice,
           rawInput: rawInput,
           currentQty: fastQty,
           readScale: !isManualFastQtyEnteredRef.current && Math.abs(parseFloat(fastQty) || 1) === 1,
@@ -3963,7 +3937,7 @@ export default function PosBillingScreen({
     setSkuDesc("");
     setShowDescDropdown(false);
     setPendingZeroPriceItem(null);
-    setFastQty("1");
+    setFastQty(nextEntryQty(isRefundMode));
     setFastPrice("0.00");
     setFastDisc("0.00");
     setFastDiscPerc("0");
@@ -3994,7 +3968,9 @@ export default function PosBillingScreen({
   const submitSku = async (enteredSku: string, specialPriceChoice?: "special" | "original") => {
     try {
       const activeTerm = (terminalCode || "").trim();
-      const currentQtyNum = parseFloat(fastQty) || 1;
+      // JAVITH 23-12-2026,SuMu: Keep manual magnitude and apply the return sign in both scan modes.
+      const enteredQty = parseFloat(fastQty) || 1;
+      const currentQtyNum = isRefundMode || isExchangeMode ? -Math.abs(enteredQty) : enteredQty;
       const currentDiscNum = parseFloat(fastDisc) || 0;
       // JAVITH 19-12-2026,SuMu: Keep cashier-entered quantities and request a scale poll for an unweighed scan.
       const readScale = !isManualFastQtyEnteredRef.current && Math.abs(currentQtyNum) === 1;
@@ -4007,8 +3983,9 @@ export default function PosBillingScreen({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             rawCode: enteredSku,
+            deliveryPrice,
             rawInput: enteredSku,
-            currentQty: fastQty,
+            currentQty: currentQtyNum,
             readScale,
             currentCartItems: cart.map((c) => ({
               InventoryCode: c.code,
@@ -4092,6 +4069,7 @@ export default function PosBillingScreen({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           skuCode: enteredSku,
+          deliveryPrice,
           // JAVITH 22-12-2026,SuMu: Keep normal Auto scans immediate. F11 waits for the price commit before adding.
           previewPriceChange: bPriceChange,
           terminalCode: activeTerm,
@@ -4286,7 +4264,7 @@ export default function PosBillingScreen({
       setShowDescDropdown(false);
       setIsExchangeMode(false);
       setPendingZeroPriceItem(null);
-      setFastQty("1");
+      setFastQty(nextEntryQty(isRefundMode));
       setFastPrice("0.00");
       setFastDisc("0.00");
       setFastDiscPerc("0");
@@ -4336,7 +4314,9 @@ export default function PosBillingScreen({
       );
       return;
     }
-    // Keep one-touch payment for sales and require an explicit cash payout confirmation for a negative bill.
+    // JAVITH 23-12-2026,SuMu: Preserve the signed refund path after frmPos1.vb tender validation.
+    const block = tenderBlock(grandTotal, isRefundMode, skuCode, true);
+    if (block) return showAlert("Checkout", block, "warning");
     if (grandTotal < 0) {
       await requestCashRefund();
       return;
@@ -4348,7 +4328,7 @@ export default function PosBillingScreen({
       return;
     }
     // JAVITH 19-12-2026,SuMu: Keep exact tender as the one-touch default, using the remaining balance on recalled deposits.
-    // Pass the actual cash received so sp_POS_PayModeDetail gets the amount after change once, as in frmPos.vb fncPaymodeDetailSave (L7828-7850).
+    // Pass the actual cash received so sp_POS_PayModeDetail gets the amount after change once, as in frmPos1.vb fncPaymodeDetailSave.
     const amountDue = Math.max(
       0,
       grandTotal - (activeDeposit?.depositPaidAmount ?? 0),
@@ -4435,7 +4415,7 @@ export default function PosBillingScreen({
       return;
     }
 
-    // JAVITH 11-12-2026,SuMu: Match VB.NET frmPos.vb — main-screen numpad types into SKU input (supports Qty*SKU like 10*136474) instead of piling into TENDERED; ENTER submits SKU or opens F4 Checkout when SKU is empty.
+    // JAVITH 11-12-2026,SuMu: Keep cashier keypad behavior — main-screen numpad types into SKU input (supports Qty*SKU like 10*136474) instead of piling into TENDERED; ENTER submits SKU or opens F4 Checkout when SKU is empty.
     if (key === "ENTER") {
       if (skuCode.trim().length > 0) {
         handleSkuSubmit();
@@ -4595,7 +4575,9 @@ export default function PosBillingScreen({
   const handleCheckout = () => {
     if (stockQueue.pending() || isProcessingSkuRef.current) return;
     // Keep F4 available on an empty till so deposits can be recalled without replacing a sale.
-    // Keep F4 split payment for sales and route a negative total to the cash refund confirmation.
+    // JAVITH 23-12-2026,SuMu: frmPos1.vb subCommit rejects pending SKU and unapproved negative sales.
+    const block = tenderBlock(grandTotal, isRefundMode, skuCode, false);
+    if (block) return showAlert("Checkout", block, "warning");
     if (grandTotal < 0) {
       void requestCashRefund();
       return;
@@ -4634,7 +4616,7 @@ export default function PosBillingScreen({
       return;
     }
     try {
-      const res = await fetch(`${API_URL}/api/price-change/check-permission?cashierId=${encodeURIComponent(cashierName || "")}`);
+      const res = await fetch(`${API_URL}/api/price-change/check-permission?functionCode=END&cashierId=${encodeURIComponent(cashierName || "")}`);
       const data = await res.json();
       if (res.ok && data.allowed) {
         confirmCashRefund();
@@ -5288,13 +5270,14 @@ export default function PosBillingScreen({
         setShowAdminAuthModal(true);
       }
     } catch {
-      subAutoManual();
+      // JAVITH 23-12-2026,SuMu: Keep manager approval on denial. A failed permission lookup cannot authorize the action.
+      showAlert("Authorization unavailable", "Could not check cashier permission. Please retry.", "warning");
     }
   };
 
   // ---------------------------------------------------------------------------
   // CASH DRAWER WORKFLOW (Exact VB.NET btn_CashDrawer_Click & PgUp Key)
-  // Rules from frmPos.vb:
+  // Rules from existing behavior:
   // 1. If cart has active items: alert "Please clear the added items before opening the cash drawer."
   // 2. Permission check in tblPOSPermission for FunctionCode 'PgUp'
   // 3. Fallback to Admin Password authorization if not permitted
@@ -5364,7 +5347,8 @@ export default function PosBillingScreen({
         setShowAdminAuthModal(true);
       }
     } catch {
-      await executeCashDrawerKick();
+      // JAVITH 23-12-2026,SuMu: Keep manager approval on denial. A failed permission lookup cannot authorize the action.
+      showAlert("Authorization unavailable", "Could not check cashier permission. Please retry.", "warning");
     }
   };
 
@@ -5403,7 +5387,8 @@ export default function PosBillingScreen({
         setShowAdminAuthModal(true);
       }
     } catch {
-      subPriceChange();
+      // JAVITH 23-12-2026,SuMu: Keep manager approval on denial. A failed permission lookup cannot authorize the action.
+      showAlert("Authorization unavailable", "Could not check cashier permission. Please retry.", "warning");
     }
   };
 
@@ -5513,7 +5498,7 @@ export default function PosBillingScreen({
       }
     }
 
-    // JAVITH 11-12-2026,SuMu: Exact frmPos.vb subAddtoGrid/subCalcTotal parity:
+    // JAVITH 11-12-2026,SuMu: Existing subAddtoGrid/subCalcTotal parity:
     // If newPrice < origPrice, keep origPrice in Price, put (origPrice - newPrice) * Qty in Discount, and Amount = newPrice * Qty.
     // If newPrice >= origPrice, update Price = newPrice, Discount = 0, Amount = newPrice * Qty.
     const currentSeq = ++cartMutationSeqRef.current;
@@ -5547,7 +5532,7 @@ export default function PosBillingScreen({
 
   // ---------------------------------------------------------------------------
   // F10 EXIT / LOGOUT & SWITCH USER (Exact VB.NET btn_Exit_Click Parity)
-  // Source check (frmPos.vb):
+  // Source check :
   //   If dgvSales.RowCount > 0 Then
   //       MsgBox("Cannot exit. Please clear the existing transaction.", MsgBoxStyle.Critical)
   //       Exit Sub
@@ -5706,9 +5691,59 @@ export default function PosBillingScreen({
   }, []);
 
   // Ref to hold the latest action functions and state to prevent stale closures and missed hotkeys
+  // JAVITH 23-12-2026,SuMu: frmPos1.vb subDiscount (9179) needs a row. Keep the
+  // btn_Discount_Click negative subtotal check and the existing stacking restriction on both entry points.
+  const openDiscountModal = () => {
+    if (cart.length === 0) return;
+    if (posSummary.subTotal < 0) {
+      showAlert(
+        "Discount Not Allowed",
+        "Discount Cannot be Applied for the Fixed Price Item",
+        "warning",
+      );
+      return;
+    }
+    if (
+      !paramMasterFlags.allowMultipleDiscount &&
+      cart.some((c) => Number(c.disc || 0) > 0)
+    ) {
+      showAlert(
+        "Multiple Discount Disabled",
+        "Cannot stack bill discount on top of item discounts (ALLOWMULTIPLEDISCOUNT = 0).",
+        "warning",
+      );
+      return;
+    }
+    setShowDiscountModal(true);
+  };
+
+  // JAVITH 23-12-2026,SuMu: frmPos1.vb 8919 and 8947. Keep F4 validation and normal F5 without a member.
+  const toggleDelivery = () => {
+    if (billingConfig.companyShortCode?.trim().toUpperCase() === "NAL") {
+      showAlert("Booking voucher", "The booking report is unavailable on this till.", "warning");
+      return;
+    }
+    if (stockQueue.pending() || isProcessingSkuRef.current || pendingItemAddRef.current || pendingZeroPriceItem) {
+      showAlert("Finish item entry", "Finish the current item before changing prices.", "warning");
+      return;
+    }
+    setDeliveryPrice(!deliveryPrice);
+    showAlert("Delivery pricing", deliveryPrice ? "Retail prices restored." : "Delivery prices apply to new items.", "info");
+  };
+  const openMemberRedemption = () => {
+    const code = activeMember?.memberCode?.trim();
+    if (!code || code.toUpperCase() === "CASH") return openDiscountModal();
+    if (!cart.length || grandTotal <= 0 || stockQueue.pending() || isProcessingSkuRef.current) return;
+    if (skuCode.trim()) return handleCheckout();
+    setRedeemOnOpen(true);
+    handleCheckout();
+  };
+
   const keyboardActionsRef = useRef({
     handleClearCart,
     handleCheckout,
+    toggleDelivery,
+    openMemberRedemption,
     cartLength: cart.length,
     handleHoldBill,
     handleReleaseBill,
@@ -5722,37 +5757,18 @@ export default function PosBillingScreen({
     handleFastDiscAmountCommit,
     openVoidBillModal: () => setShowVoidBillModal(true),
     openSettlementModal: requestSettlement,
+    continueSettlement,
     openPaymodeModificationModal: () => setShowPaymodeModificationModal(true),
     openExpenseModal: () => setShowExpenseModal(true),
-    openDiscountModal: () => {
-      // JAVITH 21-12-2026,SuMu: Keep ALLOWMULTIPLEDISCOUNT guard; also block opening F5 DiscountModal when subtotal is negative (frmPos.vb:394-406).
-      if (subTotal < 0) {
-        showAlert(
-          "Discount Not Allowed",
-          "Discount Cannot be Applied for the Fixed Price Item",
-          "warning",
-        );
-        return;
-      }
-      if (
-        !paramMasterFlags.allowMultipleDiscount &&
-        cart.some((c) => Number(c.disc || 0) > 0)
-      ) {
-        showAlert(
-          "Multiple Discount Disabled",
-          "Cannot stack bill discount on top of item discounts (ALLOWMULTIPLEDISCOUNT = 0).",
-          "warning",
-        );
-        return;
-      }
-      setShowDiscountModal(true);
-    },
+    openDiscountModal,
     handleRepeatLastItem,
     handleAutoModeClick,
     handleCashDrawerClick,
     handleF1Reprint,
     // JAVITH 21-12-2026,SuMu: Expose Ctrl+R (Print ON/OFF), End (Refund toggle), and Insert (View Bill modal) actions to keyboard handler.
     togglePrintOn: () => {
+      // JAVITH 23-12-2026,SuMu: Keep terminal print defaults for AM per frmPos1.vb btn_PrintOn_Click / btn_PrintOff_Click.
+      if (isAMCompany) return;
       setIsPrintOn((prev) => {
         const next = !prev;
         showAlert(
@@ -5785,6 +5801,8 @@ export default function PosBillingScreen({
     keyboardActionsRef.current = {
       handleClearCart,
       handleCheckout,
+      toggleDelivery,
+      openMemberRedemption,
       cartLength: cart.length,
       handleHoldBill,
       handleReleaseBill,
@@ -5798,37 +5816,18 @@ export default function PosBillingScreen({
       handleFastDiscAmountCommit,
       openVoidBillModal: () => setShowVoidBillModal(true),
       openSettlementModal: requestSettlement,
+      continueSettlement,
       openPaymodeModificationModal: () => setShowPaymodeModificationModal(true),
       openExpenseModal: () => setShowExpenseModal(true),
-      openDiscountModal: () => {
-        // JAVITH 21-12-2026,SuMu: Keep keyboardActionsRef synced with negative subtotal guard on F5 DiscountModal (frmPos.vb:394-406).
-        if (subTotal < 0) {
-          showAlert(
-            "Discount Not Allowed",
-            "Discount Cannot be Applied for the Fixed Price Item",
-            "warning",
-          );
-          return;
-        }
-        if (
-          !paramMasterFlags.allowMultipleDiscount &&
-          cart.some((c) => Number(c.disc || 0) > 0)
-        ) {
-          showAlert(
-            "Multiple Discount Disabled",
-            "Cannot stack bill discount on top of item discounts (ALLOWMULTIPLEDISCOUNT = 0).",
-            "warning",
-          );
-          return;
-        }
-        setShowDiscountModal(true);
-      },
+      openDiscountModal,
       handleRepeatLastItem,
       handleAutoModeClick,
       handleCashDrawerClick,
       handleF1Reprint,
       // JAVITH 21-12-2026,SuMu: Keep keyboardActionsRef updated with Ctrl+R, End, and Insert hotkey handlers.
       togglePrintOn: () => {
+        // JAVITH 23-12-2026,SuMu: Keep terminal print defaults for AM per frmPos1.vb btn_PrintOn_Click / btn_PrintOff_Click.
+        if (isAMCompany) return;
         setIsPrintOn((prev) => {
           const next = !prev;
           showAlert(
@@ -5876,6 +5875,15 @@ export default function PosBillingScreen({
 
       const key = (e.key || "").toUpperCase();
       const code = (e.code || "").toUpperCase();
+      if (e.ctrlKey && (code === "KEYD" || key === "D" || key === "F5")) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!e.repeat) {
+          if (key === "F5") keyboardActionsRef.current.openMemberRedemption();
+          else keyboardActionsRef.current.toggleDelivery();
+        }
+        return;
+      }
       const now = Date.now();
       const timeDiff = now - lastKeyTime;
       lastKeyTime = now;
@@ -5946,7 +5954,7 @@ export default function PosBillingScreen({
         code === "NUMPADADD" ||
         (!isInputFocused && key === "+")
       ) {
-        // JAVITH 21-12-2026,SuMu: Numpad + commits/checks out cart (same as F4, matching frmPos.vb:253-258,389-392) when cart has items.
+        // JAVITH 21-12-2026,SuMu: Numpad + commits/checks out cart (same as F4) when cart has items.
         if (keyboardActionsRef.current.cartLength > 0) {
           e.preventDefault();
           e.stopPropagation();
@@ -6206,11 +6214,11 @@ export default function PosBillingScreen({
           <Text
             style={[
               styles.stockLabel,
-              // JAVITH 21-12-2026,SuMu: Keep zero distinct from unknown and use frmPos.vb positive/nonpositive colors.
+              // JAVITH 21-12-2026,SuMu: Keep zero distinct from unknown and use existing positive/nonpositive colors.
               { color: displayStock == null ? currentTheme.textDark : displayStock > 0 ? "#047857" : "#b91c1c", fontFamily: activeFontFamily },
             ]}
           >
-            Stock : {displayStock ?? "—"}
+            Stock : {displayStock ?? "—"}{deliveryPrice ? " · DLV" : ""}
           </Text>
           {!isAutoMode && (
             <View
@@ -6354,7 +6362,7 @@ export default function PosBillingScreen({
                         color: "#15803d",
                       }}
                     >
-                      ${Number(prod.SellingPrice).toFixed(2)}
+                      ${touchRate(prod, deliveryPrice).toFixed(2)}
                     </Text>
                   </TouchableOpacity>
                 ))}
@@ -6695,7 +6703,7 @@ export default function PosBillingScreen({
       <View style={styles.workspace}>
         {/* ---------------- LEFT PANEL: Cart Ledger + Bottom Controls ---------------- */}
         <View style={[styles.leftPanel, { flex: leftPanelFlex, minWidth: 0 }]}>
-          {/* Member Details Panel (VB.NET member panel in frmPos.vb) */}
+          {/* Member Details Panel */}
           {showMemberDetailsPanel && (
             <View
               style={[
@@ -7250,12 +7258,13 @@ export default function PosBillingScreen({
               )}
             </ScrollView>
 
-            {/* Table Footer Totals Strip (Single-Line Compact Bar) */}
+            {/* JAVITH 23-12-2026,SuMu: frmPos1.vb subCalcTotal (4197-4219) displays summed line amounts and bill discount.
+                Keep original retail and detail discount in checkout data and individual rows. */}
             <View style={styles.footerSummaryStrip}>
               <View style={styles.summaryChip}>
                 <Text style={styles.summaryChipLabel}>Total: </Text>
                 <Text style={styles.summaryChipVal}>
-                  ${gridSummary.totalValue.toFixed(2)}
+                  ${gridSummary.grossLineTotal.toFixed(2)}
                 </Text>
               </View>
               <View style={styles.summaryChip}>
@@ -7265,7 +7274,7 @@ export default function PosBillingScreen({
               <View style={styles.summaryChip}>
                 <Text style={styles.summaryChipLabel}>Disc: </Text>
                 <Text style={styles.summaryChipVal}>
-                  ${gridSummary.totalDiscount.toFixed(2)}
+                  ${gridSummary.billDiscount.toFixed(2)}
                 </Text>
               </View>
               <View style={styles.summaryChip}>
@@ -8103,7 +8112,7 @@ export default function PosBillingScreen({
                                   { color: "#ffffff", fontSize: 11.5 },
                                 ]}
                               >
-                                ${Number(prod.RetailPrice ?? prod.SellingPrice ?? 0).toFixed(2)}
+                                ${touchRate(prod, deliveryPrice).toFixed(2)}
                               </Text>
                             </View>
                           </>
@@ -8130,7 +8139,7 @@ export default function PosBillingScreen({
                                   { color: currentTheme.primary, fontSize: Math.max(12, Math.round(getNum("GridFontSize", 17) * 0.85)) },
                                 ]}
                               >
-                                ${Number(prod.RetailPrice ?? prod.SellingPrice ?? 0).toFixed(2)}
+                                ${touchRate(prod, deliveryPrice).toFixed(2)}
                               </Text>
                             </View>
                           </>
@@ -8482,6 +8491,8 @@ export default function PosBillingScreen({
       ========================================================================= */}
       <PosPaymentModal
         visible={showPosPaymentModal}
+        redeemOnOpen={redeemOnOpen}
+        onRedemptionOpened={() => setRedeemOnOpen(false)}
         onClose={() => setShowPosPaymentModal(false)}
         grandTotal={grandTotal}
         hasItems={cart.length > 0}
@@ -9604,6 +9615,7 @@ export default function PosBillingScreen({
                     isPrintOn && styles.menuGridTileActiveBorder,
                   ]}
                   onPress={() => {
+                    if (isAMCompany) return;
                     setIsPrintOn(true);
                     showAlert(
                       "Print Status",
@@ -9635,6 +9647,7 @@ export default function PosBillingScreen({
                     !isPrintOn && styles.menuGridTileActiveBorder,
                   ]}
                   onPress={() => {
+                    if (isAMCompany) return;
                     setIsPrintOn(false);
                     showAlert(
                       "Print Status",
@@ -9803,26 +9816,7 @@ export default function PosBillingScreen({
                   style={[styles.menuGridTile, styles.tileAmber]}
                   onPress={() => {
                     setShowMoreMenuModal(false);
-                    if (cart.length === 0) {
-                      showAlert(
-                        "Notice",
-                        "Cannot apply discount on empty cart.",
-                        "warning",
-                      );
-                      return;
-                    }
-                    if (
-                      !paramMasterFlags.allowMultipleDiscount &&
-                      cart.some((c) => Number(c.disc || 0) > 0)
-                    ) {
-                      showAlert(
-                        "Multiple Discount Disabled",
-                        "Cannot stack bill discount on top of item discounts (ALLOWMULTIPLEDISCOUNT = 0).",
-                        "warning",
-                      );
-                      return;
-                    }
-                    setShowDiscountModal(true);
+                    openDiscountModal();
                   }}
                   activeOpacity={0.8}
                 >
@@ -10069,7 +10063,7 @@ export default function PosBillingScreen({
                     setShowMoreMenuModal(false);
                     setSkuCode("");
                     setSkuDesc("");
-                    setFastQty("1");
+                    setFastQty(nextEntryQty(isRefundMode));
                     setFastPrice("0.00");
                     setFastDisc("0.00");
                     setFastDiscPerc("0");
@@ -10370,21 +10364,12 @@ export default function PosBillingScreen({
         onClose={() => {
           setShowClearAdminModal(false);
           settlementClearPending.current = false;
-          setPendingReleaseHoldNo(null);
         }}
         onSubmit={handleClearAdminAuthSubmit}
         theme={currentTheme}
         primaryColor={currentTheme.primary}
-        actionTitle={
-          pendingReleaseHoldNo !== null
-            ? "Admin Authorization to Clear & Release"
-            : "Admin Authorization Required"
-        }
-        promptMessage={
-          pendingReleaseHoldNo !== null
-            ? `Cashier does not have permission to clear active items to release Hold #${pendingReleaseHoldNo}. Enter Admin or Supervisor credentials:`
-            : "Cashier does not have permission to clear items (F2). Enter Admin or Supervisor credentials:"
-        }
+        actionTitle="Admin Authorization Required"
+        promptMessage="Cashier does not have permission to clear items (F2). Enter Admin or Supervisor credentials:"
       />
     </View>
   );
@@ -10968,7 +10953,7 @@ const styles = StyleSheet.create({
     gap: 3,
   },
 
-  // Member Details Panel (VB.NET member panel in frmPos.vb)
+  // Member Details Panel
   memberDetailsCard: {
     borderRadius: 8,
     borderWidth: 1,

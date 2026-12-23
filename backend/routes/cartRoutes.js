@@ -1,3 +1,4 @@
+// JAVITH 23-12-2026,SuMu: DB=NEW review against frmPos1.vb subAddtoGrid, fncDetailSave, fncChkNegativeStock, fncPaymodeDetailSave, subSave. Keep app-specific integration separate.
 // ==============================================================================
 // Project: Supermarket Retail POS
 // Module: Temporary Sales Cart (tblTempSales)
@@ -69,7 +70,7 @@ const getCleanTerminalCode = (code) => {
 
 // JAVITH 19-12-2026,SuMu: Keep NEW inventory eligibility and invoice detail values for the company GST calculation.
 async function prepareSaleLines(request, items, billingConfig) {
-  // JAVITH 21-12-2026,SuMu: frmPos.vb -> fncSalesDetailSave. Read distinct masters inside the same transaction.
+  // JAVITH 21-12-2026,SuMu: frmPos1.vb fncDetailSave. Read distinct masters inside the same transaction.
   // SQL handles collation and padded codes. Map back by input position so duplicate sale lines retain their order.
   const codes = [...new Set(items.map(it => String(it.code || "").trim()))];
   const attributes = new Map();
@@ -442,7 +443,7 @@ router.post("/temp-sales/add", async (req, res) => {
         posItemService.getCartItemQuantity(pool, termCode, invCode),
       ]);
       if (existingQty + qtyNum > qoh) {
-        // JAVITH 19-12-2026,SuMu: Match frmPos.vb subItemList_Click (L2158). Accept single taps up to stock, keep typed quantities all-or-nothing.
+        // JAVITH 19-12-2026,SuMu: Match frmPos1.vb subItemList_Click. Accept single taps up to stock, keep typed quantities all-or-nothing.
         const available = Math.floor(qoh - existingQty);
         const repeated =
           req.body.repeatedTaps === true &&
@@ -496,7 +497,7 @@ router.post("/temp-sales/add", async (req, res) => {
           Number(existingRow.Charge) > 0
             ? Number(existingRow.Charge)
             : origPrice;
-        // JAVITH 11-12-2026,SuMu: Exact frmPos.vb subAddtoGrid/subCalcTotal parity: when Price Change lowers Charge < Price, keep Discount = (Price - Charge) * Qty and Amount = Charge * Qty (no double discount).
+        // JAVITH 11-12-2026,SuMu: Existing subAddtoGrid/subCalcTotal parity: when Price Change lowers Charge < Price, keep Discount = (Price - Charge) * Qty and Amount = Charge * Qty (no double discount).
         const isPriceChangedRow = origPrice > 0 && effectivePrice < origPrice;
         const totalDisc = isPriceChangedRow
           ? parseFloat(((origPrice - effectivePrice) * finalRowQty).toFixed(2))
@@ -1360,7 +1361,7 @@ router.post("/temp-sales/update-price", async (req, res) => {
       targetTempId = findRes.recordset[0].TempID;
     }
 
-    // JAVITH 11-12-2026,SuMu: Exact frmPos.vb subAddtoGrid/subCalcTotal parity:
+    // JAVITH 11-12-2026,SuMu: Existing subAddtoGrid/subCalcTotal parity:
     // If newPrice < original Price, keep original Price in Price, store newPrice in Charge, Discount = (Price - newPrice) * Qty, Amount = newPrice * Qty.
     // If newPrice >= original Price, update Price = newPrice, Charge = newPrice, Discount = 0, Amount = newPrice * Qty.
     const curRowRes = await pool
@@ -1619,7 +1620,7 @@ router.delete("/temp-sales/item", async (req, res) => {
         message: "cashierId is required",
       });
 
-  // Rule 1: BCRS DEPOSIT validation (frmPos.vb L2733, L3393, L4166)
+  // Rule 1: BCRS DEPOSIT validation
   if (
     invCode.toUpperCase() === "BCRS DEPOSIT" ||
     invCode.toUpperCase().includes("BCRS")
@@ -1759,7 +1760,7 @@ router.delete("/temp-sales/item", async (req, res) => {
 
     await spReq.execute("sp_SalesDetailClear");
 
-    // 4 & 5. Delete the item (plus paired child BCRS DEPOSIT row if parent deleted, frmPos.vb L4537, L4662)
+    // 4 & 5. Delete the item (plus paired child BCRS DEPOSIT row if parent deleted)
     const delReq = new sql.Request(transaction);
     delReq.input("term", sql.VarChar(20), termCode);
     delReq.input("code", sql.VarChar(50), invCode);
@@ -2504,7 +2505,7 @@ router.post("/checkout", async (req, res) => {
             .trim()
             .slice(0, 10);
 
-      // 2. Save Header: sp_POS_SalesHeaderSave (for NEW POS sales, frmPos.vb:7415,7429), or sp_POS_SalesHeader (for Credit Customer sales)
+      // 2. Save Header: sp_POS_SalesHeaderSave (for NEW POS sales), or sp_POS_SalesHeader (for Credit Customer sales)
       // Keep the NEW header's separate MemberCode whenever a credit customer also has a loyalty member.
       if (!isCreditCustomerSale || cleanMemberCode) {
         // sp_POS_SalesHeaderSave adds @Gst to @NetTotal when @GstType <> 'I'
@@ -2776,7 +2777,7 @@ router.post("/checkout", async (req, res) => {
         await spReq.execute("Sp_POS_SalesDetail");
       }
 
-      // 3b. Negative Stock Gate (frmPos.vb fncChkNegativeStock L7282 parity)
+      // 3b. Negative Stock Gate (frmPos1.vb fncChkNegativeStock parity)
       let allowNegativeStock = false;
       try {
         const negFlagRes = await new sql.Request(transaction).query(
@@ -2822,7 +2823,7 @@ router.post("/checkout", async (req, res) => {
       }
 
       // 4. Save Payment Mode Detail via sp_POS_PayModeDetail (supports split payments or single mode)
-      // Exact parity with frmPos.vb (fncPaymodeDetailSave, Lines 7848-7850):
+      // See frmPos1.vb fncPaymodeDetailSave:
       // Always deduct change due (lblReturn) from CASH row so DB records net cash received.
       let paymodeCommissions = {};
       try {
@@ -2919,7 +2920,7 @@ router.post("/checkout", async (req, res) => {
       }
 
       // If sale has CREDIT tender, validate Credit Limit and post to Accounts Receivable ledger
-      // (exact parity with frmPos.vb & clsSales.vb)
+      // (existing credit workflow)
       if (hasCreditPaymode) {
         const targetCustCode = String(customerCode || "CASH").trim();
         if (!targetCustCode || targetCustCode.toUpperCase() === "CASH") {
@@ -3118,7 +3119,7 @@ router.post("/checkout", async (req, res) => {
           );
           await arInsertReq.execute("sp_insert_AccountsReceivable");
 
-          // 5. If split payment includes non-CREDIT paymode(s), record Customer Receipt header/detail (frmPos.vb / clsSales.vb)
+          // 5. If split payment includes non-CREDIT paymode(s), record Customer Receipt header/detail (existing sales integration)
           // Keep A/R receipt amounts aligned with the saved net invoice tenders, including advances.
           const nonCreditLines = [...invoicePaymentsByMode.entries()].filter(
             ([mode, payment]) => mode !== "CREDIT" && payment.amount > 0,
@@ -3249,7 +3250,7 @@ router.post("/checkout", async (req, res) => {
       // JAVITH 02-12-2026,SuMu, Bavani 02-12-2026,SuMu: Kept existing 4c member savings/points flow;
       // added 4b Voucher Discount (Sp_VoucherDiscountDetailSave -> tblVoucherDiscountDetailCur) and
       // Member Point Voucher Redemption (Sp_VoucherDetailSave -> tblVoucherDetailCur & Sp_VoucherPayment -> tblMemberRewardPointUsage)
-      // per frmPos.vb / clsSales.vb before Sp_MemberRedemptionPoint executes.
+      // per existing sales integration before Sp_MemberRedemptionPoint executes.
       let resolvedMemberPointsBefore = Number(memberPoints) || 0;
       if (activeMemberVouchers.length > 0) {
         if (!cleanMemberCode) {
@@ -3358,7 +3359,7 @@ router.post("/checkout", async (req, res) => {
         }
       }
 
-      // 4c. Member Savings & Points Save (frmPos.vb fncSaveMemberSavings L6330 parity - non-ERP SPs)
+      // 4c. Member Savings & Points Save (frmPos1.vb fncSaveMemberSavings parity - non-ERP SPs)
       if (cleanMemberCode) {
         try {
           const memCfgRes = await new sql.Request(transaction).query(`
@@ -3479,7 +3480,7 @@ router.post("/checkout", async (req, res) => {
         }
       }
 
-      // 5. Clean temporary sales & summary tables for this terminal (frmPos.vb parity)
+      // 5. Clean temporary sales & summary tables for this terminal
       const clearTemp = new sql.Request(transaction);
       clearTemp.input("term", sql.VarChar(20), termCode);
       await clearTemp.query(`
@@ -3521,7 +3522,7 @@ router.post("/checkout", async (req, res) => {
 });
 
 // ------------------------------------------------------------------------------
-// JAVITH 02-12-2026,SuMu: Deposit Flow Routes (frmPos.vb / frmViewDeposit.vb Parity)
+// JAVITH 02-12-2026,SuMu: Deposit Flow Routes
 // - GET  /api/cart/deposits            : List open deposits (InvoiceCreated=0, CancelFlag='N')
 // - GET  /api/cart/deposits/:depositNo : Fetch deposit header, detail items, and paymode rows
 // - POST /api/cart/deposit             : Save Deposit via Sp_GetUpdateDepositNo -> sp_SalesDepositHeader -> sp_SalesDepositDetail -> sp_DepositPayModeDetail

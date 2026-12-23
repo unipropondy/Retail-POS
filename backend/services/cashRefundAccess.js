@@ -1,7 +1,7 @@
 const jwt = require('jsonwebtoken');
 const { sql } = require('../config/db');
 
-// JAVITH 19-12-2026,SuMu: Reuse the signed cashier login and existing F11 permission for DB=NEW cash refunds.
+// JAVITH 19-12-2026,SuMu: Reuse the signed cashier login and cashier permission for DB=NEW cash refunds.
 function getCashierSession(req) {
   const secret = req.app?.locals.posSessionSecret;
   const authorization = req.get?.('Authorization') || '';
@@ -26,6 +26,7 @@ function hasManagerApproval(req, cashier, approval) {
   }
 }
 
+// JAVITH 23-12-2026,SuMu: frmPos1.vb btn_Refund_Click uses END. Keep the signed session and manager grant checks.
 async function canCashierRefund(pool, cashier) {
   const request = pool.request();
   request.input('userCode', sql.VarChar(50), cashier.userCode.trim());
@@ -34,7 +35,7 @@ async function canCashierRefund(pool, cashier) {
     FROM tblMaUserMaster U
     LEFT JOIN tblPOSPermission P
       ON UPPER(RTRIM(LTRIM(P.CashierGroupCode))) = UPPER(COALESCE(NULLIF(RTRIM(LTRIM(U.CashierGroupCode)), ''), RTRIM(LTRIM(U.UserGroupCode))))
-      AND UPPER(RTRIM(LTRIM(P.FunctionCode))) = 'F11'
+      AND UPPER(RTRIM(LTRIM(P.FunctionCode))) = 'END'
     WHERE UPPER(RTRIM(LTRIM(U.UserCode))) = UPPER(@userCode)
   `);
   const row = result.recordset?.[0];

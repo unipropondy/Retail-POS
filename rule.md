@@ -18,9 +18,10 @@ This file defines mandatory rules **before**, **during**, and **after** every co
    - Do **not** introduce or rely on hardcoded shop/user fallbacks like `locationCode = 'HQ'`, `cashierId = 'UPS'`, or `'HQ-POS-01'` inside business/checkout logic.
    - Always resolve shop/branch `LocationCode` dynamically from the active session or DB company/terminal setup (`tblMaTerminal.LocationCode` / `tblMaCompany.LocationCode`), and require a real logged-in `cashierId` and `terminalCode` (return validation error `400` if missing rather than silently attributing another shop or cashier).
 
-4. **Check Both Codebases Before Changing Logic — Use `frmPos.vb` ONLY (Leave `frmPos1.vb`)**
+4. **Check both codebases against `frmPos1.vb` only**
    - Inspect existing React Native (`frontend/`), Node backend (`backend/`), and VB.NET reference (`RetailPOS_SG`) + SQL SP definitions (read-only) before changing payment, stock, tax, member, or A/R behavior.
-   - **STRICT REFERENCE RULE (`frmPos.vb` ONLY):** Always use `RetailPOS_SG\RetailPOS_SG\RetailPOS\POS\frmPos.vb` as the POS behavior reference. **Leave `frmPos1.vb` aside — do NOT copy, port, or cite `frmPos1.vb` rules** (e.g., rounding, hotkeys, cash drawer, discounts).
+   - Use `RetailPOS_SG\RetailPOS_SG\RetailPOS\POS\frmPos1.vb` as the sole POS behavior reference. Follow common logic and DB=NEW branches only. Mark OLD-only branches as `NOT APPLICABLE – DB=OLD ONLY`. Standalone operation is separate from database mode.
+   - Trace each affected cashier action through UI, backend, persistence and output. Test both success and failure paths. Cite the verified routine and record any unresolved differences. Historical citations are not evidence of current behavior.
 
 ---
 
@@ -48,7 +49,7 @@ This file defines mandatory rules **before**, **during**, and **after** every co
        ```js
        // JAVITH <DD-MM-YYYY>,SuMu, Bavani <DD-MM-YYYY>,SuMu: <concise summary>
        ```
-   - When porting from the VB.NET POS (`RetailPOS_SG`), also note the source form/function and SQL SP name (e.g., `frmPos.vb -> sp_POS_SalesHeaderSave`, **never** `frmPos1.vb`).
+   - When porting from the VB.NET POS (`RetailPOS_SG`), identify the `frmPos1.vb` routine and existing SQL procedure when applicable.
 
 3. **Safety & Compatibility**
    - Keep transactional boundaries intact (`sql.Transaction` -> commit/rollback).

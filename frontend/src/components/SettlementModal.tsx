@@ -1,7 +1,8 @@
+// JAVITH 23-12-2026,SuMu: DB=NEW review against frmPos1.vb btn_Settlement_Click. Keep app-specific integration separate.
 // ==============================================================================
 // File: SettlementModal.tsx
 // Description: POS Settlement Dialog matching frmSettlement.vb, clsSales.vb, and
-//              frmPos.vb current database architecture and workflows.
+// existing SQL workflows.
 // ==============================================================================
 
 import React, { useState, useEffect, useRef } from 'react';

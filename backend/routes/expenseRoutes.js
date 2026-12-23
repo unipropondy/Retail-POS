@@ -1,9 +1,10 @@
+// JAVITH 23-12-2026,SuMu: DB=NEW review against frmPos1.vb btn_Expenses_Click. Keep app-specific integration separate.
 // ==============================================================================
 // Author: JAVITH, BAVANI 13-11-2026
 // Project: Supermarket Retail POS
 // Module: POS Expenses / Petty Cash
 // File: backend/routes/expenseRoutes.js
-// Description: Implements exact VB.NET logic from frmPos.vb cmdExpense_Click (L11235-11260)
+// Description: Application workflow for btn_Expenses_Click
 //              and frmExpense.vb:
 //              - Cashier Permission check (tblPosPermission with "Ctrl + E")
 //              - Admin Password authorization fallback

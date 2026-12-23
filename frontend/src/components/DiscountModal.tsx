@@ -1,9 +1,10 @@
+// JAVITH 23-12-2026,SuMu: DB=NEW review against frmPos1.vb btn_Discount_Click, subDiscount. Keep app-specific integration separate.
 // ==============================================================================
 // Author: JAVITH, BAVANI 13-11-2026
 // Project: Supermarket Retail POS
 // Module: Bill-Level Discount Modal (frmDiscount.vb)
 // File: frontend/src/components/DiscountModal.tsx
-// Description: Implements exact VB.NET logic from frmPos.vb (subDiscount) and frmDiscount.vb:
+// Description: Application workflow for (subDiscount) and frmDiscount.vb:
 //              - Check cashier permission for "F5" in tblPosPermission
 //              - Fallback to Admin Password authorization if not permitted
 //              - Load active discount reasons (tblMaDiscountReason WHERE isActive = 1)
@@ -233,8 +234,8 @@ export const DiscountModal: React.FC<DiscountModalProps> = ({
   };
 
   // 4. Percentage Blur / Calculation
-  // JAVITH 21-12-2026,SuMu: Keep bi-directional % calculation; update stale frmPos1 ref to frmPos.vb and block negative subtotal ("Discount Cannot be Applied for the Fixed Price Item").
-  // VB.NET: txtDiscountAmount.Text = Format((Val(frmPos.lbl_SubTotal.Text) * Val(txtDiscountPerc.Text)) / 100, "#0.00")
+  // JAVITH 21-12-2026,SuMu: Keep bi-directional % calculation; block negative subtotal ("Discount Cannot be Applied for the Fixed Price Item").
+  // VB.NET: txtDiscountAmount.Text = Format((Val(billing.lbl_SubTotal.Text) * Val(txtDiscountPerc.Text)) / 100, "#0.00")
   const handlePercBlur = () => {
     const p = parseFloat(discountPerc);
     if (isNaN(p) || p <= 0) {
@@ -266,9 +267,9 @@ export const DiscountModal: React.FC<DiscountModalProps> = ({
   };
 
   // 5. Amount Blur / Calculation & Max Discount Validation
-  // JAVITH 21-12-2026,SuMu: Keep max discount validation; update stale frmPos1 ref to frmPos.vb and block negative subtotal.
+  // JAVITH 21-12-2026,SuMu: Keep max discount validation; block negative subtotal.
   // VB.NET:
-  //   nTempDisc = Format((Val(frmPos.lbl_SubTotal.Text) * gsMaxDiscountAllowed) / 100, "#0.00")
+  // nTempDisc = Format((Val(billing.lbl_SubTotal.Text) * gsMaxDiscountAllowed) / 100, "#0.00")
   //   If Val(txtDiscountAmount.Text) > nTempDisc Then MsgBox("More Discount cannot allowed !!!...")
   const handleAmountBlur = () => {
     const a = parseFloat(discountAmount);
@@ -328,7 +329,7 @@ export const DiscountModal: React.FC<DiscountModalProps> = ({
     const amt = parseFloat(discountAmount) || 0;
     const perc = parseFloat(discountPerc) || 0;
 
-    // JAVITH 21-12-2026,SuMu: Block applying bill discount on negative subtotal (frmPos.vb:397-399).
+    // JAVITH 21-12-2026,SuMu: Block applying bill discount on negative subtotal.
     if (subTotal < 0) {
       setInlineNotice({
         title: "Discount Not Allowed",

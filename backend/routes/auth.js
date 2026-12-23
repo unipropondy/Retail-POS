@@ -1,3 +1,4 @@
+// JAVITH 23-12-2026,SuMu: DB=NEW review against frmPos1.vb SubGetTerminal. Keep app-specific integration separate.
 // ==============================================================================
 // Author: JAVITH, BAVANI 28-10-2026
 // Project: Supermarket Retail POS
@@ -51,7 +52,7 @@ module.exports = function (jwtSecret) {
           TillAmount,
           CustDisplayRequired,
           -- JAVITH 21-12-2026,SuMu: Kept existing terminal columns; added CusDisplayPortNo and CustomerDisplayType
-          -- matching frmPos.vb SubGetTerminal() (L2200-2246) for serial pole customer display setup.
+          -- matching frmPos1.vb SubGetTerminal for serial pole customer display setup.
           RTRIM(LTRIM(ISNULL(CusDisplayPortNo, ''))) AS CusDisplayPortNo,
           RTRIM(LTRIM(ISNULL(CustomerDisplayType, ''))) AS CustomerDisplayType,
           BarCodeRequired,
@@ -62,7 +63,7 @@ module.exports = function (jwtSecret) {
           RTRIM(LTRIM(ISNULL(DrawerPortNo, ''))) AS DrawerPortNo,
           ISNULL(ShowCompTotal, 0) AS ShowCompTotal,
           ISNULL(SettlementPrint, 0) AS SettlementPrint,
-          -- JAVITH 21-12-2026,SuMu: Keep terminal sign-on and expose NEW settings from frmSignOn and frmPos.vb SubGetTerminal().
+          -- JAVITH 21-12-2026,SuMu: Keep terminal sign-on and expose NEW settings from frmSignOn and frmPos1.vb SubGetTerminal.
           NetsAuto, TranDetailPrint, XSalesPrint, DEPTLISTPRINT, DEPTDETLLIST,
           VoiceEnabled, CameraAttached, CameraPortNo,
           ISNULL(PrintShortExcess, 0) AS PrintShortExcess,
@@ -527,7 +528,7 @@ module.exports = function (jwtSecret) {
       );
 
       // 11. Print Login Slip asynchronously if LoginPrint is enabled in AppConfig (Non-blocking!)
-      // JAVITH 21-12-2026,SuMu: Keep LoginPrint async behavior and respect terminal.PrinterRequired (frmPos.vb:2228).
+      // JAVITH 21-12-2026,SuMu: Keep LoginPrint async behavior and respect terminal.PrinterRequired.
       const terminalPrinterRequired = terminal.PrinterRequired !== false && terminal.PrinterRequired !== 0;
       const shouldPrintLogin = configService.getBoolean("LoginPrint") && terminalPrinterRequired;
 
@@ -541,7 +542,7 @@ module.exports = function (jwtSecret) {
             const targetPrinter = await getActiveReceiptPrinter(terminal.TerminalCode, terminal.PrinterName);
 
             const b = new ReceiptBuilder(42);
-            // JAVITH 21-12-2026,SuMu: Kick cash drawer on login ONLY when CashDrawerInterface === 'P' (matching frmPos.vb:7053,7150).
+            // JAVITH 21-12-2026,SuMu: Kick cash drawer on login ONLY when CashDrawerInterface === 'P'.
             if (String(terminal.CashDrawerInterface || "").trim().toUpperCase() === "P") {
               b.kickDrawer();
             }
@@ -610,7 +611,7 @@ module.exports = function (jwtSecret) {
           custDisplayRequired: Boolean(terminal.CustDisplayRequired),
           cusDisplayPortNo: terminal.CusDisplayPortNo || "",
           customerDisplayType: terminal.CustomerDisplayType || "",
-          // JAVITH 21-12-2026,SuMu: Expose remaining tblMaTerminal hardware/settlement flags (frmPos.vb SubGetTerminal parity, L2200-2246).
+          // JAVITH 21-12-2026,SuMu: Expose remaining tblMaTerminal hardware/settlement flags (frmPos1.vb SubGetTerminal parity).
           printerRequired: terminal.PrinterRequired !== false && terminal.PrinterRequired !== 0,
           barCodeRequired: Boolean(terminal.BarCodeRequired),
           cashDrawerInterface: terminal.CashDrawerInterface || "",

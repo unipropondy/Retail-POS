@@ -635,7 +635,7 @@ export default function HoldModals({
 
             <View style={styles.inputModalBody}>
               <Text style={styles.inputPrompt}>
-                Cashier does not have permission to park bills. Enter Admin or Supervisor credentials:
+                This action requires approval. Enter Admin or Supervisor credentials:
               </Text>
 
               {authError ? (

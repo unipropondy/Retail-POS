@@ -1,7 +1,8 @@
+// JAVITH 23-12-2026,SuMu: DB=NEW review against frmPos1.vb SaveTempBill, Savesummarytemp. Keep app-specific integration separate.
 // ==============================================================================
 // Module: Temporary Sales Cart Sync, BCRS Deposit & Summary Service
 // File: backend/services/
-// Description: Shared backend orchestration matching VB.NET frmPos.vb:
+// Description: Shared backend orchestration for temporary sales:
 //   - LoadTempBill (tblTempSales + tblTempSalesSummary)
 //   - BCRS Deposit auto-add / qty sync / parent cascade delete (WebInfo = 1)
 //   - Savesummarytemp (tblTempSalesSummary)
@@ -100,7 +101,7 @@ function mapCartRows(rows, cfg, storedRows) {
     const price = Number(r.Price) || 0;
     const charge = Number(r.Charge) || 0;
     const qtyNum = Number(r.Qty) || 0;
-    // JAVITH 11-12-2026,SuMu: Exact frmPos.vb subCalcAmount/subAddtoGrid (L8953, L4064) parity: when Price Change lowers Charge < Price, keep original Price, Charge = newPrice, and Discount = (Price - Charge) * Qty.
+    // JAVITH 11-12-2026,SuMu: Existing subCalcAmount/subAddtoGrid parity: when Price Change lowers Charge < Price, keep original Price, Charge = newPrice, and Discount = (Price - Charge) * Qty.
     // JAVITH 19-12-2026,SuMu: Keep accepted carton amounts separate from price overrides inferred from rounded unit prices.
     const isPriceChanged = !isScale && !isBcrs && !isCarton && charge > 0 && price > 0 && charge < price;
     const normalPrice = isPriceChanged ? price : (!isScale && charge > 0 ? charge : price);
@@ -167,7 +168,7 @@ async function getBcrsDepositItem(pool) {
 
 /**
  * Creates/updates/deletes paired BCRS DEPOSIT row for a WebInfo = true parent item.
- * Mirrors frmPos.vb bAllowBCRS + sparentItem (L45-46, L3256-3259, L4341-4366) behavior.
+ * Mirrors existing bAllowBCRS + sparentItem behavior.
  */
 async function syncBcrsDepositForParent(pool, {
   terminalCode,
@@ -331,13 +332,13 @@ async function saveTempSalesSummary(executor, terminalCode, summary) {
 /**
  * Full pipeline: load cart -> recalculate promotions -> update tblTempSales -> sync tblTempSalesSummary.
  */
-async function recalculateAndSyncTempCart(pool, terminalCode, { billDiscount = null, locationCode = '', billingConfig = null, snapshot = null } = {}) {
+async function recalculateAndSyncTempCart(pool, terminalCode, { billDiscount = null, locationCode = '', billingConfig = null, snapshot = null, cartExecutor = pool } = {}) {
   // JAVITH 19-12-2026,SuMu: Keep current bill discounts and full-basket promotion rules. Reuse settings only within this request.
   const storedRows = new Map();
   const config = billingConfig || await loadCompanyBillingConfig(pool);
   const [loc, rawItems, existingSum] = await Promise.all([
     getDbLocationCode(pool, terminalCode, locationCode),
-    snapshot ? mapCartRows(snapshot.rows, config, storedRows) : fetchRawTempSalesCart(pool, terminalCode, config, storedRows),
+    snapshot ? mapCartRows(snapshot.rows, config, storedRows) : fetchRawTempSalesCart(cartExecutor, terminalCode, config, storedRows),
     snapshot ? { discount: Number(snapshot.summary?.Discount || 0) } :
       billDiscount === null ? fetchTempSalesSummary(pool, terminalCode) : null,
   ]);
@@ -348,11 +349,14 @@ async function recalculateAndSyncTempCart(pool, terminalCode, { billDiscount = n
     : [];
 
   if (cartItems.length > 0) {
-    await batchUpdateTempSalesPromotions(pool, cartItems, storedRows);
+    // JAVITH 23-12-2026,SuMu: Use the F7 transaction for restored rows and summary. Keep promo master reads on the pool.
+    for (let start = 0; start < cartItems.length; start += 200) {
+      await batchUpdateTempSalesPromotions(cartExecutor, cartItems.slice(start, start + 200), storedRows);
+    }
   }
 
   const summary = computePosSummary(cartItems, effectiveBillDisc, config);
-  await saveTempSalesSummary(pool, terminalCode, summary);
+  await saveTempSalesSummary(cartExecutor, terminalCode, summary);
 
   return { cartItems, summary, billingConfig: config };
 }

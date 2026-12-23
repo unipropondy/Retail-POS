@@ -1,4 +1,5 @@
-// JAVITH 21-12-2026,SuMu: Exercise frmPos.vb receipt and reprint item rows without opening the printer.
+// JAVITH 23-12-2026,SuMu: DB=NEW review against frmPos1.vb subPrintReceipt_PD. Keep app-specific integration separate.
+// JAVITH 21-12-2026,SuMu: Exercise existing receipt and reprint item rows without opening the printer.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { buildSaleReceipt } = require('../utils/receiptBuilder');

@@ -1,3 +1,4 @@
+// JAVITH 23-12-2026,SuMu: DB=NEW review against frmPos1.vb fncGetWeightfromWeighingScale. Keep app-specific integration separate.
 // ==============================================================================
 // Author: JAVITH, BAVANI 28-10-2026
 // Project: Supermarket Retail POS
@@ -154,7 +155,7 @@ app.use("/api/customer-receipts", customerReceiptsRoutes);
 const customerRoutes = require("./routes/customerRoutes");
 app.use("/api/customers", customerRoutes);
 
-// Mount Live Serial Counter Scale routes (frmPos.vb fncGetWeightfromWeighingScale L8702)
+// Mount Live Serial Counter Scale routes (frmPos1.vb fncGetWeightfromWeighingScale)
 const scaleRoutes = require("./routes/scaleRoutes");
 app.use("/api/scale", scaleRoutes);
 

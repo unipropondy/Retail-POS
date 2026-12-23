@@ -1,7 +1,8 @@
+// JAVITH 23-12-2026,SuMu: DB=NEW review against frmPos1.vb subGetBarcode, subGetCartonBarcode, subGetinventory, subCalcAmount. Keep app-specific integration separate.
 // ==============================================================================
 // Author: JAVITH, BAVANI
 // Project: Supermarket Retail POS
-// Module: POS Item Entry Pipeline Service (Exact VB.NET frmPos.vb Parity)
+// Module: POS Item Entry Pipeline Service (POS application)
 // File: services/posItemService.js
 // ==============================================================================
 
@@ -94,7 +95,7 @@ async function resolveInventoryCode(pool, rawCode) {
   const req = pool.request();
   req.input('inputCode', sql.VarChar(50), rawCode.trim());
 
-  // JAVITH 21-12-2026,SuMu: frmPos.vb -> GetInventory. Keep direct, barcode, carton priority in one NEW lookup.
+  // JAVITH 21-12-2026,SuMu: frmPos1.vb subGetinventory. Keep direct, barcode, carton priority in one NEW lookup.
   // A direct hit skips barcode tables. Return the master in the same batch, without caching eligibility or stock.
   const result = await req.query(`
     DECLARE @code varchar(50) = @inputCode;
@@ -278,7 +279,7 @@ async function validateSalesman(pool, salesmanCode) {
 }
 
 /**
- * Resolve effective display description obeying ALLOWSHORTDESCRIPTION / ALLOWSHORTDESC (frmPos.vb L2895)
+ * Resolve effective display description obeying ALLOWSHORTDESCRIPTION / ALLOWSHORTDESC
  */
 // JAVITH 21-12-2026,SuMu: Kept billingConfig.allowShortDesc resolution unchanged; updated comment to reflect
 // paramService.js checking ALLOWSHORTDESCRIPTION first with ALLOWSHORTDESC fallback.
@@ -292,7 +293,7 @@ function resolveEffectiveDisplayDesc(item, billingConfig = {}) {
 }
 
 /**
- * Truncate quantity for non-fractional UOM items (frmPos.vb L2909)
+ * Truncate quantity for non-fractional UOM items
  */
 function normalizeQuantityByUOM(rawQty, uom = 'PCS') {
   const cleanUom = String(uom || 'PCS').trim().toUpperCase();
@@ -312,7 +313,7 @@ function normalizeQuantityByUOM(rawQty, uom = 'PCS') {
 }
 
 /**
- * Computes unit price & exact line amount for weighing scale barcodes (frmPos.vb L8973-8982)
+ * Computes unit price & exact line amount for weighing scale barcodes
  */
 function computeScalePricing(scaleRes, qtyNum, fallbackPrice) {
   if (!scaleRes || !scaleRes.isScale) {

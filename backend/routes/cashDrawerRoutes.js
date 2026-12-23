@@ -1,3 +1,4 @@
+// JAVITH 23-12-2026,SuMu: DB=NEW review against frmPos1.vb btn_CashDrawer_Click, subCashdrawerLog. Keep app-specific integration separate.
 // ==============================================================================
 // Project: Supermarket Retail POS
 // Module: Cash Drawer Feature (Exact VB.NET btn_CashDrawer_Click & subCashdrawerLog)
@@ -93,7 +94,7 @@ router.post('/kick', async (req, res) => {
     }
     const activeTerm = (terminalCode || '').trim();
 
-    // JAVITH 21-12-2026,SuMu: Keep existing printer drawer kick and honor tblMaTerminal.CashDrawerInterface = 'P' (frmPos.vb:2231, 7053, 7150).
+    // JAVITH 21-12-2026,SuMu: Keep existing printer drawer kick and honor tblMaTerminal.CashDrawerInterface = 'P'.
     // Default drawerInterface to '' (not 'P') so blank/unconfigured terminals never kick the drawer.
     let drawerInterface = '';
     if (pool && activeTerm) {

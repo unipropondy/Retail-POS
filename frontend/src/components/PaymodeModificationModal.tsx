@@ -1,9 +1,10 @@
+// JAVITH 23-12-2026,SuMu: DB=NEW review against frmPos1.vb btn_PaymodeChange_Click. Keep app-specific integration separate.
 // ==============================================================================
 // Author: JAVITH, BAVANI 13-11-2026
 // Project: Supermarket Retail POS
 // Module: Paymode Change / Paymode Modification Modal
 // File: frontend/src/components/PaymodeModificationModal.tsx
-// Description: Implements exact VB.NET logic from frmPos.vb (btn_PaymodeChange_Click)
+// Description: Application workflow for (btn_PaymodeChange_Click)
 //              and frmPaymodeModification:
 //              - Checks gbAutoNETS: If "1", triggers NETS ECR3 Reset Sequence and alerts.
 //              - Otherwise checks cashier permission for "Shft + PgDn" (tblPosPermission).

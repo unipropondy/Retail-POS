@@ -1,6 +1,7 @@
+// JAVITH 23-12-2026,SuMu: DB=NEW review against frmPos1.vb fncGetWeightfromWeighingScale. Keep app-specific integration separate.
 // ==============================================================================
 // Project: Supermarket Retail POS
-// Module: Live Serial Weighing Scale Service (frmPos.vb fncGetWeightfromWeighingScale L8702 Parity)
+// Module: Live Serial Weighing Scale Service (frmPos1.vb fncGetWeightfromWeighingScale Parity)
 // File: backend/services/scaleService.js
 // Description: Communicates with counter scales (Mettler Toledo, CAS, Dibal, Avery Berkel)
 //              via RS232 / USB Virtual Serial COM port:

@@ -1,11 +1,12 @@
+// JAVITH 23-12-2026,SuMu: DB=NEW review against frmPos1.vb subCalcTotal, subRoundOffNetTotal, fncGetFivCentsRndOf. Keep app-specific integration separate.
 // ==============================================================================
-// Module: Shared POS Billing Calculation Service (Exact VB.NET frmPos.vb Parity)
+// Module: Shared POS Billing Calculation Service (POS application)
 // File: backend/services/billingCalcService.js
 // ==============================================================================
 
 /**
- * Exact port of VB.NET frmPos.vb fncGetFivCentsRndOf (L6962-L7037).
- * NEW uses SALESDECIMALROUNDOFF to enable the frmPos net total calculation.
+ * frmPos1.vb fncGetFivCentsRndOf (3417-3505).
+ * NEW uses SALESDECIMALROUNDOFF to enable the billing net total calculation.
  */
 function fncGetFivCentsRndOf(amount, options = {}) {
   const {
@@ -48,7 +49,7 @@ function fncGetFivCentsRndOf(amount, options = {}) {
 }
 
 /**
- * Computes line GST amount matching frmPos.vb subGetGSTAmount / subReCalcDetailGST (L3019).
+ * Computes line GST amount matching frmPos1.vb subGetGSTAmount / subReCalcDetailGST.
  */
 function calculateLineGst({ netAmount, gstPrec = 0, gstType = 'Z', nonTaxItem = false }) {
   if (nonTaxItem) return 0;
@@ -82,7 +83,7 @@ function resolveItemGstPrec(item, companyBillingConfig = {}) {
 }
 
 /**
- * Exact port of frmPos.vb subCalcTotal + subRoundOffNetTotal + Savesummarytemp (L6565).
+ * Uses subCalcTotal + subRoundOffNetTotal + Savesummarytemp.
  */
 function computePosSummary(items = [], billDiscount = 0, billingConfig = {}) {
   const gstType = String(billingConfig.gstType || 'Z').trim().toUpperCase();
