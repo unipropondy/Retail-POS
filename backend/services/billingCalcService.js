@@ -12,25 +12,39 @@ function fncGetFivCentsRndOf(amount, options = {}) {
     posNetTotRndOff = false,
     tenCents = false,
     roundOffAbsorb = false,
+    roundDown = false,
   } = options;
 
-  // JAVITH 22-12-2026,SuMu: Keep frmPos.vb's master switch and final rounding cases (6565, 6962).
+  // JAVITH 23-12-2026,SuMu: Ported exact frmPos1.vb fncGetFivCentsRndOf logic (uses gbRoundOffAbsorb, gbRoundDown, gb10Cents).
   const dAmount = parseFloat((Number(amount) || 0).toFixed(2));
   if (!posNetTotRndOff) return dAmount;
 
   const cents = Math.round(dAmount * 100);
-  const remainder = cents % (tenCents ? 10 : 5);
-  if (roundOffAbsorb) {
-    // frmPos.vb's absorbed ten-cent refund list omits -6.
-    if (tenCents && remainder === -6) return dAmount;
-    return (cents - remainder) / 100;
+  const nLastDigit = cents % (tenCents ? 10 : 5);
+  if (!roundOffAbsorb) {
+    if (!roundDown) {
+      if (tenCents) {
+        if (nLastDigit >= 1 && nLastDigit <= 5) return parseFloat((dAmount - nLastDigit / 100).toFixed(2));
+        if (nLastDigit >= 6 && nLastDigit <= 9) return parseFloat((dAmount + (10 - nLastDigit) / 100).toFixed(2));
+        if (nLastDigit <= -1 && nLastDigit >= -5) return parseFloat((dAmount - nLastDigit / 100).toFixed(2));
+        if (nLastDigit <= -6 && nLastDigit >= -9) return parseFloat((dAmount + (10 - nLastDigit) / 100).toFixed(2));
+        return dAmount;
+      }
+      if (nLastDigit === 1 || nLastDigit === 2) return parseFloat((dAmount - nLastDigit / 100).toFixed(2));
+      if (nLastDigit === 3 || nLastDigit === 4) return parseFloat((dAmount + (5 - nLastDigit) / 100).toFixed(2));
+      if (nLastDigit === -1 || nLastDigit === -2) return parseFloat((dAmount - nLastDigit / 100).toFixed(2));
+      if (nLastDigit === -3 || nLastDigit === -4) return parseFloat((dAmount - (5 + nLastDigit) / 100).toFixed(2));
+      return dAmount;
+    }
+    return tenCents
+      ? parseFloat((Math.floor(dAmount * 10) / 10).toFixed(2))
+      : parseFloat((Math.floor(dAmount * 20) / 20).toFixed(2));
   }
-  if (tenCents || String(options.companyShortCode || '').trim().toUpperCase() === 'PTP') {
-    // Only positive remainders are handled here. PTP retains the selected modulus.
-    return remainder > 0 ? (cents - remainder) / 100 : dAmount;
+  if (!tenCents) {
+    return nLastDigit !== 0 && nLastDigit !== 5 ? parseFloat((dAmount - nLastDigit / 100).toFixed(2)) : dAmount;
   }
-  // Five-cent rounding uses the nearest step for both sales and refunds.
-  return Math.round(cents / 5) * 5 / 100;
+  if (nLastDigit === -6) return dAmount;
+  return nLastDigit !== 0 ? parseFloat((dAmount - nLastDigit / 100).toFixed(2)) : dAmount;
 }
 
 /**
@@ -137,6 +151,7 @@ function computePosSummary(items = [], billDiscount = 0, billingConfig = {}) {
     posNetTotRndOff: Boolean(billingConfig.posNetTotRndOff),
     tenCents: Boolean(billingConfig.tenCents),
     roundOffAbsorb: Boolean(billingConfig.roundOffAbsorb),
+    roundDown: Boolean(billingConfig.roundDown),
     companyShortCode: billingConfig.companyShortCode || '',
   });
 

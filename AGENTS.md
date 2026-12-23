@@ -47,4 +47,5 @@ All code changes in this repository (both `backend/` and `frontend/`) MUST stric
 - Never add `ERP_` prefixed stored procedures or tables.
 - Do not add hardcoded multi-shop fallbacks (`cashierId = 'UPS'`, `locationCode = 'HQ'`).
 - Add `//` comments explaining what existing logic was kept, plus `// JAVITH <DD-MM-YYYY>,SuMu` or `// Bavani <DD-MM-YYYY>,SuMu` tags (always use `Bavani` when Bavani changes code) on important additions/changes.
-- **VB.NET Reference Rule:** Always compare and port from **`frmPos.vb` only** — leave **`frmPos1.vb`** aside (do not follow or cite `frmPos1.vb` rules).
+- **VB.NET Reference Rule:** Always compare and port from **`frmPos1.vb` only** — leave **`frmPos.vb`** aside (updated 23-12-2026 per explicit user instruction).
+- **Database Mode Rule (`DB=NEW` ONLY):** If `gsPOSDB = "OLD"`, skip the OLD-specific branch and mark it `NOT APPLICABLE – DB=OLD ONLY`. If an `If/Else` separates OLD and NEW, follow only the `DB=NEW` branch; keep common logic. Do not confuse offline/standalone mode with `DB=OLD`.

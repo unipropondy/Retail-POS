@@ -6801,6 +6801,27 @@ export default function PosBillingScreen({
                     </TouchableOpacity>
                   )}
 
+                  {/* JAVITH 23-12-2026,SuMu: Moved Find Member (F8) button to the top header bar next to Details (Invoices) */}
+                  {!activeMember && (
+                    <TouchableOpacity
+                      style={[
+                        styles.memberSelectBtn,
+                        { backgroundColor: currentTheme.primary },
+                      ]}
+                      onPress={() => setShowFindMemberModal(true)}
+                      activeOpacity={0.8}
+                    >
+                      <MaterialCommunityIcons
+                        name="account-search"
+                        size={14}
+                        color="#ffffff"
+                      />
+                      <Text style={styles.memberSelectBtnText}>
+                        Find Member (F8)
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+
                   {/* Close / Hide Panel Button (Does NOT clear active member, mirrors pnlMember.Visible = False) */}
                   <TouchableOpacity
                     onPress={() => setShowMemberDetailsPanel(false)}
@@ -6816,29 +6837,7 @@ export default function PosBillingScreen({
                 </View>
               </View>
 
-              {!activeMember && (
-                <View style={styles.memberEmptyBody}>
-                  <Text style={styles.memberEmptyText}>
-                    No member selected. Scan member card or press F8 to search.
-                  </Text>
-                  <TouchableOpacity
-                    style={[
-                      styles.memberSelectBtn,
-                      { backgroundColor: currentTheme.primary },
-                    ]}
-                    onPress={() => setShowFindMemberModal(true)}
-                  >
-                    <MaterialCommunityIcons
-                      name="account-search"
-                      size={14}
-                      color="#ffffff"
-                    />
-                    <Text style={styles.memberSelectBtnText}>
-                      Find Member (F8)
-                    </Text>
-                  </TouchableOpacity>
-                </View>
-              )}
+              {/* JAVITH 23-12-2026,SuMu: Removed white empty-state row since Find Member (F8) is now in the header bar */}
             </View>
           )}
 

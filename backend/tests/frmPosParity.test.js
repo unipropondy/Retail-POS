@@ -189,7 +189,7 @@ test('NEW sales decimal switch controls frmPos rounding independently of RoundDo
     assert.equal(fncGetFivCentsRndOf(106.68, config), ten ? 106.60 : 106.70);
     assert.equal(fncGetFivCentsRndOf(106.68, { ...config, companyShortCode: 'PTP' }), ten ? 106.60 : 106.65);
     assert.equal(fncGetFivCentsRndOf(106.70, config), 106.70);
-    assert.equal(fncGetFivCentsRndOf(-106.67, config), ten ? -106.67 : -106.65);
+    assert.equal(fncGetFivCentsRndOf(-106.67, config), ten ? -106.70 : -106.65);
     delete flags.SALESDECIMALROUNDOFF;
     assert.equal(fncGetFivCentsRndOf(106.67, await loadCompanyBillingConfig(pool())), expected);
     flags.POSNETTOTROUNDOFF = 1;
@@ -198,11 +198,12 @@ test('NEW sales decimal switch controls frmPos rounding independently of RoundDo
   }
 });
 
-test('1. billingCalcService fncGetFivCentsRndOf gates strictly on posNetTotRndOff (frmPos.vb:6571)', () => {
+test('1. billingCalcService fncGetFivCentsRndOf gates strictly on posNetTotRndOff (frmPos1.vb)', () => {
   assert.equal(fncGetFivCentsRndOf(106.67, { posNetTotRndOff: false, tenCents: true }), 106.67);
   assert.equal(fncGetFivCentsRndOf(106.67, { posNetTotRndOff: false, roundDown: true }), 106.67);
   assert.equal(fncGetFivCentsRndOf(106.67, { posNetTotRndOff: false, roundOffAbsorb: true }), 106.67);
-  assert.equal(fncGetFivCentsRndOf(106.67, { posNetTotRndOff: true, tenCents: true }), 106.6);
+  assert.equal(fncGetFivCentsRndOf(106.67, { posNetTotRndOff: true, tenCents: true, roundDown: false }), 106.7);
+  assert.equal(fncGetFivCentsRndOf(106.67, { posNetTotRndOff: true, tenCents: true, roundDown: true }), 106.6);
   assert.equal(fncGetFivCentsRndOf(106.67, { posNetTotRndOff: true, tenCents: false }), 106.65);
   assert.equal(fncGetFivCentsRndOf(106.68, { posNetTotRndOff: true, tenCents: false }), 106.7);
 });
