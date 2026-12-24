@@ -229,6 +229,8 @@ router.get('/modes', async (req, res) => {
       LEFT OUTER JOIN tblPosPayModeDetailCur B 
         ON RTRIM(LTRIM(A.PayMode)) = RTRIM(LTRIM(B.PayMode)) 
         AND RTRIM(LTRIM(B.InvoiceNo)) = @InvoiceNo
+      -- JAVITH 23-12-2026,SuMu: Show only active paymodes (Active = 1) in Paymode Modification
+      WHERE ISNULL(A.Active, 0) = 1
       ORDER BY A.Position ASC, A.PayMode ASC
     `;
 

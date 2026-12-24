@@ -822,6 +822,9 @@ export default function PosBillingScreen({
   const { config, isEnabled, getNum } = useAppConfig();
   const [showConfigModal, setShowConfigModal] = useState<boolean>(false);
   const [showMoreMenuModal, setShowMoreMenuModal] = useState<boolean>(false);
+  // JAVITH 23-12-2026,SuMu: frmReprint modal state (frmPos1.vb -> subLoadLastBill -> frmReprint.ShowDialog)
+  const [showReprintModal, setShowReprintModal] = useState<boolean>(false);
+  const [reprintInvoiceInput, setReprintInvoiceInput] = useState<string>("");
   // JAVITH 22-12-2026,SuMu: Upload Offline modal state (frmPos1.vb btn_upload_Click -> frmUploadOfflineData.ShowDialog)
   const [showUploadOfflineModal, setShowUploadOfflineModal] = useState<boolean>(false);
 
@@ -1354,11 +1357,8 @@ export default function PosBillingScreen({
         if (sessionParams.ALLOWRECEIPTPRINT === false) {
           setIsPrintOn(false);
         }
-        // JAVITH 21-12-2026,SuMu: Kept INVENTORYAUTOMANUALINPOS fallback; prioritize tblMaParamMaster.INVENTORYAUTOMANUAL (1 = auto, 0 = manual)
-        const rawAutoManual =
-          sessionParams.INVENTORYAUTOMANUAL !== undefined
-            ? sessionParams.INVENTORYAUTOMANUAL
-            : sessionParams.INVENTORYAUTOMANUALINPOS;
+        // JAVITH 23-12-2026,SuMu: Use tblMaParamMaster.INVENTORYAUTOMANUALINPOS (1 = auto, 0 = manual)
+        const rawAutoManual = sessionParams.INVENTORYAUTOMANUALINPOS;
         if (rawAutoManual !== undefined && rawAutoManual !== null) {
           const autoVal = String(rawAutoManual).trim().toLowerCase();
           if (rawAutoManual === true || autoVal === "1" || autoVal === "true") {
@@ -1818,7 +1818,9 @@ export default function PosBillingScreen({
     suppressNextQtyBlurRef.current = false;
     setActiveItem({ name: desc, qty: 0, price, stock: Number(item.Stock) || 0 });
 
-    const focusQty = () => setTimeout(() => fastQtyInputRef.current?.focus(), 60);
+    const focusQty = () => setTimeout(() => {
+      fastQtyInputRef.current?.focus();
+    }, 180);
     if (reason) {
       showAlert("Scale Weight Unavailable", `${reason} Enter the weight in kilograms.`, "warning", focusQty);
     } else {
@@ -4436,8 +4438,13 @@ export default function PosBillingScreen({
       requestAnimationFrame(() => skuInputRef.current?.focus());
       return;
     }
-    if (key === "+" || key === "-") {
-      handleQtyChange(key === "+" ? 1 : -1);
+    // JAVITH 24-12-2026,SuMu: Kept '-' as qty decrement; '+' on main numpad now opens the Paymode/Checkout screen.
+    if (key === "+") {
+      if (cart.length > 0) handleCheckout();
+      return;
+    }
+    if (key === "-") {
+      handleQtyChange(-1);
       return;
     }
     setSkuCode((prev) => `${prev}${key}`);
@@ -4447,6 +4454,24 @@ export default function PosBillingScreen({
   // ---------------------------------------------------------------------------
   // F1 REPRINT WORKFLOW (Exact VB.NET subLoadLastBill / frmReprint / frmLastTransaction)
   // ---------------------------------------------------------------------------
+  const openReprintModal = async () => {
+    let inv = lastFinishedInvoice || "";
+    if (!inv) {
+      try {
+        const activeTerm = (terminalCode || "").trim();
+        const lastRes = await fetch(
+          `${API_URL}/api/bills/last-transaction?terminalCode=${encodeURIComponent(activeTerm)}`,
+        );
+        const lastData = await lastRes.json();
+        if (lastData.success && lastData.transaction?.invoiceNo) {
+          inv = lastData.transaction.invoiceNo;
+        }
+      } catch (_) {}
+    }
+    setReprintInvoiceInput(inv);
+    setShowReprintModal(true);
+  };
+
   const handleF1Reprint = async (explicitInvoiceNo?: string) => {
     try {
       const activeTerm = (terminalCode || "").trim();
@@ -8974,10 +8999,274 @@ export default function PosBillingScreen({
         </View>
       </Modal>
 
+      {/* JAVITH 23-12-2026,SuMu: frmReprint Modal (frmPos1.vb L879 -> frmReprint.ShowDialog) */}
+      <Modal
+        visible={showReprintModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowReprintModal(false)}
+      >
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: "rgba(0,0,0,0.55)",
+            justifyContent: "center",
+            alignItems: "center",
+            padding: 16,
+          }}
+        >
+          <View
+            style={{
+              width: "100%",
+              maxWidth: 780,
+              backgroundColor: "#FFFFFF",
+              borderRadius: 12,
+              overflow: "hidden",
+            }}
+          >
+            <View
+              style={{
+                backgroundColor: currentTheme.primary,
+                paddingHorizontal: 16,
+                paddingVertical: 12,
+                flexDirection: "row",
+                justifyContent: "space-between",
+                alignItems: "center",
+              }}
+            >
+              <Text style={{ color: "#FFFFFF", fontSize: 16, fontWeight: "700" }}>
+                Reprint
+              </Text>
+              <TouchableOpacity onPress={() => setShowReprintModal(false)}>
+                <MaterialCommunityIcons name="close" size={20} color="#FFFFFF" />
+              </TouchableOpacity>
+            </View>
+            <View style={{ padding: 14, gap: 12 }}>
+              {/* Top row: Invoice No + Buttons (left) & Number Pad (right) */}
+              <View style={{ flexDirection: "row", gap: 12, alignItems: "stretch" }}>
+                <View style={{ flex: 1, backgroundColor: "#F8FAFC", borderRadius: 8, padding: 14, borderWidth: 1, borderColor: "#E2E8F0", justifyContent: "space-between" }}>
+                  <View>
+                    <Text style={{ fontSize: 13, fontWeight: "700", color: "#374151", marginBottom: 6 }}>
+                      Invoice No
+                    </Text>
+                    <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
+                      <TextInput
+                        style={{
+                          flex: 1,
+                          borderWidth: 1,
+                          borderColor: "#CBD5E1",
+                          borderRadius: 8,
+                          paddingHorizontal: 12,
+                          paddingVertical: 10,
+                          fontSize: 18,
+                          fontWeight: "700",
+                          color: "#0F172A",
+                          backgroundColor: "#FFFFFF",
+                        }}
+                        value={reprintInvoiceInput}
+                        onChangeText={setReprintInvoiceInput}
+                        autoFocus
+                        selectTextOnFocus
+                        placeholder="Enter Invoice No"
+                        onSubmitEditing={() => {
+                          const inv = reprintInvoiceInput.trim();
+                          setShowReprintModal(false);
+                          if (inv) handleF1Reprint(inv);
+                        }}
+                      />
+                      <TouchableOpacity
+                        onPress={() => {
+                          setShowReprintModal(false);
+                          setShowViewBillModal(true);
+                        }}
+                        style={{
+                          backgroundColor: currentTheme.primary,
+                          paddingHorizontal: 14,
+                          paddingVertical: 12,
+                          borderRadius: 8,
+                          justifyContent: "center",
+                          alignItems: "center",
+                        }}
+                        activeOpacity={0.8}
+                      >
+                        <MaterialCommunityIcons name="magnify" size={20} color="#FFFFFF" />
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                  <View style={{ flexDirection: "row", gap: 10, marginTop: 16 }}>
+                    <TouchableOpacity
+                      onPress={() => {
+                        const inv = reprintInvoiceInput.trim();
+                        setShowReprintModal(false);
+                        if (inv) handleF1Reprint(inv);
+                      }}
+                      style={{
+                        flex: 1,
+                        backgroundColor: "#059669",
+                        paddingVertical: 12,
+                        borderRadius: 8,
+                        alignItems: "center",
+                      }}
+                    >
+                      <Text style={{ color: "#FFFFFF", fontWeight: "700", fontSize: 14 }}>
+                        Ok (F4)
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      onPress={() => setShowReprintModal(false)}
+                      style={{
+                        flex: 1,
+                        backgroundColor: "#E5E7EB",
+                        paddingVertical: 12,
+                        borderRadius: 8,
+                        alignItems: "center",
+                      }}
+                    >
+                      <Text style={{ color: "#374151", fontWeight: "700", fontSize: 14 }}>
+                        Cancel (Esc)
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+
+                {/* Number Pad */}
+                <View style={{ width: 240, gap: 6 }}>
+                  {[
+                    ["7", "8", "9", "DEL"],
+                    ["4", "5", "6", "-"],
+                    ["1", "2", "3", "CLR"],
+                    [".", "0", "00", "ENTER"],
+                  ].map((row, rIdx) => (
+                    <View key={`rp-num-${rIdx}`} style={{ flexDirection: "row", gap: 6 }}>
+                      {row.map((k) => {
+                        const isEnter = k === "ENTER";
+                        const isAction = k === "DEL" || k === "CLR";
+                        return (
+                          <TouchableOpacity
+                            key={k}
+                            onPress={() => {
+                              if (k === "DEL") {
+                                setReprintInvoiceInput((p) => p.slice(0, -1));
+                              } else if (k === "CLR") {
+                                setReprintInvoiceInput("");
+                              } else if (k === "ENTER") {
+                                const inv = reprintInvoiceInput.trim();
+                                setShowReprintModal(false);
+                                if (inv) handleF1Reprint(inv);
+                              } else {
+                                setReprintInvoiceInput((p) => p + k);
+                              }
+                            }}
+                            style={{
+                              flex: 1,
+                              height: 44,
+                              borderRadius: 6,
+                              backgroundColor: isEnter ? "#059669" : isAction ? "#FEE2E2" : "#F1F5F9",
+                              borderWidth: 1,
+                              borderColor: isEnter ? "#047857" : isAction ? "#FCA5A5" : "#CBD5E1",
+                              justifyContent: "center",
+                              alignItems: "center",
+                            }}
+                          >
+                            <Text
+                              style={{
+                                fontSize: isEnter || isAction ? 11 : 15,
+                                fontWeight: "700",
+                                color: isEnter ? "#FFFFFF" : isAction ? "#B91C1C" : "#1E293B",
+                              }}
+                            >
+                              {k}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  ))}
+                </View>
+              </View>
+
+              {/* On-Screen QWERTY Keypad */}
+              <View style={{ gap: 6 }}>
+                {[
+                  ["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P", "Clear"],
+                  ["A", "S", "D", "F", "G", "H", "J", "K", "L", "Enter"],
+                  ["Z", "X", "C", "V", "B", "N", "M", "."],
+                ].map((row, rIdx) => (
+                  <View key={`rp-kb-${rIdx}`} style={{ flexDirection: "row", gap: 6, justifyContent: "center" }}>
+                    {row.map((k) => {
+                      const isEnter = k === "Enter";
+                      const isClear = k === "Clear";
+                      return (
+                        <TouchableOpacity
+                          key={k}
+                          onPress={() => {
+                            if (isClear) {
+                              setReprintInvoiceInput("");
+                            } else if (isEnter) {
+                              const inv = reprintInvoiceInput.trim();
+                              setShowReprintModal(false);
+                              if (inv) handleF1Reprint(inv);
+                            } else {
+                              setReprintInvoiceInput((p) => p + k);
+                            }
+                          }}
+                          style={{
+                            flex: isEnter || isClear ? 1.5 : 1,
+                            height: 42,
+                            borderRadius: 6,
+                            backgroundColor: isEnter ? "#059669" : isClear ? "#FEE2E2" : "#F1F5F9",
+                            borderWidth: 1,
+                            borderColor: isEnter ? "#047857" : isClear ? "#FCA5A5" : "#CBD5E1",
+                            justifyContent: "center",
+                            alignItems: "center",
+                          }}
+                        >
+                          <Text
+                            style={{
+                              fontSize: isEnter || isClear ? 12 : 14,
+                              fontWeight: "700",
+                              color: isEnter ? "#FFFFFF" : isClear ? "#B91C1C" : "#1E293B",
+                            }}
+                          >
+                            {k}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                ))}
+                <TouchableOpacity
+                  onPress={() => setReprintInvoiceInput((p) => p + " ")}
+                  style={{
+                    height: 38,
+                    borderRadius: 6,
+                    backgroundColor: "#F1F5F9",
+                    borderWidth: 1,
+                    borderColor: "#CBD5E1",
+                    justifyContent: "center",
+                    alignItems: "center",
+                    marginHorizontal: 60,
+                  }}
+                >
+                  <Text style={{ fontSize: 13, fontWeight: "700", color: "#334155" }}>Space</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
       {/* Professional POS Custom Alert & Confirmation Modal */}
       <CustomAlertModal
         alertState={customAlert}
-        onClose={() => setCustomAlert((prev) => ({ ...prev, visible: false }))}
+        onClose={() => {
+          // JAVITH 23-12-2026,SuMu: Run alert onConfirm callback (e.g. focusQty / focusAmountField) when dismissing non-confirm alerts via X button
+          const cb = customAlertRef.current?.type !== "confirm" ? customAlertRef.current?.onConfirm : undefined;
+          setCustomAlert((prev) => ({ ...prev, visible: false }));
+          if (cb) {
+            setTimeout(() => cb(), 50);
+          }
+        }}
         theme={currentTheme}
         primaryColor={currentTheme.primary}
       />
@@ -9447,7 +9736,7 @@ export default function PosBillingScreen({
                   style={[styles.menuGridTile, styles.tileEmerald]}
                   onPress={() => {
                     setShowMoreMenuModal(false);
-                    handleF1Reprint();
+                    openReprintModal();
                   }}
                   activeOpacity={0.8}
                 >

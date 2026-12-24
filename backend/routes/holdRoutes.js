@@ -230,10 +230,12 @@ router.get('/:holdNo', async (req, res) => {
       SELECT 
         d.*,
         ISNULL(i.UOM, 'PCS') AS UOM
-      FROM tblPOSSalesHoldDetail d
+      -- JAVITH 23-12-2026,SuMu: Use WITH (INDEX(0)) to avoid IX_tblpossalesholddetail (HoldNo, InventoryCode) re-sorting items alphabetically
+      FROM tblPOSSalesHoldDetail d WITH (INDEX(0))
       LEFT JOIN tblInventory i ON RTRIM(LTRIM(d.InventoryCode)) = RTRIM(LTRIM(i.InventoryCode))
       WHERE d.HoldNo = @hNo
-      ORDER BY d.InventoryCode
+      -- JAVITH 23-12-2026,SuMu: Preserve insertion order during Hold view & Release instead of sorting by InventoryCode
+      ORDER BY (SELECT NULL)
     `);
 
     return res.status(200).json({
@@ -526,10 +528,12 @@ router.post('/:holdNo/release', async (req, res) => {
       SELECT 
         d.*,
         ISNULL(i.UOM, 'PCS') AS UOM
-      FROM tblPOSSalesHoldDetail d
+      -- JAVITH 23-12-2026,SuMu: Use WITH (INDEX(0)) to avoid IX_tblpossalesholddetail (HoldNo, InventoryCode) re-sorting items alphabetically
+      FROM tblPOSSalesHoldDetail d WITH (INDEX(0))
       LEFT JOIN tblInventory i ON RTRIM(LTRIM(d.InventoryCode)) = RTRIM(LTRIM(i.InventoryCode))
       WHERE d.HoldNo = @hNo
-      ORDER BY d.InventoryCode
+      -- JAVITH 23-12-2026,SuMu: Preserve insertion order during Hold view & Release instead of sorting by InventoryCode
+      ORDER BY (SELECT NULL)
     `);
 
     const header = hRes.recordset[0];

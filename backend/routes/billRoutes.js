@@ -804,7 +804,8 @@ router.get("/void-receipt/:invoiceNo", async (req, res) => {
         ISNULL(TaxPerc, 0) AS TaxPerc
       FROM tblPOSBillCancelSalesDetail
       WHERE RTRIM(LTRIM(InvoiceNo)) = @inv AND (RTRIM(LTRIM(BillCancelNo)) = @cNo OR @cNo = '')
-      ORDER BY InventoryCode ASC
+      -- JAVITH 23-12-2026,SuMu: Preserve insertion order instead of sorting alphabetically by InventoryCode
+      ORDER BY (SELECT NULL)
     `);
 
     const payReq = pool.request();
@@ -975,7 +976,8 @@ router.get("/:invoiceNo", async (req, res) => {
           ISNULL(RetailPrice, 0) AS SellingPrice
         FROM tblPOSSalesDetailCur
         WHERE RTRIM(LTRIM(InvoiceNo)) = @inv
-        ORDER BY InventoryCode ASC
+        -- JAVITH 23-12-2026,SuMu: Order by persisted line sequence in UserDefined3 when present (falls back to physical order for legacy rows)
+        ORDER BY CASE WHEN UserDefined3 IS NULL THEN 1 ELSE 0 END ASC, UserDefined3 ASC
       `);
       items = curDetRes.recordset.map((r) => ({
         inventoryCode: r.InventoryCode,
@@ -1021,7 +1023,8 @@ router.get("/:invoiceNo", async (req, res) => {
           ISNULL(Sellingprice, 0) AS SellingPrice
         FROM vwSalesDetail
         WHERE RTRIM(LTRIM(InvoiceNo)) = @inv
-        ORDER BY InventoryCode ASC
+        -- JAVITH 23-12-2026,SuMu: Preserve insertion order instead of sorting alphabetically by InventoryCode
+        ORDER BY (SELECT NULL)
       `);
       items = detRes.recordset.map((r) => ({
         inventoryCode: r.InventoryCode,
