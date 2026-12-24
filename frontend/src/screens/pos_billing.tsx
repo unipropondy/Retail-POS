@@ -3784,6 +3784,11 @@ export default function PosBillingScreen({
       const data = await res.json();
 
       if (!res.ok || !data.success) {
+        // JAVITH 24-12-2026,SuMu: Kept exact SKU/Barcode/Carton/Scale priority; if not found and input contains letters (e.g. 'BEER'), fall back to existing description search modal without auto-adding.
+        if (/[a-zA-Z]/.test(skuCode.trim())) {
+          setShowSearchModal(true);
+          return;
+        }
         showAlert(
           "Invalid Item",
           data.message || "Item not found in inventory.",
@@ -6278,7 +6283,19 @@ export default function PosBillingScreen({
             placeholderTextColor="#64748b"
             style={styles.skuInput}
             value={skuCode}
-            onChangeText={setSkuCode}
+            onChangeText={(t) => {
+              setSkuCode(t);
+              // JAVITH 24-12-2026,SuMu: Trigger existing debounced description search dropdown when typing alphabetic text (e.g. 'BEER', 'KING', 'BANANA') directly into SKU Code.
+              if (/[a-zA-Z]/.test(t) && t.trim().length >= 2) {
+                isTypingDescRef.current = true;
+                setSkuDesc(t);
+                if (!showDescDropdown) setShowDescDropdown(true);
+              } else if (t.trim().length === 0) {
+                isTypingDescRef.current = false;
+                setShowDescDropdown(false);
+                setDescSearchResults([]);
+              }
+            }}
             onKeyPress={(e: any) => {
               if (
                 e.nativeEvent &&

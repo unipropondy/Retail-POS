@@ -278,12 +278,26 @@ router.get('/init', async (req, res) => {
         AND (A.ShiftNo IS NULL OR A.ShiftNo = @ShiftNo)
       GROUP BY RTRIM(LTRIM(B.PayMode))
     `);
-    const creditSales = (credRes.recordset || []).map((r) => ({
-      payMode: String(r.PayMode || '').trim(),
-      amount: Number(r.Amount) || 0,
-      PayMode: String(r.PayMode || '').trim(),
-      Amount: Number(r.Amount) || 0,
-    }));
+    // JAVITH 24-12-2026,SuMu: Map short PayMode codes (e.g. 'C' -> 'CASH') to full display names in CREDIT COLLECTION
+    const payModeNameMap = {
+      C: 'CASH',
+      Q: 'CHEQUE',
+      CHQ: 'CHEQUE',
+      N: 'NETS',
+      CR: 'CREDIT',
+      P: 'PAYNOW',
+      V: 'VOUCHER',
+    };
+    const creditSales = (credRes.recordset || []).map((r) => {
+      const rawPm = String(r.PayMode || '').trim();
+      const fullPm = payModeNameMap[rawPm.toUpperCase()] || rawPm;
+      return {
+        payMode: fullPm,
+        amount: Number(r.Amount) || 0,
+        PayMode: fullPm,
+        Amount: Number(r.Amount) || 0,
+      };
+    });
     const creditReceiptTotal = creditSales.reduce((acc, curr) => acc + curr.amount, 0);
 
     // JAVITH 05-12-2026,SuMu: Kept existing /init flow; added fncGetDepositForSettlement query for un-invoiced, non-cancelled deposits.
@@ -416,6 +430,8 @@ router.get('/init', async (req, res) => {
       payModes,
       expenseTotal,
       creditReceiptTotal,
+      // JAVITH 24-12-2026,SuMu: Include per-paymode creditSales array so SettlementModal CREDIT COLLECTION table populates instead of showing empty state.
+      creditSales,
       depositTotal
     });
   } catch (err) {

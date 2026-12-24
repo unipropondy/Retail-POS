@@ -577,6 +577,11 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
 
         // JAVITH 08-12-2026,SuMu: Mark settlement as saved/existing immediately so Save & Finalize button is disabled after save.
         setIsExistingSettlement(true);
+        // JAVITH 24-12-2026,SuMu: Exit Admin Edit Mode after successful save so EDIT MODE badge and Cancel Edit disappear immediately
+        setIsDenomEditMode(false);
+        setDenomEditToken(null);
+        setDenomEdited(false);
+        setDenomBackup(null);
         // Automatically trigger print or fetch summary
         await fetchSummary();
       } catch (err: any) {
@@ -1340,7 +1345,8 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
                     <Text style={styles.saveBtnText}>Export CSV</Text>
                   </TouchableOpacity>
 
-                  {isExistingSettlement ? (
+                  {/* JAVITH 24-12-2026,SuMu: Show Save button when Admin Edit Mode is active on an existing finalized settlement */}
+                  {isExistingSettlement && !isDenomEditMode ? (
                     <TouchableOpacity
                       style={[styles.saveBtn, { backgroundColor: '#0284c7' }, reprinting && styles.saveBtnDisabled]}
                       onPress={handleReprintSlip}

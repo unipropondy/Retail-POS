@@ -5,7 +5,7 @@
 // Description: Interactive Theme Color Chooser and Font Family Selector Modal
 // ==============================================================================
 
-import React from "react";
+import React, { useState } from "react";
 import {
   StyleSheet,
   View,
@@ -14,6 +14,7 @@ import {
   Modal,
   ScrollView,
   Platform,
+  TextInput,
 } from "react-native";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import {
@@ -41,6 +42,34 @@ export default function ThemeModal({
   onSelectFont,
 }: ThemeModalProps) {
   const activeFontFamily = currentFont.fontFamily;
+  // JAVITH 24-12-2026,SuMu: Manual/custom HEX color option for Theme Color Palette
+  const [customPrimary, setCustomPrimary] = useState(currentTheme.primary || "#881337");
+  const [customAccent, setCustomAccent] = useState(currentTheme.accent || "#F43F5E");
+  const [customBg, setCustomBg] = useState(currentTheme.bg || "#FFF1F2");
+  // JAVITH 24-12-2026,SuMu: Searchable font dropdown state
+  const [fontDropdownOpen, setFontDropdownOpen] = useState(false);
+  const [fontSearchQuery, setFontSearchQuery] = useState("");
+  const filteredFonts = FONTS.filter((fn) =>
+    fn.name.toLowerCase().includes(fontSearchQuery.trim().toLowerCase()),
+  );
+
+  const isValidHex = (val: string) => /^#([0-9A-Fa-f]{6}|[0-9A-Fa-f]{3})$/.test(val.trim());
+
+  const handleApplyCustomTheme = () => {
+    const p = isValidHex(customPrimary) ? customPrimary.trim() : currentTheme.primary;
+    const a = isValidHex(customAccent) ? customAccent.trim() : currentTheme.accent;
+    const b = isValidHex(customBg) ? customBg.trim() : currentTheme.bg;
+    onSelectTheme({
+      ...currentTheme,
+      id: "custom",
+      name: "Custom Theme",
+      primary: p,
+      primaryHover: p,
+      accent: a,
+      bg: b,
+      tableHeaderBg: p,
+    });
+  };
 
   return (
     <Modal
@@ -230,6 +259,105 @@ export default function ThemeModal({
               })}
             </View>
 
+            {/* JAVITH 24-12-2026,SuMu: Custom / Manual Theme Color Picker */}
+            <View
+              style={{
+                marginTop: 12,
+                padding: 12,
+                borderRadius: 10,
+                borderWidth: 1,
+                borderColor: currentTheme.borderColor,
+                backgroundColor: currentTheme.surface,
+              }}
+            >
+              <Text
+                style={{
+                  fontSize: 12,
+                  fontWeight: "700",
+                  color: currentTheme.textDark,
+                  marginBottom: 8,
+                  fontFamily: activeFontFamily,
+                }}
+              >
+                CUSTOM / MANUAL COLOR (HEX)
+              </Text>
+              <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
+                {[
+                  { label: "Primary", val: customPrimary, set: setCustomPrimary },
+                  { label: "Accent", val: customAccent, set: setCustomAccent },
+                  { label: "Background", val: customBg, set: setCustomBg },
+                ].map((field) => (
+                  <View key={field.label} style={{ flex: 1, minWidth: 110 }}>
+                    <Text style={{ fontSize: 11, color: currentTheme.textMuted, marginBottom: 4 }}>
+                      {field.label}
+                    </Text>
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                      <View
+                        style={{
+                          width: 24,
+                          height: 24,
+                          borderRadius: 6,
+                          borderWidth: 1,
+                          borderColor: "#cbd5e1",
+                          backgroundColor: isValidHex(field.val) ? field.val : "#ffffff",
+                        }}
+                      />
+                      <TextInput
+                        style={{
+                          flex: 1,
+                          borderWidth: 1,
+                          borderColor: isValidHex(field.val) ? "#cbd5e1" : "#ef4444",
+                          borderRadius: 6,
+                          paddingHorizontal: 8,
+                          paddingVertical: 5,
+                          fontSize: 12,
+                          color: currentTheme.textDark,
+                          backgroundColor: "#ffffff",
+                        }}
+                        value={field.val}
+                        onChangeText={field.set}
+                        placeholder="#881337"
+                        autoCapitalize="none"
+                      />
+                    </View>
+                  </View>
+                ))}
+              </View>
+              <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8, marginTop: 10 }}>
+                <TouchableOpacity
+                  onPress={() => {
+                    onSelectTheme(THEMES[0]);
+                    setCustomPrimary(THEMES[0].primary);
+                    setCustomAccent(THEMES[0].accent);
+                    setCustomBg(THEMES[0].bg);
+                  }}
+                  style={{
+                    paddingHorizontal: 12,
+                    paddingVertical: 7,
+                    borderRadius: 6,
+                    backgroundColor: "#e2e8f0",
+                  }}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: "600", color: "#334155" }}>
+                    Reset Default
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={handleApplyCustomTheme}
+                  style={{
+                    paddingHorizontal: 14,
+                    paddingVertical: 7,
+                    borderRadius: 6,
+                    backgroundColor: isValidHex(customPrimary) ? customPrimary : currentTheme.primary,
+                  }}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: "700", color: "#ffffff" }}>
+                    Apply Custom
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+
             {/* Section 2: Font Typography Stack */}
             <View style={[styles.sectionHeader, { marginTop: 18 }]}>
               <MaterialCommunityIcons
@@ -251,71 +379,162 @@ export default function ThemeModal({
               </Text>
             </View>
 
-            <View style={styles.fontList}>
-              {FONTS.map((fn) => {
-                const isSelected = fn.id === currentFont.id;
-                return (
-                  <TouchableOpacity
-                    key={fn.id}
-                    style={[
-                      styles.fontItemBtn,
-                      {
-                        backgroundColor: isSelected
-                          ? currentTheme.isDark
-                            ? "#334155"
-                            : "#f1f5f9"
-                          : "transparent",
-                        borderColor: isSelected
-                          ? currentTheme.primary
-                          : currentTheme.borderColor,
-                      },
-                    ]}
-                    onPress={() => onSelectFont(fn)}
-                    activeOpacity={0.7}
-                  >
-                    <View style={{ flex: 1 }}>
-                      <Text
-                        style={[
-                          styles.fontName,
-                          {
-                            fontFamily: fn.fontFamily,
-                            color: currentTheme.textDark,
-                            fontWeight: isSelected ? "700" : "500",
-                          },
-                        ]}
-                      >
-                        {fn.name}
-                      </Text>
-                      <Text
-                        style={[
-                          styles.fontPreview,
-                          {
-                            fontFamily: fn.fontFamily,
-                            color: currentTheme.textMuted,
-                          },
-                        ]}
-                      >
-                        KALAISMR SUPERMARKET POS • $12.50
-                      </Text>
-                    </View>
+            {/* JAVITH 24-12-2026,SuMu: Compact searchable Font Select Dropdown with single live preview */}
+            <View style={{ marginBottom: 12 }}>
+              <TouchableOpacity
+                onPress={() => setFontDropdownOpen((o) => !o)}
+                activeOpacity={0.8}
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  paddingHorizontal: 12,
+                  paddingVertical: 11,
+                  borderRadius: 8,
+                  borderWidth: 1,
+                  borderColor: fontDropdownOpen ? currentTheme.primary : currentTheme.borderColor,
+                  backgroundColor: currentTheme.surface,
+                }}
+              >
+                <Text
+                  style={{
+                    fontSize: 14,
+                    fontWeight: "600",
+                    color: currentTheme.textDark,
+                    fontFamily: currentFont.fontFamily,
+                  }}
+                >
+                  {currentFont.name}
+                </Text>
+                <MaterialCommunityIcons
+                  name={fontDropdownOpen ? "chevron-up" : "chevron-down"}
+                  size={20}
+                  color={currentTheme.textMuted}
+                />
+              </TouchableOpacity>
 
-                    {isSelected && (
-                      <View
-                        style={[
-                          styles.fontCheckCircle,
-                          { backgroundColor: currentTheme.primary },
-                        ]}
+              {fontDropdownOpen && (
+                <View
+                  style={{
+                    marginTop: 6,
+                    borderWidth: 1,
+                    borderColor: currentTheme.borderColor,
+                    borderRadius: 8,
+                    backgroundColor: currentTheme.surface,
+                    overflow: "hidden",
+                  }}
+                >
+                  <TextInput
+                    style={{
+                      borderBottomWidth: 1,
+                      borderBottomColor: currentTheme.borderColor,
+                      paddingHorizontal: 12,
+                      paddingVertical: 8,
+                      fontSize: 13,
+                      color: currentTheme.textDark,
+                      backgroundColor: currentTheme.isDark ? "#1e293b" : "#f8fafc",
+                    }}
+                    placeholder="Search font name..."
+                    placeholderTextColor={currentTheme.textMuted}
+                    value={fontSearchQuery}
+                    onChangeText={setFontSearchQuery}
+                    autoFocus
+                  />
+                  <ScrollView style={{ maxHeight: 200 }} nestedScrollEnabled keyboardShouldPersistTaps="handled">
+                    {filteredFonts.map((fn) => {
+                      const isSelected = fn.id === currentFont.id;
+                      return (
+                        <TouchableOpacity
+                          key={fn.id}
+                          onPress={() => {
+                            onSelectFont(fn);
+                            setFontDropdownOpen(false);
+                            setFontSearchQuery("");
+                          }}
+                          activeOpacity={0.7}
+                          style={{
+                            flexDirection: "row",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            paddingHorizontal: 12,
+                            paddingVertical: 9,
+                            borderBottomWidth: 1,
+                            borderBottomColor: currentTheme.borderColor,
+                            backgroundColor: isSelected
+                              ? currentTheme.isDark
+                                ? "#334155"
+                                : "#f1f5f9"
+                              : "transparent",
+                          }}
+                        >
+                          <Text
+                            style={{
+                              fontSize: 13,
+                              fontFamily: fn.fontFamily,
+                              color: currentTheme.textDark,
+                              fontWeight: isSelected ? "700" : "500",
+                            }}
+                          >
+                            {fn.name}
+                          </Text>
+                          {isSelected && (
+                            <MaterialCommunityIcons
+                              name="check"
+                              size={16}
+                              color={currentTheme.primary}
+                            />
+                          )}
+                        </TouchableOpacity>
+                      );
+                    })}
+                    {filteredFonts.length === 0 && (
+                      <Text
+                        style={{
+                          padding: 12,
+                          fontSize: 12,
+                          color: currentTheme.textMuted,
+                          textAlign: "center",
+                        }}
                       >
-                        <MaterialCommunityIcons
-                          name="check"
-                          size={14}
-                          color="#ffffff"
-                        />
-                      </View>
+                        No matching fonts found.
+                      </Text>
                     )}
-                  </TouchableOpacity>
-                );
-              })}
+                  </ScrollView>
+                </View>
+              )}
+
+              {/* Single Live Font Preview */}
+              <View
+                style={{
+                  marginTop: 8,
+                  paddingHorizontal: 12,
+                  paddingVertical: 10,
+                  borderRadius: 8,
+                  borderWidth: 1,
+                  borderColor: currentTheme.borderColor,
+                  backgroundColor: currentTheme.isDark ? "#1e293b" : "#f8fafc",
+                }}
+              >
+                <Text
+                  style={{
+                    fontSize: 11,
+                    color: currentTheme.textMuted,
+                    marginBottom: 2,
+                  }}
+                >
+                  Preview ({currentFont.name})
+                </Text>
+                <Text
+                  style={{
+                    fontSize: 14,
+                    fontWeight: "600",
+                    color: currentTheme.textDark,
+                    fontFamily: currentFont.fontFamily,
+                  }}
+                >
+                  KALAISMR SUPERMARKET POS • $12.50
+                </Text>
+              </View>
             </View>
 
             {/* Apply & Close Button */}
